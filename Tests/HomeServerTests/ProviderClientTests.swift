@@ -108,6 +108,16 @@ final class ProviderClientTests: XCTestCase {
         XCTAssertFalse(ProviderRules.validModel("sk-something-pasted-by-mistake"))
     }
 
+    func testModelsThatCannotChat() {
+        for id in ["nvidia/embed-qa-4", "nvidia/nv-embedqa-e5-v5", "text-embedding-3-small", "baai/bge-m3",
+                   "nvidia/llama-3.2-nv-rerankqa-1b-v1", "whisper-1", "gpt-4o-mini-tts", "omni-moderation-latest", "gpt-image-1"] {
+            XCTAssertFalse(ProviderRules.canChat(id), id)
+        }
+        for id in ["nvidia/nemotron-3.5-lightning", "meta/llama-3.3-70b-instruct", "gpt-5", "gemini-2.5-flash", "claude-opus-5-6"] {
+            XCTAssertTrue(ProviderRules.canChat(id), id)
+        }
+    }
+
     func testModelList() throws {
         let models = try ProviderClient.models(Data(#"{"data":[{"id":"a","display_name":"Model A","max_tokens":64000},{"id":"b"},{"id":"b"},{"id":"bad id"}]}"#.utf8))
         XCTAssertEqual(models, [ProviderModel(id: "a", label: "Model A", maxOutput: 64000), ProviderModel(id: "b", label: "b", maxOutput: nil)])

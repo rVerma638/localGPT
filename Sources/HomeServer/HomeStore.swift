@@ -26,17 +26,27 @@ struct Provider: Equatable {
     let key: String
 }
 
-struct ProviderModel: Codable, Equatable {
+struct ProviderModel: Encodable, Equatable {
+    enum Source: String, Encodable {
+        /// In the provider's latest list, typed in by an admin, or once listed but not any more.
+        case listed, manual, dropped
+    }
+
     let id: String
     let label: String
     let maxOutput: Int?
     var enabled = false
+    var source = Source.listed
+    /// False for kinds that are known not to chat, such as embedding models.
+    var canChat = true
+    /// It has completed a reply here. Being listed does not show that a model can chat or that the account may use it.
+    var answered = false
 }
 
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 1
+    private static let version = 2
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     private let folder: URL
@@ -69,34 +79,44 @@ final class HomeStore: @unchecked Sendable {
         try db.locked {
             let current = try db.rows("PRAGMA user_version") { $0.int(0) }.first ?? 0
             guard current <= Self.version else { throw LibraryError.newer }
-            guard current == 0 else { return }
-            try db.transaction {
-                try db.execute("""
-                CREATE TABLE account(
-                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, lookup TEXT NOT NULL UNIQUE,
-                    role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'member')),
-                    salt BLOB NOT NULL, digest BLOB NOT NULL, rounds INTEGER NOT NULL
-                );
-                CREATE UNIQUE INDEX one_owner ON account(role) WHERE role = 'owner';
-                CREATE TABLE session(
-                    digest BLOB PRIMARY KEY NOT NULL,
-                    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-                    expires INTEGER NOT NULL
-                );
-                CREATE TABLE provider(
-                    id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
-                    kind TEXT NOT NULL CHECK(kind IN ('openai', 'anthropic', 'compatible')),
-                    address TEXT NOT NULL, secret TEXT NOT NULL
-                );
-                CREATE TABLE model(
-                    provider_id TEXT NOT NULL REFERENCES provider(id) ON DELETE CASCADE,
-                    id TEXT NOT NULL, label TEXT NOT NULL, max_output INTEGER NOT NULL, enabled INTEGER NOT NULL,
-                    PRIMARY KEY(provider_id, id)
-                );
-                CREATE TABLE setting(name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
-                PRAGMA user_version = 1;
-                """)
+            if current == 0 { try createTables() }
+            if current < 2 {
+                try db.transaction {
+                    try db.execute("ALTER TABLE model ADD COLUMN source TEXT NOT NULL DEFAULT 'listed'")
+                    try db.execute("ALTER TABLE model ADD COLUMN answered INTEGER NOT NULL DEFAULT 0")
+                    try db.execute("PRAGMA user_version = 2")
+                }
             }
+        }
+    }
+
+    private func createTables() throws {
+        try db.transaction {
+            try db.execute("""
+            CREATE TABLE account(
+                id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, lookup TEXT NOT NULL UNIQUE,
+                role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'member')),
+                salt BLOB NOT NULL, digest BLOB NOT NULL, rounds INTEGER NOT NULL
+            );
+            CREATE UNIQUE INDEX one_owner ON account(role) WHERE role = 'owner';
+            CREATE TABLE session(
+                digest BLOB PRIMARY KEY NOT NULL,
+                account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                expires INTEGER NOT NULL
+            );
+            CREATE TABLE provider(
+                id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('openai', 'anthropic', 'compatible')),
+                address TEXT NOT NULL, secret TEXT NOT NULL
+            );
+            CREATE TABLE model(
+                provider_id TEXT NOT NULL REFERENCES provider(id) ON DELETE CASCADE,
+                id TEXT NOT NULL, label TEXT NOT NULL, max_output INTEGER NOT NULL, enabled INTEGER NOT NULL,
+                PRIMARY KEY(provider_id, id)
+            );
+            CREATE TABLE setting(name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+            PRAGMA user_version = 1;
+            """)
         }
     }
 
@@ -230,10 +250,12 @@ final class HomeStore: @unchecked Sendable {
 
     func models(of provider: UUID) throws -> [ProviderModel] {
         try db.locked {
-            try db.rows("SELECT id, label, max_output, enabled FROM model WHERE provider_id = ? ORDER BY label, id",
+            try db.rows("SELECT id, label, max_output, enabled, source, answered FROM model WHERE provider_id = ? ORDER BY label, id",
                         [.text(provider.uuidString)]) {
-                ProviderModel(id: $0.text(0), label: $0.text(1), maxOutput: $0.int(2) > 0 ? $0.int(2) : nil,
-                              enabled: $0.int(3) == 1)
+                let canChat = ProviderRules.canChat($0.text(0))
+                return ProviderModel(id: $0.text(0), label: $0.text(1), maxOutput: $0.int(2) > 0 ? $0.int(2) : nil,
+                                     enabled: $0.int(3) == 1 && canChat, source: .init(rawValue: $0.text(4)) ?? .listed,
+                                     canChat: canChat, answered: $0.int(5) == 1)
             }
         }
     }
@@ -243,6 +265,8 @@ final class HomeStore: @unchecked Sendable {
         try db.locked {
             try db.transaction {
                 try db.execute("DELETE FROM model WHERE provider_id = ? AND enabled = 0", [.text(provider.uuidString)])
+                try db.execute("UPDATE model SET source = 'dropped' WHERE provider_id = ? AND source = 'listed'",
+                               [.text(provider.uuidString)])
                 for model in models { try insert(model, provider: provider) }
             }
         }
@@ -251,17 +275,29 @@ final class HomeStore: @unchecked Sendable {
     func setModel(_ id: String, enabled: Bool, of provider: UUID) throws {
         try db.locked {
             try db.transaction {
-                try insert(ProviderModel(id: id, label: id, maxOutput: nil), provider: provider, keepLabel: true)
+                try insert(ProviderModel(id: id, label: id, maxOutput: nil, source: .manual), provider: provider, keepExisting: true)
                 try db.execute("UPDATE model SET enabled = ? WHERE provider_id = ? AND id = ?",
                                [.int(enabled ? 1 : 0), .text(provider.uuidString), .text(id)])
             }
         }
     }
 
-    private func insert(_ model: ProviderModel, provider: UUID, keepLabel: Bool = false) throws {
-        let update = keepLabel ? "NOTHING" : "UPDATE SET label = excluded.label, max_output = excluded.max_output"
-        try db.execute("INSERT INTO model VALUES (?, ?, ?, ?, 0) ON CONFLICT(provider_id, id) DO \(update)",
-                       [.text(provider.uuidString), .text(model.id), .text(model.label), .int(model.maxOutput ?? 0)])
+    /// Notes that a model has completed a reply.
+    func markAnswered(_ id: String, of provider: UUID) throws {
+        try db.locked {
+            try db.execute("UPDATE model SET answered = 1 WHERE provider_id = ? AND id = ?",
+                           [.text(provider.uuidString), .text(id)])
+        }
+    }
+
+    private func insert(_ model: ProviderModel, provider: UUID, keepExisting: Bool = false) throws {
+        let update = keepExisting ? "NOTHING"
+            : "UPDATE SET label = excluded.label, max_output = excluded.max_output, source = excluded.source"
+        try db.execute("""
+        INSERT INTO model(provider_id, id, label, max_output, enabled, source) VALUES (?, ?, ?, ?, 0, ?)
+        ON CONFLICT(provider_id, id) DO \(update)
+        """, [.text(provider.uuidString), .text(model.id), .text(model.label), .int(model.maxOutput ?? 0),
+              .text(model.source.rawValue)])
     }
 
     // MARK: Settings

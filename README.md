@@ -62,7 +62,7 @@ localGPT Home is a separate app for a household. It runs a small server on this 
 1. Build it with `bash scripts/build-home.sh`, then open `.build/localGPT Home.app`. macOS may ask for Keychain access.
 2. Choose **Open in Browser** and create the owner account. There is no password reset yet.
 3. In **Providers and models**, add OpenAI, Anthropic, Google Gemini, NVIDIA or another OpenAI-compatible provider. The app asks for the provider's model list with the key, then encrypts the key on this Mac. Some providers do not check the key until the first message.
-4. Turn on the models you want, choose **New chat** and ask something. You can close the page while a reply arrives.
+4. Turn on the models you want. "Not tried yet" means a model is listed but has not answered here, so it may not chat or your account may not include it. Then choose **New chat** and ask something. You can close the page while a reply arrives.
 
 Each message sends the chat so far, the shared instructions, and the date, time and time zone to the provider of the model you chose, and can incur charges. There is no spending limit in the app yet, so set one in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off.
 

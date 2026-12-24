@@ -227,6 +227,17 @@ struct ProviderClient: Sendable {
 
 /// Checks on what an admin types in, before it is saved or used in a request.
 enum ProviderRules {
+    /// Providers list every model they host without saying what each is for. This catches the kinds whose names
+    /// give them away. Any other model counts as unproven until it has answered.
+    static func canChat(_ id: String) -> Bool {
+        let id = id.lowercased()
+        let words = id.split { !$0.isLetter && !$0.isNumber }
+        let others: Set<Substring> = ["bge", "nvclip", "whisper", "tts", "transcribe", "realtime", "moderation",
+                                      "dall", "imagen", "sora", "veo"]
+        return !id.contains("gpt-image")
+            && !words.contains { others.contains($0) || $0.hasPrefix("embed") || $0.hasPrefix("rerank") }
+    }
+
     static func validModel(_ id: String) -> Bool {
         (1...200).contains(id.utf8.count) && id.utf8.allSatisfy { (33...126).contains($0) }
             && !id.hasPrefix("sk-") && !id.hasPrefix("nvapi-")

@@ -255,6 +255,9 @@ public final class HomeServer: Sendable {
             let provider = try self.store.provider(try Self.id(context))
             let form = try await Self.body(ModelChoice.self, request)
             guard ProviderRules.validModel(form.model) else { throw HomeError.invalid("Enter the model’s exact ID.") }
+            guard !form.enabled || ProviderRules.canChat(form.model) else {
+                throw HomeError.invalid("This model isn’t made for chat, so it can’t be turned on.")
+            }
             try self.store.setModel(form.model, enabled: form.enabled, of: provider.id)
             return try Self.json(try self.view(provider))
         }
@@ -365,7 +368,8 @@ public final class HomeServer: Sendable {
             do {
                 return try Self.json(try await self.replies.start(
                     person: account.id, store: chats, chat: chat?.id, prompt: text,
-                    client: ProviderClient(provider: chosen), model: choice, instructions: instructions))
+                    client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
+                    onDone: { try? self.store.markAnswered(choice.id, of: chosen.id) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
             }

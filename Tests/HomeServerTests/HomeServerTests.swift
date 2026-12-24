@@ -12,6 +12,9 @@ private actor FakeProvider {
     private(set) var requests: [String] = []
     private var held: [CheckedContinuation<Void, Never>] = []
     private var open = false
+    private var catalog = ["small", "large"]
+
+    func list(_ models: [String]) { catalog = models }
 
     func record(_ body: String) { requests.append(body) }
 
@@ -32,7 +35,7 @@ private actor FakeProvider {
             guard request.headers[.authorization] == "Bearer " + secret else {
                 return Response(status: .unauthorized, body: .init(byteBuffer: ByteBuffer(string: "bad key " + secret)))
             }
-            return Response(status: .ok, body: .init(byteBuffer: ByteBuffer(string: #"{"data":[{"id":"small"},{"id":"large"}]}"#)))
+            return Response(status: .ok, body: .init(byteBuffer: ByteBuffer(bytes: try JSONEncoder().encode(["data": await self.catalog.map { ["id": $0] }]))))
         }
         router.get("/moved/models") { _, _ in Response.redirect(to: "/v1/models") }
         router.post("/v1/chat/completions") { request, _ in
@@ -329,6 +332,37 @@ final class HomeServerTests: XCTestCase {
                     XCTAssertEqual(status, .unauthorized, path)
                 }
             }
+        }
+    }
+
+    func testModelsAreLabeledByWhatIsKnown() async throws {
+        try await withHome { browser, server, fake, provider in
+            let path = "/api/admin/providers/\(provider)"
+            func models(_ method: HTTPRequest.Method, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: String] {
+                let view = try await browser.object(method, path, body)
+                let list = try XCTUnwrap(view["models"] as? [[String: Any]])
+                return Dictionary(uniqueKeysWithValues: list.map { model in
+                    let marks = ["enabled", "canChat", "answered"].filter { model[$0] as? Bool == true }
+                    return (model["id"] as? String ?? "", ([model["source"] as? String ?? ""] + marks).joined(separator: " "))
+                })
+            }
+            await fake.list(["small", "nvidia/embed-qa-4", "mystery"])
+            var found = try await models(.post, path + "/refresh", [:])
+            XCTAssertEqual(found, ["small": "listed enabled canChat", "nvidia/embed-qa-4": "listed", "mystery": "listed canChat"])
+            try await browser.call(.put, path + "/models", ["model": "nvidia/embed-qa-4", "enabled": true], expect: 400)
+
+            let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Hi"])
+            _ = try await browser.finishedReply(in: try XCTUnwrap(chat["id"] as? String))
+            try await browser.call(.put, path + "/models", ["model": "typed-in", "enabled": true])
+            // The list drops a model the family uses. It stays, with a label.
+            await fake.list(["mystery"])
+            found = try await models(.post, path + "/refresh", [:])
+            XCTAssertEqual(found, ["small": "dropped enabled canChat answered", "typed-in": "manual enabled canChat",
+                                   "mystery": "listed canChat"])
+            await fake.list(["mystery", "small", "typed-in"])
+            found = try await models(.post, path + "/refresh", [:])
+            XCTAssertEqual(found["small"], "listed enabled canChat answered")
+            XCTAssertEqual(found["typed-in"], "listed enabled canChat")
         }
     }
 

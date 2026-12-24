@@ -542,11 +542,11 @@ function providerSection(provider, changed) {
   const draw = () => {
     const wanted = search.value.trim().toLowerCase();
     const found = provider.models.filter((model) => (model.label + " " + model.id).toLowerCase().includes(wanted));
-    found.sort((a, b) => b.enabled - a.enabled);
+    found.sort((a, b) => b.enabled - a.enabled || b.canChat - a.canChat);
     count.textContent = `${provider.models.filter((model) => model.enabled).length} of ${provider.models.length} models on`;
     models.replaceChildren(...found.slice(0, 200).map((model) => h("li", {}, h("label", {},
-      h("input", { type: "checkbox", checked: model.enabled, onchange: (event) => choose(model.id, event.currentTarget) }),
-      h("span", {}, model.label, model.label !== model.id && h("small", {}, model.id))))));
+      h("input", { type: "checkbox", checked: model.enabled, disabled: !model.canChat, onchange: (event) => choose(model.id, event.currentTarget) }),
+      h("span", {}, model.label, model.label !== model.id && h("small", {}, model.id), about(model) && h("small", {}, about(model)))))));
     if (!found.length) {
       const exact = search.value.trim();
       models.append(h("li", {}, h("label", {}, exact
@@ -600,6 +600,16 @@ function providerSection(provider, changed) {
       h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key"), remove)),
     ending, keyForm, problem,
     h("div", { className: "row" }, count), search, models);
+}
+
+/// What the family should know before turning a model on. A model that has answered here needs no note.
+function about(model) {
+  if (!model.canChat) return "Not a chat model";
+  return [
+    model.source === "manual" && "Added by hand",
+    model.source === "dropped" && "No longer in the provider’s list",
+    !model.answered && "Not tried yet",
+  ].filter(Boolean).join(" · ");
 }
 
 function instructionsSection(text) {
