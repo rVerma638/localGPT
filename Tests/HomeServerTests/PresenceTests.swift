@@ -1,0 +1,56 @@
+import Foundation
+import HummingbirdTesting
+import XCTest
+@testable import HomeServer
+
+final class PresenceTests: HomeTestCase {
+    func testTheAppRecognizesItsOwnServer() async throws {
+        let server = try HomeServer(folder: folder, key: key, build: "7", port: 0)
+        let folder = self.folder, key = self.key
+        try await server.application().test(.live) { client in
+            let port = try XCTUnwrap(client.port)
+            let answer = await HomePresence.find(key: key, port: port)
+            let found = try XCTUnwrap(answer)
+            XCTAssertEqual(found.build, "7")
+            XCTAssertTrue(found.needsSetup)
+            XCTAssertEqual(found.page(key: key).fragment, "setup=" + server.setupCode)
+            // Another home's key, or another program on the port, is not mistaken for this one.
+            let stranger = await HomePresence.find(key: Data(repeating: 5, count: 32), port: port)
+            XCTAssertNil(stranger)
+
+            _ = try server.store.createOwner(name: "Sam", password: PasswordHash("correct horse battery"))
+            let later = await HomePresence.find(key: key, port: port)
+            XCTAssertEqual(later?.needsSetup, false)
+            XCTAssertNil(later?.page(key: key).fragment)
+        }
+        // The app and the service make the same link without talking to each other.
+        XCTAssertEqual(try HomeServer(folder: folder, key: key).setupCode, server.setupCode)
+        XCTAssertNotEqual(HomeServer.setupCode(Data(repeating: 5, count: 32)), server.setupCode)
+    }
+
+    func testAnAnswerCannotBeReplayedOrChanged() throws {
+        let secret = HomePresence.proofKey(key)
+        let answer = HomePresence(needsSetup: false, build: "7", challenge: "one", key: secret)
+        XCTAssertTrue(answer.isGenuine("one", key: secret))
+        XCTAssertFalse(answer.isGenuine("two", key: secret))
+        let text = String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
+        let changed = text.replacingOccurrences(of: #""needsSetup":false"#, with: #""needsSetup":true"#)
+        XCTAssertNotEqual(text, changed)
+        XCTAssertFalse(try JSONDecoder().decode(HomePresence.self, from: Data(changed.utf8)).isGenuine("one", key: secret))
+    }
+
+    func testOneServerAtATime() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var first: FolderLock? = try await FolderLock(folder)
+        withExtendedLifetime(first) {}
+        do {
+            _ = try await FolderLock(folder, patience: .milliseconds(300))
+            XCTFail("Two servers may not share a folder.")
+        } catch { XCTAssertTrue(error is HomeError) }
+        // The next one waits for the first to finish.
+        async let next = FolderLock(folder, patience: .seconds(10))
+        try await Task.sleep(for: .milliseconds(300))
+        first = nil
+        _ = try await next
+    }
+}

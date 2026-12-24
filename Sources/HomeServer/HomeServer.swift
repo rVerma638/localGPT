@@ -16,12 +16,21 @@ public final class HomeServer: Sendable {
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
-    let setupCode = Data.random(24).token
+    /// It follows from the key, so the app can make the same link when the server runs in the background.
+    /// It is worth nothing once there is an owner.
+    let setupCode: String
+    private let presenceKey: SymmetricKey
+    private let folder: URL
+    private let build: String
     private let port: Int
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
-    public init(folder: URL, key: Data, port: Int = HomeServer.defaultPort) throws {
+    public init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) throws {
         store = try HomeStore(folder: folder, key: key)
+        setupCode = Self.setupCode(key)
+        presenceKey = HomePresence.proofKey(key)
+        self.folder = folder
+        self.build = build
         self.port = port
     }
 
@@ -35,8 +44,15 @@ public final class HomeServer: Sendable {
 
     /// The page to open. Before setup it carries the one-time code after `#`, which browsers do not send or log.
     public func entrance() throws -> URL {
-        let page = "http://127.0.0.1:\(port)/"
-        return URL(string: try store.hasOwner() ? page : page + "#setup=" + setupCode)!
+        Self.page(needsSetup: try !store.hasOwner(), code: setupCode, port: port)
+    }
+
+    static func page(needsSetup: Bool, code: String, port: Int) -> URL {
+        URL(string: "http://127.0.0.1:\(port)/" + (needsSetup ? "#setup=" + code : ""))!
+    }
+
+    static func setupCode(_ key: Data) -> String {
+        HomePresence.derive(key, "setup").withUnsafeBytes { Data($0) }.token
     }
 
     /// Saves what has arrived of every reply in progress. Call it before the app quits.
@@ -44,6 +60,8 @@ public final class HomeServer: Sendable {
 
     /// Serves until the surrounding task is cancelled.
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
+        let lock = try await FolderLock(folder)
+        defer { withExtendedLifetime(lock) {} }
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
         } catch {
@@ -137,6 +155,14 @@ public final class HomeServer: Sendable {
         router.get("/api/state") { request, _ in
             let account = try? self.account(request)
             return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account))
+        }
+
+        router.get("/api/presence/:challenge") { _, context in
+            guard let challenge = context.parameters.get("challenge"), challenge.utf8.count <= 100 else {
+                throw HomeError.invalid("This request is too large.")
+            }
+            return try Self.json(HomePresence(needsSetup: try !self.store.hasOwner(), build: self.build,
+                                              challenge: challenge, key: self.presenceKey))
         }
 
         struct Setup: Decodable {

@@ -3,7 +3,18 @@ import ChatCore
 import HomeServer
 import SwiftUI
 
+/// The same signed program is the app and, when macOS starts it with an argument, the background service.
 @main
+enum Main {
+    @MainActor static func main() {
+        switch CommandLine.arguments.dropFirst().first {
+        case BackgroundService.argument: BackgroundService.run()
+        case "--background": BackgroundService.command(CommandLine.arguments.dropFirst(2).first)
+        default: HomeApp.main()
+        }
+    }
+}
+
 struct HomeApp: App {
     @NSApplicationDelegateAdaptor(HomeDelegate.self) private var delegate
     @StateObject private var home = HomeControl.shared
@@ -32,7 +43,36 @@ final class HomeDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Turns the home server on and off. It runs inside this app, so quitting the app stops it.
+/// The home server's data folder and key, shared by the app and its background service.
+enum HomeFiles {
+    static func folder() throws -> URL {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw VaultError.disk
+        }
+        return base.appendingPathComponent("localGPT Home", isDirectory: true)
+    }
+
+    /// The key that unlocks everything the server stores. A new one is never made while data exists.
+    static func key(mayCreate: Bool) throws -> Data {
+        let keychain = LoginKeychain(service: "localGPT.home.v1")
+        if let key = try keychain.read("main") {
+            guard key.count == 32 else { throw VaultError.invalidSecret }
+            return key
+        }
+        guard mayCreate, !HomeServer.hasData(in: try folder()) else { throw VaultError.missingKey }
+        let key = HomeServer.newKey()
+        try keychain.add(key, for: "main")
+        return key
+    }
+
+    /// Changes with every build, so a service left over from an earlier one can be noticed and restarted.
+    static let build: String = {
+        let changed = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]) }
+        return String(Int(changed?.contentModificationDate?.timeIntervalSince1970 ?? 0))
+    }()
+}
+
+/// Turns the home server on and off. It runs inside this app, or as a background service that outlives the app.
 @MainActor
 final class HomeControl: ObservableObject {
     enum Status: Equatable {
@@ -40,63 +80,112 @@ final class HomeControl: ObservableObject {
     }
 
     static let shared = HomeControl()
+    private static let choice = "runsInBackground"
 
     @Published private(set) var status = Status.off
+    /// Whether the server runs as a background service. Kept while Home is off, so turning it on again does the same.
+    @Published private(set) var background = UserDefaults.standard.bool(forKey: choice)
+    @Published private(set) var needsApproval = false
     private var server: HomeServer?
     private var task: Task<Void, Never>?
+    private var turn = 0
 
     private init() { start() }
 
-    func start() {
-        guard task == nil else { return }
-        status = .starting
-        task = Task {
-            do {
-                // The Keychain can wait for the owner's approval, so it is read away from the window.
-                let server = try await Task.detached { try Self.open() }.value
-                self.server = server
-                try await server.run { await self.ready() }
-                status = .off
-            } catch is CancellationError {
-                status = .off
-            } catch {
-                status = .failed(Self.explain(error))
-            }
-            server = nil
-            task = nil
+    func start() { change { try await self.serve() } }
+
+    func stop() {
+        change {
+            if self.background { try await BackgroundService.turnOff() }
         }
     }
 
-    private func ready() { status = .on }
+    /// Moves the server between this app and the background service. Replies in progress are stopped and saved.
+    func setBackground(_ on: Bool) {
+        guard on != background else { return }
+        background = on
+        UserDefaults.standard.set(on, forKey: Self.choice)
+        change {
+            if !on { try await BackgroundService.turnOff() }
+            try await self.serve()
+        }
+    }
 
-    func stop() { task?.cancel() }
+    /// Ends what is running, then does the next thing. A later change replaces an earlier one.
+    private func change(_ action: @escaping @MainActor () async throws -> Void) {
+        let earlier = task
+        earlier?.cancel()
+        turn += 1
+        let mine = turn
+        status = .starting
+        needsApproval = false
+        task = Task {
+            await earlier?.value
+            guard mine == turn else { return }
+            var ending = Status.off
+            do {
+                try await action()
+                // The background service goes on after this task has done its part.
+                if status == .on, server == nil { ending = .on }
+            } catch is CancellationError {
+            } catch {
+                ending = .failed(Self.explain(error))
+            }
+            server = nil
+            if mine == turn { status = ending }
+        }
+    }
+
+    private func serve() async throws {
+        // The Keychain can wait for the owner's approval, so it is read away from the window.
+        let key = try await Task.detached { try HomeFiles.key(mayCreate: true) }.value
+        try Task.checkCancellation()
+        if background { try await useService(key) } else { try await serveHere(key) }
+    }
+
+    private func serveHere(_ key: Data) async throws {
+        let server = try await Task.detached {
+            try HomeServer(folder: try HomeFiles.folder(), key: key, build: HomeFiles.build)
+        }.value
+        self.server = server
+        try await server.run { await self.ready() }
+    }
+
+    private func ready() { if server != nil, task?.isCancelled == false { status = .on } }
+
+    private func useService(_ key: Data) async throws {
+        // One left over from an earlier build, or registered but not answering, is started afresh.
+        if await HomePresence.find(key: key)?.build != HomeFiles.build { try await BackgroundService.turnOff() }
+        try BackgroundService.turnOn()
+        if BackgroundService.needsApproval {
+            needsApproval = true
+            throw ServiceProblem.approval
+        }
+        for _ in 0..<60 {
+            if await HomePresence.find(key: key)?.build == HomeFiles.build {
+                status = .on
+                return
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        throw ServiceProblem.silent
+    }
 
     func endReplies() async { await server?.endReplies() }
 
     func openBrowser() {
-        guard let page = try? server?.entrance() else { return }
-        NSWorkspace.shared.open(page)
-    }
-
-    nonisolated private static func open() throws -> HomeServer {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            throw VaultError.disk
+        if let page = try? server?.entrance() {
+            NSWorkspace.shared.open(page)
+            return
         }
-        let folder = base.appendingPathComponent("localGPT Home", isDirectory: true)
-        return try HomeServer(folder: folder, key: try mainKey(existing: HomeServer.hasData(in: folder)))
-    }
-
-    /// The key that unlocks everything the server stores. A new one is never made while data exists.
-    nonisolated private static func mainKey(existing: Bool) throws -> Data {
-        let keychain = LoginKeychain(service: "localGPT.home.v1")
-        if let key = try keychain.read("main") {
-            guard key.count == 32 else { throw VaultError.invalidSecret }
-            return key
+        Task {
+            let key = try? await Task.detached { try HomeFiles.key(mayCreate: false) }.value
+            guard let key, let running = await HomePresence.find(key: key) else {
+                status = .failed(ServiceProblem.silent.localizedDescription)
+                return
+            }
+            NSWorkspace.shared.open(running.page(key: key))
         }
-        guard !existing else { throw VaultError.missingKey }
-        let key = HomeServer.newKey()
-        try keychain.add(key, for: "main")
-        return key
     }
 
     nonisolated private static func explain(_ error: Error) -> String {
@@ -106,6 +195,7 @@ final class HomeControl: ObservableObject {
             }
             return error.localizedDescription
         }
+        if let error = error as? ServiceProblem { return error.localizedDescription }
         if error is LibraryError {
             return "The saved data could not be opened. It has not been changed. Check that no other copy is running."
         }
@@ -128,12 +218,22 @@ private struct HomeWindow: View {
                     Button("Turn Off") { home.stop() }
                 case .off:
                     Button("Turn On") { home.start() }.buttonStyle(.borderedProminent)
+                case .failed where home.needsApproval:
+                    Button("Open Login Items") { BackgroundService.openSettings() }.buttonStyle(.borderedProminent)
+                    Button("Try Again") { home.start() }
                 case .failed:
                     Button("Try Again") { home.start() }.buttonStyle(.borderedProminent)
                 case .starting:
                     ProgressView().controlSize(.small)
                 }
             }
+            Divider()
+            Toggle(isOn: Binding(get: { home.background }, set: { home.setBackground($0) })) {
+                Text("Keep Home on in the background")
+                Text("Home starts when you log in to this Mac and stays on after you quit this app. It can’t run while the Mac is asleep or before you log in.")
+            }
+            .toggleStyle(.switch)
+            .disabled(home.status == .starting)
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,7 +258,8 @@ private struct HomeWindow: View {
 
     private var detail: String {
         switch home.status {
-        case .on: return "Open it in a browser on this Mac. Other devices can’t connect yet. It stays on when you close this window. Quitting the app turns it off."
+        case .on: return "Open it in a browser on this Mac. Other devices can’t connect yet. "
+            + (home.background ? "It stays on when you quit this app." : "It stays on when you close this window. Quitting the app turns it off.")
         case .off: return "Your chats and settings stay encrypted on this Mac."
         case .starting: return "macOS may ask to use your keychain. Approve it to unlock your saved data."
         case .failed(let reason): return reason

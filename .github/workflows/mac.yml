@@ -32,3 +32,5 @@ jobs:
           grep -q '127.0.0.1:8470' listeners.txt
           # Keep this last. A failing `!` only fails the step as its final command.
           ! grep -E '(\*|\[::\]|0\.0\.0\.0):8470' listeners.txt
+      - name: Run localGPT Home in the background without its app
+        run: bash scripts/test-home-service.sh
