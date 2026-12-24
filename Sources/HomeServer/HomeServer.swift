@@ -20,16 +20,23 @@ public final class HomeServer: Sendable {
     /// It is worth nothing once there is an owner.
     let setupCode: String
     private let presenceKey: SymmetricKey
-    private let folder: URL
     private let build: String
     private let port: Int
+    /// Held for as long as this object lives.
+    private let lock: FolderLock?
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
-    public init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) throws {
+    /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
+    public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) async throws -> HomeServer {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: try await FolderLock(folder))
+    }
+
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil) throws {
+        self.lock = lock
         store = try HomeStore(folder: folder, key: key)
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
-        self.folder = folder
         self.build = build
         self.port = port
     }
@@ -60,8 +67,6 @@ public final class HomeServer: Sendable {
 
     /// Serves until the surrounding task is cancelled.
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
-        let lock = try await FolderLock(folder)
-        defer { withExtendedLifetime(lock) {} }
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
         } catch {

@@ -52,7 +52,7 @@ public struct HomePresence: Codable, Equatable, Sendable {
 }
 
 /// Allows one server at a time for a data folder. The system lets go of the lock when the process ends, however it ends.
-final class FolderLock {
+final class FolderLock: Sendable {
     private let file: Int32
 
     /// Waits a while, because one server may still be saving when the next one starts.
@@ -61,16 +61,11 @@ final class FolderLock {
         guard file >= 0 else { throw HomeError.storage }
         let end = ContinuousClock.now + patience
         while flock(file, LOCK_EX | LOCK_NB) != 0 {
-            guard ContinuousClock.now < end else {
-                close(file)
-                throw HomeError.busy("Another copy of localGPT Home is already running.")
-            }
-            do { try await Task.sleep(for: .milliseconds(200)) } catch {
-                close(file)
-                throw error
-            }
+            // Throwing here ends this object, which closes the file.
+            guard ContinuousClock.now < end else { throw HomeError.busy("Another copy of localGPT Home is already running.") }
+            try await Task.sleep(for: .milliseconds(200))
         }
     }
 
-    deinit { close(file) }
+    deinit { if file >= 0 { close(file) } }
 }

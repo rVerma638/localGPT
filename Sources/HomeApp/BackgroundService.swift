@@ -19,6 +19,7 @@ enum BackgroundService {
     static let argument = "--serve"
     private static let agent = SMAppService.agent(plistName: "com.localgpt.home.server.plist")
 
+    static var isOn: Bool { agent.status == .enabled }
     static var needsApproval: Bool { agent.status == .requiresApproval }
 
     static func turnOn() throws {
@@ -37,39 +38,37 @@ enum BackgroundService {
 
     /// The service itself. It never makes a key, because it has no window to explain a missing one.
     static func run() -> Never {
-        let server: HomeServer
-        do {
-            server = try HomeServer(folder: try HomeFiles.folder(), key: try HomeFiles.key(mayCreate: false), build: HomeFiles.build)
-        } catch {
-            fail(error)
-        }
         let serving = Task.detached {
             do {
+                let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: try HomeFiles.key(mayCreate: false),
+                                                       build: HomeFiles.build)
                 try await server.run {}
                 exit(0)
             } catch is CancellationError {
                 exit(0)
             } catch {
-                fail(error)
+                // Only the kind of problem is logged, never private content.
+                FileHandle.standardError.write(Data("localGPT Home could not start: \(type(of: error))\n".utf8))
+                // macOS starts it again only after a failure that trying again could fix. The app explains the others.
+                exit(canPass(error) ? 1 : 0)
             }
         }
         // macOS asks the service to stop when the owner turns it off, logs out or restarts the Mac.
+        // Ending the task also saves the replies in progress.
         signal(SIGTERM, SIG_IGN)
         let stopping = DispatchSource.makeSignalSource(signal: SIGTERM)
-        stopping.setEventHandler {
-            Task.detached {
-                await server.endReplies()
-                serving.cancel()
-            }
-        }
+        stopping.setEventHandler { serving.cancel() }
         stopping.resume()
         withExtendedLifetime(stopping) { dispatchMain() }
     }
 
-    /// Only the kind of problem is logged, never private content.
-    private static func fail(_ error: Error) -> Never {
-        FileHandle.standardError.write(Data("localGPT Home could not start: \(type(of: error))\n".utf8))
-        exit(1)
+    /// A missing or refused key, or data this build can't read, stays that way until someone acts.
+    private static func canPass(_ error: Error) -> Bool {
+        if error is VaultError { return false }
+        switch error as? LibraryError {
+        case .newer, .unreadable, .cipher: return false
+        default: return true
+        }
     }
 
     /// Turns the service on or off without a window, for checks on a test Mac.
