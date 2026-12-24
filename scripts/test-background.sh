@@ -15,14 +15,15 @@ from pathlib import Path
 root = str(Path.cwd())
 vault = Path('Sources/ChatCore/Vault.swift')
 s = vault.read_text()
-a = s.index('private struct LoginKeychain')
+a = s.index('package struct LoginKeychain')
 b = s.index('/// One owner',a)
-s = s[:a] + '''private struct LoginKeychain: VaultSecrets {
-    func read(_ account: String) throws -> Data? {
+s = s[:a] + '''package struct LoginKeychain: VaultSecrets {
+    package init(service: String = "") {}
+    package func read(_ account: String) throws -> Data? {
         account == "history" ? Data(repeating: 7, count: 32) : nil
     }
-    func add(_ data: Data, for account: String) throws { throw VaultError.invalidSecret }
-    func replace(_ data: Data?, for account: String) throws { throw VaultError.invalidSecret }
+    package func add(_ data: Data, for account: String) throws { throw VaultError.invalidSecret }
+    package func replace(_ data: Data?, for account: String) throws { throw VaultError.invalidSecret }
 }
 
 ''' + s[b:]

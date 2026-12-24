@@ -3,11 +3,11 @@ import Darwin
 import Foundation
 import Security
 
-enum VaultError: LocalizedError {
+package enum VaultError: LocalizedError {
     case keychain(OSStatus)
     case missingKey, invalidSecret, unreadable, changed, disk
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .keychain(errSecUserCanceled), .keychain(errSecAuthFailed):
             return "macOS denied Keychain access. Choose Try Again and approve the localGPT request to read your saved key."
@@ -27,22 +27,26 @@ enum VaultError: LocalizedError {
     }
 }
 
-protocol VaultSecrets {
+package protocol VaultSecrets {
     func read(_ account: String) throws -> Data?
     func add(_ data: Data, for account: String) throws
     func replace(_ data: Data?, for account: String) throws
 }
 
-private struct LoginKeychain: VaultSecrets {
+package struct LoginKeychain: VaultSecrets {
+    private let service: String
+
+    package init(service: String = "localGPT.chat.v1") { self.service = service }
+
     // The ad hoc local build uses the macOS login keychain and its application ACL.
     private func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "localGPT.chat.v1",
+         kSecAttrService as String: service,
          kSecAttrAccount as String: account,
          kSecAttrSynchronizable as String: false]
     }
 
-    func read(_ account: String) throws -> Data? {
+    package func read(_ account: String) throws -> Data? {
         var request = query(account)
         request[kSecReturnData as String] = true
         var result: CFTypeRef?
@@ -53,14 +57,14 @@ private struct LoginKeychain: VaultSecrets {
         return data
     }
 
-    func add(_ data: Data, for account: String) throws {
+    package func add(_ data: Data, for account: String) throws {
         var item = query(account)
         item[kSecValueData as String] = data
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw VaultError.keychain(status) }
     }
 
-    func replace(_ data: Data?, for account: String) throws {
+    package func replace(_ data: Data?, for account: String) throws {
         let item = query(account) as CFDictionary
         guard let data else {
             let status = SecItemDelete(item)

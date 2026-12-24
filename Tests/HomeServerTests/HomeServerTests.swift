@@ -1,0 +1,325 @@
+import Foundation
+import HTTPTypes
+import Hummingbird
+import HummingbirdTesting
+import XCTest
+@testable import HomeServer
+
+private let secret = "synthetic-provider-key-7Q2"
+
+/// A stand-in AI provider on this machine. It speaks the OpenAI-compatible format and records what it receives.
+private actor FakeProvider {
+    private(set) var requests: [String] = []
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var open = false
+
+    func record(_ body: String) { requests.append(body) }
+
+    /// Lets replies that were asked to wait finish.
+    func release() {
+        open = true
+        held.forEach { $0.resume() }
+        held = []
+    }
+
+    func wait() async {
+        if !open { await withCheckedContinuation { held.append($0) } }
+    }
+
+    nonisolated func router() -> Router<BasicRequestContext> {
+        let router = Router()
+        router.get("/v1/models") { request, _ in
+            guard request.headers[.authorization] == "Bearer " + secret else {
+                return Response(status: .unauthorized, body: .init(byteBuffer: ByteBuffer(string: "bad key " + secret)))
+            }
+            return Response(status: .ok, body: .init(byteBuffer: ByteBuffer(string: #"{"data":[{"id":"small"},{"id":"large"}]}"#)))
+        }
+        router.get("/moved/models") { _, _ in Response.redirect(to: "/v1/models") }
+        router.post("/v1/chat/completions") { request, _ in
+            var request = request
+            let body = String(buffer: try await request.collectBody(upTo: 1_000_000))
+            await self.record(body)
+            if body.contains("please fail") {
+                return Response(status: .tooManyRequests, body: .init(byteBuffer: ByteBuffer(string: "quota for " + secret)))
+            }
+            return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init { writer in
+                func send(_ text: String) async throws { try await writer.write(ByteBuffer(string: "data: " + text + "\n\n")) }
+                try await send(#"{"choices":[{"delta":{"content":"Hello "}}]}"#)
+                if body.contains("please wait") { await self.wait() }
+                if !body.contains("please drop") {
+                    try await send(#"{"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}"#)
+                    try await send(#"{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":2}}"#)
+                    try await send("[DONE]")
+                }
+                try await writer.finish(nil)
+            })
+        }
+        return router
+    }
+}
+
+/// A browser-like caller that keeps the session cookie and remembers every byte it was sent.
+private final class Browser {
+    let client: any TestClientProtocol
+    var cookie: String?
+    var received = ""
+
+    init(_ client: any TestClientProtocol) { self.client = client }
+
+    @discardableResult
+    func call(_ method: HTTPRequest.Method, _ path: String, _ body: [String: Any]? = nil, origin: String? = "http://localhost",
+              expect status: Int = 200) async throws -> Any? {
+        var headers = HTTPFields()
+        if let cookie { headers[.cookie] = cookie }
+        if method != .get, let origin { headers[.origin] = origin }
+        if body != nil { headers[.contentType] = "application/json" }
+        let data = try body.map { ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: $0)) }
+        let response = try await client.execute(uri: path, method: method, headers: headers, body: data) { $0 }
+        received += String(buffer: response.body) + response.headers.map(\.description).joined()
+        XCTAssertEqual(Int(response.status.code), status, "\(method) \(path): \(String(buffer: response.body))")
+        if let set = response.headers[.setCookie] { cookie = String(set.prefix { $0 != ";" }) }
+        return try? JSONSerialization.jsonObject(with: Data(response.body.readableBytesView))
+    }
+
+    func object(_ method: HTTPRequest.Method, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+        let reply = try await call(method, path, body)
+        return try XCTUnwrap(reply as? [String: Any])
+    }
+
+    /// Waits for the saved reply, as a page does after its stream ends.
+    func finishedReply(in chat: String) async throws -> [String: Any] {
+        for _ in 0..<200 {
+            let saved = try await object(.get, "/api/chats/\(chat)")
+            let messages = try XCTUnwrap(saved["messages"] as? [[String: Any]])
+            if let last = messages.last, last["state"] as? String != "pending" { return last }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        struct NeverFinished: Error {}
+        throw NeverFinished()
+    }
+}
+
+final class HomeServerTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let key = Data(repeating: 4, count: 32)
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: folder) }
+
+    private func server() throws -> HomeServer { try HomeServer(folder: folder, key: key) }
+
+    private func setUp(_ browser: Browser, _ server: HomeServer) async throws {
+        try await browser.call(.post, "/api/setup", ["code": server.setupCode, "name": "Sam", "password": "correct horse battery"])
+    }
+
+    /// Runs with an owner signed in, one provider added and its "small" model turned on.
+    private func withHome(_ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
+        let fake = FakeProvider()
+        let server = try server()
+        try await Application(router: fake.router()).test(.live) { provider in
+            let address = "http://127.0.0.1:\(try XCTUnwrap(provider.port))/v1"
+            try await server.application().test(.router) { client in
+                let browser = Browser(client)
+                try await self.setUp(browser, server)
+                let added = try await browser.object(.post, "/api/admin/providers",
+                                                     ["name": "Fake", "kind": "compatible", "address": address, "key": secret])
+                let id = try XCTUnwrap(added["id"] as? String)
+                try await browser.call(.put, "/api/admin/providers/\(id)/models", ["model": "small", "enabled": true])
+                try await body(browser, server, fake, id)
+            }
+            await fake.release()
+        }
+    }
+
+    func testSetupNeedsTheCodeAndHappensOnce() async throws {
+        let server = try server()
+        XCTAssertTrue(try server.entrance().absoluteString.hasSuffix("#setup=" + server.setupCode))
+        try await server.application().test(.router) { client in
+            let browser = Browser(client)
+            let state = try await browser.object(.get, "/api/state")
+            XCTAssertEqual(state["needsSetup"] as? Bool, true)
+            try await browser.call(.post, "/api/setup", ["code": "guess", "name": "Eve", "password": "correct horse battery"], expect: 403)
+            try await browser.call(.post, "/api/setup", ["code": server.setupCode, "name": "Sam", "password": "short"], expect: 400)
+            try await self.setUp(browser, server)
+            try await browser.call(.post, "/api/setup", ["code": server.setupCode, "name": "Eve", "password": "correct horse battery"], expect: 409)
+        }
+        XCTAssertNil(try server.entrance().fragment)
+    }
+
+    func testSignInSignOutAndGuessing() async throws {
+        let server = try server()
+        try await server.application().test(.router) { client in
+            let owner = Browser(client)
+            try await self.setUp(owner, server)
+            let cookie = owner.cookie
+            try await owner.call(.get, "/api/chats")
+            try await owner.call(.delete, "/api/session")
+            owner.cookie = cookie
+            try await owner.call(.get, "/api/chats", expect: 401)
+
+            let other = Browser(client)
+            try await other.call(.get, "/api/admin/providers", expect: 401)
+            try await other.call(.post, "/api/session", ["name": "SAM", "password": "correct horse battery"])
+            for _ in 0..<5 { try await other.call(.post, "/api/session", ["name": "Sam", "password": "wrong password"], expect: 401) }
+            // Even the right password has to wait now.
+            try await other.call(.post, "/api/session", ["name": "Sam", "password": "correct horse battery"], expect: 429)
+        }
+    }
+
+    func testOtherWebsitesAreTurnedAway() async throws {
+        let server = try server()
+        try await server.application().test(.router) { client in
+            let browser = Browser(client)
+            let form: [String: Any] = ["code": server.setupCode, "name": "Eve", "password": "correct horse battery"]
+            try await browser.call(.post, "/api/setup", form, origin: "https://evil.example", expect: 403)
+            try await browser.call(.post, "/api/setup", form, origin: nil, expect: 403)
+            try await browser.call(.post, "/api/setup", form, origin: "http://localhost:9999", expect: 403)
+            let page = try await client.execute(uri: "/", method: .get) { $0 }
+            XCTAssertEqual(page.status, .ok)
+            XCTAssertTrue(page.headers[.contentSecurityPolicy]?.contains("default-src 'none'") == true)
+        }
+        // A real connection, so the request can carry a hostile host name.
+        try await server.application().test(.live) { client in
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(try XCTUnwrap(client.port))/api/state")!)
+            let (_, fine) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((fine as? HTTPURLResponse)?.statusCode, 200)
+            request.setValue("evil.example", forHTTPHeaderField: "Host")
+            let (_, refused) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((refused as? HTTPURLResponse)?.statusCode, 403)
+        }
+    }
+
+    func testChatKeepsHistoryAndCountsTokens() async throws {
+        try await withHome { browser, server, fake, provider in
+            let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "First"])
+            let id = try XCTUnwrap(chat["id"] as? String)
+            let first = try await browser.finishedReply(in: id)
+            XCTAssertEqual(first["text"] as? String, "Hello there")
+            XCTAssertEqual(first["state"] as? String, "done")
+            let account = try XCTUnwrap(try server.store.account(named: "sam")?.0)
+            XCTAssertEqual(try server.store.chats(of: account).usage(of: try XCTUnwrap(first["id"] as? Int)), TokenUsage(input: 11, output: 2))
+
+            // A failed question stays visible but is not sent again with the next one.
+            try await browser.call(.post, "/api/messages", ["chat": id, "text": "please fail"])
+            let failed = try await browser.finishedReply(in: id)
+            XCTAssertEqual(failed["state"] as? String, "failed")
+            try await browser.call(.post, "/api/messages", ["chat": id, "text": "Second"])
+            _ = try await browser.finishedReply(in: id)
+            let requests = await fake.requests
+            let sent = try XCTUnwrap(requests.last)
+            XCTAssertTrue(sent.contains("First") && sent.contains("Hello there") && sent.contains("Second"))
+            XCTAssertFalse(sent.contains("please fail"))
+
+            // A reply that ends without the provider saying so is not treated as complete.
+            try await browser.call(.post, "/api/messages", ["chat": id, "text": "please drop"])
+            let dropped = try await browser.finishedReply(in: id)
+            XCTAssertEqual(dropped["state"] as? String, "failed")
+            XCTAssertEqual(dropped["text"] as? String, "Hello ")
+
+            try await browser.call(.post, "/api/messages", ["provider": provider, "model": "large", "text": "Not turned on"], expect: 404)
+            try await browser.call(.delete, "/api/chats/\(id)", expect: 204)
+            try await browser.call(.get, "/api/chats/\(id)", expect: 404)
+        }
+    }
+
+    func testAReplyOutlivesThePageAndCanBeStopped() async throws {
+        try await withHome { browser, server, fake, provider in
+            let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"])
+            let id = try XCTUnwrap(chat["id"] as? String)
+            try await browser.call(.post, "/api/messages", ["chat": id, "text": "Too soon"], expect: 409)
+            try await browser.call(.post, "/api/chats/\(id)/stop", [:], expect: 204)
+            let stopped = try await browser.finishedReply(in: id)
+            XCTAssertEqual(stopped["state"] as? String, "stopped")
+
+            // Two pages can follow the same reply, and one that joins late still gets all of it.
+            try await browser.call(.post, "/api/messages", ["chat": id, "text": "please wait again"])
+            async let follower = browser.client.execute(uri: "/api/chats/\(id)/reply", method: .get, headers: [.cookie: browser.cookie ?? ""]) { $0 }
+            try await Task.sleep(for: .milliseconds(200))
+            await fake.release()
+            let stream = String(buffer: try await follower.body)
+            XCTAssertTrue(stream.contains("Hello"), stream)
+            XCTAssertTrue(stream.contains(#""state":"done""#), stream)
+            let last = try await browser.finishedReply(in: id)
+            XCTAssertEqual(last["text"] as? String, "Hello there")
+        }
+    }
+
+    func testTheKeyNeverLeavesTheServer() async throws {
+        try await withHome { browser, _, fake, provider in
+            let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please fail"])
+            _ = try await browser.finishedReply(in: try XCTUnwrap(chat["id"] as? String))
+            try await browser.call(.get, "/api/admin/providers")
+            try await browser.call(.get, "/api/models")
+            try await browser.call(.post, "/api/admin/providers/\(provider)/refresh", [:])
+            // A wrong key is refused, and the saved one stays.
+            try await browser.call(.patch, "/api/admin/providers/\(provider)", ["key": "another-wrong-key"], expect: 400)
+            // A new address needs the key again, so it cannot be used to collect the saved one.
+            try await browser.call(.patch, "/api/admin/providers/\(provider)", ["address": "https://evil.example/v1"], expect: 400)
+            XCTAssertFalse(browser.received.contains(secret))
+            XCTAssertTrue(browser.received.contains(#""keyEnding":"-7Q2""#))
+            let bodies = await fake.requests.joined()
+            XCTAssertFalse(bodies.contains(secret))
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 2)
+        for file in files {
+            let bytes = try Data(contentsOf: file)
+            for text in [secret, "please fail", "Sam", "SQLite format"] {
+                XCTAssertNil(bytes.range(of: Data(text.utf8)), "\(text) is readable in \(file.lastPathComponent)")
+            }
+        }
+    }
+
+    func testRedirectsAreNotFollowed() async throws {
+        let fake = FakeProvider()
+        let server = try server()
+        try await Application(router: fake.router()).test(.live) { provider in
+            let port = try XCTUnwrap(provider.port)
+            try await server.application().test(.router) { client in
+                let browser = Browser(client)
+                try await self.setUp(browser, server)
+                try await browser.call(.post, "/api/admin/providers",
+                                       ["name": "Moved", "kind": "compatible", "address": "http://127.0.0.1:\(port)/moved", "key": secret], expect: 400)
+                let saved = try await browser.call(.get, "/api/admin/providers") as? [Any]
+                XCTAssertEqual(saved?.count, 0)
+            }
+        }
+    }
+
+    func testRestartKeepsDataAndClosesUnfinishedReplies() async throws {
+        try await withHome { browser, _, _, provider in
+            let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"])
+            let id = try XCTUnwrap(chat["id"] as? String)
+            // Open the same files as a restarted server would, while the first never gets to finish.
+            let restarted = try HomeServer(folder: self.folder, key: self.key)
+            try await restarted.application().test(.router) { client in
+                let again = Browser(client)
+                try await again.call(.post, "/api/session", ["name": "Sam", "password": "correct horse battery"])
+                let reply = try await again.finishedReply(in: id)
+                XCTAssertEqual(reply["state"] as? String, "failed")
+                XCTAssertFalse((reply["note"] as? String ?? "").isEmpty)
+            }
+        }
+        XCTAssertThrowsError(try HomeServer(folder: folder, key: Data(repeating: 5, count: 32)))
+        XCTAssertNoThrow(try server())
+    }
+
+    func testMembersCannotManageAndChatsStayPrivate() async throws {
+        try await withHome { browser, server, _, provider in
+            let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Private"])
+            let id = try XCTUnwrap(chat["id"] as? String)
+            _ = try await browser.finishedReply(in: id)
+            let member = try server.store.addAccount(name: "Kim", role: .member)
+            let other = Browser(browser.client)
+            other.cookie = HomeServer.cookie + "=" + (try server.store.createSession(for: member))
+            try await other.call(.get, "/api/models")
+            try await other.call(.get, "/api/admin/providers", expect: 403)
+            try await other.call(.delete, "/api/admin/providers/\(provider)", expect: 403)
+            try await other.call(.put, "/api/admin/instructions", ["text": "Mine now"], expect: 403)
+            for (method, path) in [(HTTPRequest.Method.get, ""), (.delete, ""), (.get, "/reply")] {
+                try await other.call(method, "/api/chats/\(id)\(path)", expect: 404)
+            }
+            let chats = try await other.call(.get, "/api/chats") as? [Any]
+            XCTAssertEqual(chats?.count, 0)
+        }
+    }
+}

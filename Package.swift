@@ -5,11 +5,18 @@ let package = Package(
     name: "localGPT",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/sqlcipher/SQLCipher.swift.git", exact: "4.22.0")
+        .package(url: "https://github.com/sqlcipher/SQLCipher.swift.git", exact: "4.22.0"),
+        .package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.29.0")
     ],
     targets: [
         .target(name: "ChatCore", dependencies: [.product(name: "SQLCipher", package: "SQLCipher.swift")]),
         .executableTarget(name: "Desktop", dependencies: ["ChatCore"]),
-        .testTarget(name: "ChatCoreTests", dependencies: ["ChatCore", "Desktop"])
+        .target(name: "HomeServer", dependencies: ["ChatCore", .product(name: "Hummingbird", package: "hummingbird")],
+                resources: [.embedInCode("web/index.html"), .embedInCode("web/app.js"), .embedInCode("web/style.css")]),
+        .executableTarget(name: "HomeApp", dependencies: ["ChatCore", "HomeServer"]),
+        .testTarget(name: "ChatCoreTests", dependencies: ["ChatCore", "Desktop"]),
+        .testTarget(name: "HomeServerTests", dependencies: [
+            "HomeServer", .product(name: "HummingbirdTesting", package: "hummingbird")
+        ])
     ]
 )

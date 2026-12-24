@@ -1,0 +1,469 @@
+import ChatCore
+import CryptoKit
+import Foundation
+import HTTPTypes
+import Hummingbird
+import Logging
+
+/// The home server: accounts, providers and chats for one household, reached from a browser.
+/// It accepts connections from this Mac only.
+public final class HomeServer: Sendable {
+    public static let defaultPort = 8470
+
+    let store: HomeStore
+    let replies = ReplyCenter()
+    let signIns = SignInGuard()
+    /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
+    let setupCode = Data.random(24).token
+    private let port: Int
+
+    /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
+    public init(folder: URL, key: Data, port: Int = HomeServer.defaultPort) throws {
+        store = try HomeStore(folder: folder, key: key)
+        self.port = port
+    }
+
+    public static func newKey() -> Data { Data.random(32) }
+
+    public static func hasData(in folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(HomeStore.file).path)
+    }
+
+    /// The page to open. Before setup it carries the one-time code after `#`, which browsers do not send or log.
+    public func entrance() throws -> URL {
+        let page = "http://127.0.0.1:\(port)/"
+        return URL(string: try store.hasOwner() ? page : page + "#setup=" + setupCode)!
+    }
+
+    /// Serves until the surrounding task is cancelled.
+    public func run(onReady: @escaping @Sendable () async -> Void) async throws {
+        do {
+            try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
+        } catch {
+            await replies.stopAll()
+            throw error
+        }
+        await replies.stopAll()
+    }
+
+    func application(onReady: @escaping @Sendable () async -> Void = {}) -> some ApplicationProtocol {
+        // Request lines are never logged. Only failures inside the web server itself are.
+        var logger = Logger(label: "localGPT.home")
+        logger.logLevel = .error
+        return Application(router: router(),
+                           configuration: .init(address: .hostname("127.0.0.1", port: port), serverName: nil),
+                           onServerRunning: { _ in await onReady() }, logger: logger)
+    }
+
+    func router() -> Router<BasicRequestContext> {
+        let router = Router()
+        router.add(middleware: LocalOnly())
+        addPages(to: router)
+        addAccounts(to: router)
+        addProviders(to: router)
+        addChats(to: router)
+        return router
+    }
+
+    // MARK: Pages
+
+    private func addPages(to router: Router<BasicRequestContext>) {
+        let files: [(RouterPath, [UInt8], String)] = [
+            ("/", PackageResources.index_html, "text/html; charset=utf-8"),
+            ("/app.js", PackageResources.app_js, "text/javascript; charset=utf-8"),
+            ("/style.css", PackageResources.style_css, "text/css; charset=utf-8")
+        ]
+        for (path, bytes, type) in files {
+            router.get(path) { _, _ in
+                Response(status: .ok, headers: [.contentType: type], body: .init(byteBuffer: ByteBuffer(bytes: bytes)))
+            }
+        }
+    }
+
+    // MARK: Accounts
+
+    static let cookie = "localgpt_home"
+
+    private func account(_ request: Request) throws -> Account {
+        guard let token = request.cookies[Self.cookie]?.value, let account = try store.account(session: token) else {
+            throw HomeError.signIn
+        }
+        return account
+    }
+
+    private func admin(_ request: Request) throws -> Account {
+        let account = try account(request)
+        guard account.role.managesHome else { throw HomeError.notAllowed }
+        return account
+    }
+
+    private func signedIn(_ account: Account) throws -> Response {
+        var response = try Self.json(State(needsSetup: false, account: account))
+        response.setCookie(Cookie(name: Self.cookie, value: try store.createSession(for: account),
+                                  maxAge: Int(HomeStore.sessionLifetime), path: "/", secure: false, httpOnly: true,
+                                  sameSite: .strict))
+        return response
+    }
+
+    private struct State: Encodable {
+        let needsSetup: Bool
+        let account: Account?
+    }
+
+    private func addAccounts(to router: Router<BasicRequestContext>) {
+        router.get("/api/state") { request, _ in
+            let account = try? self.account(request)
+            return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account))
+        }
+
+        struct Setup: Decodable {
+            let code: String
+            let name: String
+            let password: String
+        }
+        router.post("/api/setup") { request, _ in
+            let form = try await Self.body(Setup.self, request)
+            guard try !self.store.hasOwner() else { throw HomeError.setupDone }
+            guard SymmetricKey(data: Data(form.code.utf8)) == SymmetricKey(data: Data(self.setupCode.utf8)) else {
+                throw HomeError.setupCode
+            }
+            let name = try ProviderRules.name(form.name)
+            guard PasswordHash.lengths.contains(form.password.count) else {
+                throw HomeError.invalid("Use a password of at least \(PasswordHash.lengths.lowerBound) characters.")
+            }
+            return try self.signedIn(try self.store.createOwner(name: name, password: PasswordHash(form.password)))
+        }
+
+        struct SignIn: Decodable {
+            let name: String
+            let password: String
+        }
+        router.post("/api/session") { request, _ in
+            let form = try await Self.body(SignIn.self, request)
+            let name = form.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.count <= 60, form.password.count <= PasswordHash.lengths.upperBound else { throw HomeError.credentials }
+            try await self.signIns.begin(name)
+            // An unknown name does the same work, so timing does not reveal who has an account.
+            let found = try self.store.account(named: name)
+            let hash = found?.1 ?? PasswordHash(salt: Data(count: 16), digest: Data(count: 32), rounds: PasswordHash.rounds)
+            guard try hash.matches(form.password), let account = found?.0 else { throw HomeError.credentials }
+            await self.signIns.succeeded(name)
+            return try self.signedIn(account)
+        }
+        router.delete("/api/session") { request, _ in
+            if let token = request.cookies[Self.cookie]?.value { try self.store.endSession(token) }
+            var response = try Self.json(State(needsSetup: false, account: nil))
+            response.setCookie(Cookie(name: Self.cookie, value: "", maxAge: 0, path: "/", secure: false, httpOnly: true,
+                                      sameSite: .strict))
+            return response
+        }
+    }
+
+    // MARK: Providers
+
+    /// What a browser may know about a provider. The key itself never leaves the server.
+    private struct ProviderView: Encodable {
+        let id: UUID
+        let name: String
+        let kind: Provider.Kind
+        let address: String
+        let keyEnding: String
+        let models: [ProviderModel]
+    }
+
+    private func view(_ provider: Provider) throws -> ProviderView {
+        ProviderView(id: provider.id, name: provider.name, kind: provider.kind, address: provider.address.absoluteString,
+                     keyEnding: String(provider.key.suffix(4)), models: try store.models(of: provider.id))
+    }
+
+    private func addProviders(to router: Router<BasicRequestContext>) {
+        router.get("/api/admin/providers") { request, _ in
+            _ = try self.admin(request)
+            return try Self.json(try self.store.providers().map(self.view))
+        }
+
+        struct NewProvider: Decodable {
+            let name: String
+            let kind: Provider.Kind
+            let address: String?
+            let key: String
+        }
+        router.post("/api/admin/providers") { request, _ in
+            _ = try self.admin(request)
+            let form = try await Self.body(NewProvider.self, request)
+            let address = try ProviderRules.address(form.address, kind: form.kind)
+            let provider = Provider(id: UUID(), name: try ProviderRules.name(form.name), kind: form.kind,
+                                    address: address, key: try ProviderRules.key(form.key, address: address))
+            // Nothing is saved until the provider has answered.
+            let models = try await self.listModels(provider)
+            try self.store.save(provider)
+            try self.store.refresh(models, of: provider.id)
+            return try Self.json(try self.view(provider))
+        }
+
+        struct Change: Decodable {
+            let name: String?
+            let address: String?
+            let key: String?
+        }
+        router.patch("/api/admin/providers/:id") { request, context in
+            _ = try self.admin(request)
+            let old = try self.store.provider(try Self.id(context))
+            let form = try await Self.body(Change.self, request)
+            let address = try form.address.map { try ProviderRules.address($0, kind: old.kind) } ?? old.address
+            // Otherwise a changed address could be used to read a saved key.
+            guard address == old.address || form.key != nil else {
+                throw HomeError.invalid("Enter the key again when you change the address.")
+            }
+            let provider = Provider(id: old.id, name: try form.name.map(ProviderRules.name) ?? old.name, kind: old.kind,
+                                    address: address, key: try form.key.map { try ProviderRules.key($0, address: address) } ?? old.key)
+            if provider.key != old.key || provider.address != old.address {
+                let models = try await self.listModels(provider)
+                try self.store.save(provider)
+                try self.store.refresh(models, of: provider.id)
+            } else {
+                try self.store.save(provider)
+            }
+            return try Self.json(try self.view(provider))
+        }
+        router.delete("/api/admin/providers/:id") { request, context in
+            _ = try self.admin(request)
+            try self.store.deleteProvider(try Self.id(context))
+            return Response(status: .noContent)
+        }
+        router.post("/api/admin/providers/:id/refresh") { request, context in
+            _ = try self.admin(request)
+            let provider = try self.store.provider(try Self.id(context))
+            try self.store.refresh(try await self.listModels(provider), of: provider.id)
+            return try Self.json(try self.view(provider))
+        }
+
+        struct ModelChoice: Decodable {
+            let model: String
+            let enabled: Bool
+        }
+        router.put("/api/admin/providers/:id/models") { request, context in
+            _ = try self.admin(request)
+            let provider = try self.store.provider(try Self.id(context))
+            let form = try await Self.body(ModelChoice.self, request)
+            guard ProviderRules.validModel(form.model) else { throw HomeError.invalid("Enter the model’s exact ID.") }
+            try self.store.setModel(form.model, enabled: form.enabled, of: provider.id)
+            return try Self.json(try self.view(provider))
+        }
+
+        struct Instructions: Codable {
+            let text: String
+        }
+        router.get("/api/admin/instructions") { request, _ in
+            _ = try self.admin(request)
+            return try Self.json(Instructions(text: try self.store.instructions()))
+        }
+        router.put("/api/admin/instructions") { request, _ in
+            _ = try self.admin(request)
+            let form = try await Self.body(Instructions.self, request)
+            guard form.text.utf8.count <= ChatInstructions.byteLimit else {
+                throw HomeError.invalid("Keep the instructions under \(ChatInstructions.byteLimit) characters.")
+            }
+            try self.store.setInstructions(form.text)
+            return try Self.json(form)
+        }
+    }
+
+    private func listModels(_ provider: Provider) async throws -> [ProviderModel] {
+        let client = ProviderClient(provider: provider)
+        do {
+            return try ProviderClient.models(try await ProviderTransport.fetch(client.modelsRequest()))
+        } catch ProviderFailure.key {
+            throw HomeError.invalid("The provider didn’t accept this key. Check that you copied all of it.")
+        } catch ProviderFailure.model {
+            throw HomeError.invalid("The provider has no model list at this address. Check the web address.")
+        } catch let failure as ProviderFailure {
+            throw HomeError.invalid(failure.localizedDescription)
+        }
+    }
+
+    // MARK: Chats
+
+    private struct Choice: Encodable {
+        let providerID: UUID
+        let provider: String
+        let model: String
+        let label: String
+    }
+
+    private struct ChatView: Encodable {
+        let chat: ChatSummary
+        let messages: [ChatMessage]
+        /// False when the chat's provider or model is no longer offered.
+        let available: Bool
+    }
+
+    private func usable(_ provider: UUID, _ model: String) throws -> (Provider, ProviderModel)? {
+        guard let found = try store.providers().first(where: { $0.id == provider }),
+              let choice = try store.models(of: provider).first(where: { $0.id == model && $0.enabled }) else { return nil }
+        return (found, choice)
+    }
+
+    private func addChats(to router: Router<BasicRequestContext>) {
+        router.get("/api/models") { request, _ in
+            _ = try self.account(request)
+            return try Self.json(try self.store.providers().flatMap { provider in
+                try self.store.models(of: provider.id).filter(\.enabled).map {
+                    Choice(providerID: provider.id, provider: provider.name, model: $0.id, label: $0.label)
+                }
+            })
+        }
+        router.get("/api/chats") { request, _ in
+            try Self.json(try self.store.chats(of: try self.account(request)).chats())
+        }
+        router.get("/api/chats/:id") { request, context in
+            let chats = try self.store.chats(of: try self.account(request))
+            let chat = try chats.chat(try Self.id(context))
+            return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
+                                          available: try self.usable(chat.providerID, chat.model) != nil))
+        }
+        router.delete("/api/chats/:id") { request, context in
+            let chats = try self.store.chats(of: try self.account(request))
+            let chat = try chats.chat(try Self.id(context))
+            await self.replies.stop(chat.id)
+            try chats.delete(chat.id)
+            return Response(status: .noContent)
+        }
+
+        struct Question: Decodable {
+            let chat: UUID?
+            let provider: UUID?
+            let model: String?
+            let text: String
+            let timeZone: String?
+        }
+        router.post("/api/messages") { request, _ in
+            let account = try self.account(request)
+            let form = try await Self.body(Question.self, request)
+            let text = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw HomeError.invalid("Write a message first.") }
+            guard text.utf8.count <= 200_000 else { throw HomeError.invalid("This message is too long to send.") }
+            let chats = try self.store.chats(of: account)
+            // A chat keeps the provider and model it started with.
+            let chat = try form.chat.map(chats.chat)
+            guard let provider = chat?.providerID ?? form.provider, let model = chat?.model ?? form.model else {
+                throw HomeError.invalid("Choose a model first.")
+            }
+            guard let (chosen, choice) = try self.usable(provider, model) else {
+                throw HomeError.missing("This model is no longer available. Start a new chat with another one.")
+            }
+            let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
+            let instructions = ChatInstructions.forSend(text: try self.store.instructions(), at: Date(), in: zone)
+            do {
+                return try Self.json(try await self.replies.start(
+                    person: account.id, store: chats, chat: chat?.id, prompt: text,
+                    client: ProviderClient(provider: chosen), model: choice, instructions: instructions))
+            } catch let failure as ProviderFailure {
+                throw HomeError.invalid(failure.localizedDescription)
+            }
+        }
+        router.post("/api/chats/:id/stop") { request, context in
+            let chat = try self.store.chats(of: try self.account(request)).chat(try Self.id(context))
+            await self.replies.stop(chat.id)
+            return Response(status: .noContent)
+        }
+        router.get("/api/chats/:id/reply") { request, context in
+            let chat = try self.store.chats(of: try self.account(request)).chat(try Self.id(context))
+            guard let events = await self.replies.watch(chat.id) else { return Response(status: .noContent) }
+            return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init { writer in
+                for await event in events {
+                    let line = try JSONEncoder().encode(Update(event))
+                    try await writer.write(ByteBuffer(string: "data: " + String(decoding: line, as: UTF8.self) + "\n\n"))
+                }
+                try await writer.finish(nil)
+            })
+        }
+    }
+
+    private struct Update: Encodable {
+        var text: String?
+        var state: ChatMessage.State?
+        var note: String?
+
+        init(_ event: ReplyEvent) {
+            switch event {
+            case .text(let text): self.text = text
+            case .finished(let state, let note): (self.state, self.note) = (state, note)
+            }
+        }
+    }
+
+    // MARK: Requests
+
+    private static func id(_ context: BasicRequestContext) throws -> UUID {
+        guard let id = context.parameters.get("id").flatMap(UUID.init(uuidString:)) else {
+            throw HomeError.missing("This item doesn’t exist.")
+        }
+        return id
+    }
+
+    private static func body<T: Decodable>(_ type: T.Type, _ request: Request) async throws -> T {
+        var request = request
+        guard let buffer = try? await request.collectBody(upTo: 1024 * 1024) else {
+            throw HomeError.invalid("This request is too large.")
+        }
+        guard let form = try? JSONDecoder().decode(type, from: Data(buffer.readableBytesView)) else {
+            throw HomeError.invalid("Something was missing. Reload the page and try again.")
+        }
+        return form
+    }
+
+    static func json(_ value: some Encodable, status: HTTPResponse.Status = .ok) throws -> Response {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return Response(status: status, headers: [.contentType: "application/json; charset=utf-8"],
+                        body: .init(byteBuffer: ByteBuffer(bytes: try encoder.encode(value))))
+    }
+}
+
+/// Turns away other websites that try to reach this server through the browser, sets the page's security
+/// rules, and keeps internal error details out of replies.
+struct LocalOnly: RouterMiddleware {
+    typealias Context = BasicRequestContext
+
+    private static let rules: HTTPFields = [
+        .contentSecurityPolicy: "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+        .xContentTypeOptions: "nosniff",
+        .init("Referrer-Policy")!: "no-referrer",
+        .init("Cross-Origin-Resource-Policy")!: "same-origin",
+        .cacheControl: "no-store"
+    ]
+
+    private func check(_ request: Request) throws {
+        // A hostile site can point its own name at this Mac, so the name in the request must be a local one.
+        let authority = request.head.authority ?? ""
+        let host = authority.split(separator: ":", maxSplits: 1).first.map { $0.lowercased() }
+        guard let host, ["127.0.0.1", "localhost"].contains(host) else { throw HomeError.notAllowed }
+        guard request.method != .get, request.method != .head else { return }
+        guard request.headers[.origin] == "http://" + authority else { throw HomeError.notAllowed }
+        if request.method != .delete {
+            guard request.headers[.contentType]?.hasPrefix("application/json") == true else { throw HomeError.notAllowed }
+        }
+    }
+
+    private struct Problem: Encodable {
+        let error: String
+    }
+
+    func handle(_ request: Request, context: Context,
+                next: (Request, Context) async throws -> Response) async throws -> Response {
+        var response: Response
+        do {
+            try check(request)
+            response = try await next(request, context)
+        } catch let error as HomeError {
+            response = try HomeServer.json(Problem(error: error.localizedDescription), status: .init(code: error.status))
+        } catch let error as HTTPError {
+            response = try HomeServer.json(Problem(error: "This page doesn’t exist."), status: error.status)
+        } catch {
+            response = try HomeServer.json(Problem(error: HomeError.storage.localizedDescription), status: .internalServerError)
+        }
+        for field in Self.rules { response.headers[field.name] = field.value }
+        return response
+    }
+}

@@ -1,0 +1,150 @@
+import ChatCore
+import Foundation
+
+struct ChatSummary: Codable, Equatable {
+    let id: UUID
+    let title: String
+    let providerID: UUID
+    let providerName: String
+    let model: String
+    let updated: Date
+}
+
+struct ChatMessage: Codable, Equatable {
+    enum State: String, Codable {
+        case done, pending, stopped, failed
+    }
+
+    let id: Int
+    let role: String
+    let text: String
+    let state: State
+    /// Why a reply is incomplete, in words for the reader.
+    let note: String
+}
+
+/// One person's chats, in a file no other account opens.
+final class ChatStore: Sendable {
+    private static let version = 1
+    static let missing = HomeError.missing("This chat has been deleted.")
+
+    private let db: CipherDatabase
+
+    init(_ db: CipherDatabase) throws {
+        self.db = db
+        try db.locked {
+            let current = try db.rows("PRAGMA user_version") { $0.int(0) }.first ?? 0
+            guard current <= Self.version else { throw LibraryError.newer }
+            if current == 0 {
+                try db.transaction {
+                    try db.execute("""
+                    CREATE TABLE chat(
+                        id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, provider_id TEXT NOT NULL,
+                        provider_name TEXT NOT NULL, model TEXT NOT NULL, updated INTEGER NOT NULL
+                    );
+                    CREATE TABLE message(
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        chat_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+                        role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                        text TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL,
+                        input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, created INTEGER NOT NULL
+                    );
+                    CREATE INDEX message_chat ON message(chat_id, id);
+                    PRAGMA user_version = 1;
+                    """)
+                }
+            }
+            // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
+            try db.execute("UPDATE message SET state = 'failed', note = ? WHERE state = 'pending'",
+                           [.text("The server stopped before this reply finished. The provider may still charge for it.")])
+        }
+    }
+
+    private static let columns = "id, title, provider_id, provider_name, model, updated"
+
+    private static func summary(_ row: CipherDatabase.Row) throws -> ChatSummary {
+        ChatSummary(id: try row.uuid(0), title: row.text(1), providerID: try row.uuid(2), providerName: row.text(3),
+                    model: row.text(4), updated: Date(timeIntervalSince1970: TimeInterval(row.int(5))))
+    }
+
+    func chats() throws -> [ChatSummary] {
+        try db.locked { try db.rows("SELECT \(Self.columns) FROM chat ORDER BY updated DESC, rowid DESC", read: Self.summary) }
+    }
+
+    func chat(_ id: UUID) throws -> ChatSummary {
+        let found = try db.locked {
+            try db.rows("SELECT \(Self.columns) FROM chat WHERE id = ?", [.text(id.uuidString)], read: Self.summary).first
+        }
+        guard let found else { throw Self.missing }
+        return found
+    }
+
+    func messages(in chat: UUID) throws -> [ChatMessage] {
+        try db.locked {
+            try db.rows("SELECT id, role, text, state, note FROM message WHERE chat_id = ? ORDER BY id",
+                        [.text(chat.uuidString)]) {
+                guard let state = ChatMessage.State(rawValue: $0.text(3)) else { throw HomeError.storage }
+                return ChatMessage(id: $0.int(0), role: $0.text(1), text: $0.text(2), state: state, note: $0.text(4))
+            }
+        }
+    }
+
+    /// Finished questions and answers. Anything unfinished stays on this Mac and out of later requests.
+    static func history(_ messages: [ChatMessage]) -> [Message] {
+        zip(messages, messages.dropFirst()).flatMap { question, answer in
+            question.role == "user" && answer.role == "assistant" && answer.state == .done
+                ? [Message(role: "user", text: question.text), Message(role: "assistant", text: answer.text)] : []
+        }
+    }
+
+    func create(provider: Provider, model: String, prompt: String) throws -> ChatSummary {
+        let title = String(prompt.prefix(64)).replacingOccurrences(of: "\n", with: " ")
+        let chat = ChatSummary(id: UUID(), title: title, providerID: provider.id, providerName: provider.name,
+                               model: model, updated: Date())
+        try db.locked {
+            try db.execute("INSERT INTO chat VALUES (?, ?, ?, ?, ?, ?)",
+                           [.text(chat.id.uuidString), .text(title), .text(provider.id.uuidString), .text(provider.name),
+                            .text(model), .int(Int(chat.updated.timeIntervalSince1970))])
+        }
+        return chat
+    }
+
+    /// Saves the question and an empty reply before anything is sent. Returns the reply's ID.
+    func begin(_ prompt: String, in chat: UUID) throws -> Int {
+        let now = Int(Date().timeIntervalSince1970)
+        return try db.locked {
+            try db.transaction {
+                let insert = "INSERT INTO message(chat_id, role, text, state, note, input_tokens, output_tokens, created) VALUES (?, ?, ?, ?, '', 0, 0, ?)"
+                try db.execute("UPDATE chat SET updated = ? WHERE id = ?", [.int(now), .text(chat.uuidString)])
+                guard db.changes == 1 else { throw Self.missing }
+                try db.execute(insert, [.text(chat.uuidString), .text("user"), .text(prompt), .text("done"), .int(now)])
+                try db.execute(insert, [.text(chat.uuidString), .text("assistant"), .text(""), .text("pending"), .int(now)])
+                return try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]
+            }
+        }
+    }
+
+    func finish(_ reply: Int, text: String, state: ChatMessage.State, note: String, usage: TokenUsage) throws {
+        try db.locked {
+            try db.execute("""
+            UPDATE message SET text = ?, state = ?, note = ?, input_tokens = ?, output_tokens = ?
+            WHERE id = ? AND state = 'pending'
+            """, [.text(text), .text(state.rawValue), .text(note), .int(usage.input), .int(usage.output), .int(reply)])
+        }
+    }
+
+    func usage(of reply: Int) throws -> TokenUsage? {
+        try db.locked {
+            try db.rows("SELECT input_tokens, output_tokens FROM message WHERE id = ?", [.int(reply)]) {
+                TokenUsage(input: $0.int(0), output: $0.int(1))
+            }.first
+        }
+    }
+
+    func delete(_ chat: UUID) throws {
+        try db.locked {
+            try db.execute("DELETE FROM chat WHERE id = ?", [.text(chat.uuidString)])
+            guard db.changes == 1 else { throw Self.missing }
+        }
+    }
+}

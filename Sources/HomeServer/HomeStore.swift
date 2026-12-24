@@ -1,0 +1,282 @@
+import ChatCore
+import CryptoKit
+import Foundation
+
+enum Role: String, Codable {
+    case owner, admin, member
+
+    var managesHome: Bool { self != .member }
+}
+
+struct Account: Codable, Equatable {
+    let id: UUID
+    let name: String
+    let role: Role
+}
+
+struct Provider: Equatable {
+    enum Kind: String, Codable {
+        case openAI = "openai", anthropic, compatible
+    }
+
+    let id: UUID
+    let name: String
+    let kind: Kind
+    let address: URL
+    let key: String
+}
+
+struct ProviderModel: Codable, Equatable {
+    let id: String
+    let label: String
+    let maxOutput: Int?
+    var enabled = false
+}
+
+/// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
+/// file for each person, encrypted with a key of its own.
+final class HomeStore: @unchecked Sendable {
+    private static let version = 1
+    static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
+
+    private let folder: URL
+    private let mainKey: SymmetricKey
+    private let db: CipherDatabase
+    private let lock = NSLock()
+    private var opened: [UUID: ChatStore] = [:]
+
+    init(folder: URL, key: Data) throws {
+        guard key.count == 32 else { throw HomeError.storage }
+        self.folder = folder
+        mainKey = SymmetricKey(data: key)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        db = try Self.open(folder.appendingPathComponent(Self.file), key: mainKey, purpose: "home")
+        try migrate()
+    }
+
+    static let file = "home.v1.db"
+
+    private static func open(_ file: URL, key: SymmetricKey, purpose: String) throws -> CipherDatabase {
+        let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, info: Data("localGPT/home/v1/\(purpose)".utf8),
+                                             outputByteCount: 32)
+        let database = try CipherDatabase(file: file, key: derived.withUnsafeBytes { Data($0) })
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return database
+    }
+
+    private func migrate() throws {
+        try db.locked {
+            let current = try db.rows("PRAGMA user_version") { $0.int(0) }.first ?? 0
+            guard current <= Self.version else { throw LibraryError.newer }
+            guard current == 0 else { return }
+            try db.transaction {
+                try db.execute("""
+                CREATE TABLE account(
+                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, lookup TEXT NOT NULL UNIQUE,
+                    role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'member')),
+                    salt BLOB NOT NULL, digest BLOB NOT NULL, rounds INTEGER NOT NULL
+                );
+                CREATE UNIQUE INDEX one_owner ON account(role) WHERE role = 'owner';
+                CREATE TABLE session(
+                    digest BLOB PRIMARY KEY NOT NULL,
+                    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                    expires INTEGER NOT NULL
+                );
+                CREATE TABLE provider(
+                    id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('openai', 'anthropic', 'compatible')),
+                    address TEXT NOT NULL, secret TEXT NOT NULL
+                );
+                CREATE TABLE model(
+                    provider_id TEXT NOT NULL REFERENCES provider(id) ON DELETE CASCADE,
+                    id TEXT NOT NULL, label TEXT NOT NULL, max_output INTEGER NOT NULL, enabled INTEGER NOT NULL,
+                    PRIMARY KEY(provider_id, id)
+                );
+                CREATE TABLE setting(name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                PRAGMA user_version = 1;
+                """)
+            }
+        }
+    }
+
+    // MARK: Accounts
+
+    private static func lookup(_ name: String) -> String {
+        name.precomposedStringWithCompatibilityMapping.lowercased()
+    }
+
+    func hasOwner() throws -> Bool {
+        try db.locked { try !db.rows("SELECT 1 FROM account WHERE role = 'owner'") { _ in true }.isEmpty }
+    }
+
+    func createOwner(name: String, password: PasswordHash) throws -> Account {
+        try db.locked {
+            try db.transaction {
+                guard try db.rows("SELECT 1 FROM account", read: { _ in true }).isEmpty else { throw HomeError.setupDone }
+                return try insert(name: name, role: .owner, password: password)
+            }
+        }
+    }
+
+    private func insert(name: String, role: Role, password: PasswordHash) throws -> Account {
+        let account = Account(id: UUID(), name: name, role: role)
+        try db.execute("INSERT INTO account VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       [.text(account.id.uuidString), .text(name), .text(Self.lookup(name)), .text(role.rawValue),
+                        .data(password.salt), .data(password.digest), .int(password.rounds)])
+        return account
+    }
+
+    /// Nothing in the app calls this yet. Invitations will.
+    func addAccount(name: String, role: Role) throws -> Account {
+        let password = PasswordHash(salt: Data.random(16), digest: Data.random(32), rounds: 1)
+        return try db.locked { try insert(name: name, role: role, password: password) }
+    }
+
+    private static func account(_ row: CipherDatabase.Row) throws -> Account {
+        guard let role = Role(rawValue: row.text(2)) else { throw HomeError.storage }
+        return Account(id: try row.uuid(0), name: row.text(1), role: role)
+    }
+
+    func account(named name: String) throws -> (Account, PasswordHash)? {
+        try db.locked {
+            try db.rows("SELECT id, name, role, salt, digest, rounds FROM account WHERE lookup = ?",
+                        [.text(Self.lookup(name))]) {
+                (try Self.account($0), PasswordHash(salt: $0.data(3), digest: $0.data(4), rounds: $0.int(5)))
+            }.first
+        }
+    }
+
+    // MARK: Sessions
+
+    /// Only a digest is stored, so the file cannot be used to sign in.
+    private static func digest(_ token: String) -> Data { Data(SHA256.hash(data: Data(token.utf8))) }
+
+    func createSession(for account: Account, now: Date = Date()) throws -> String {
+        let token = Data.random(32).token
+        try db.locked {
+            try db.execute("DELETE FROM session WHERE expires <= ?", [.int(Int(now.timeIntervalSince1970))])
+            try db.execute("INSERT INTO session VALUES (?, ?, ?)",
+                           [.data(Self.digest(token)), .text(account.id.uuidString),
+                            .int(Int(now.addingTimeInterval(Self.sessionLifetime).timeIntervalSince1970))])
+        }
+        return token
+    }
+
+    func account(session token: String, now: Date = Date()) throws -> Account? {
+        try db.locked {
+            try db.rows("""
+            SELECT a.id, a.name, a.role FROM session s JOIN account a ON a.id = s.account_id
+            WHERE s.digest = ? AND s.expires > ?
+            """, [.data(Self.digest(token)), .int(Int(now.timeIntervalSince1970))], read: Self.account).first
+        }
+    }
+
+    func endSession(_ token: String) throws {
+        try db.locked { try db.execute("DELETE FROM session WHERE digest = ?", [.data(Self.digest(token))]) }
+    }
+
+    // MARK: Providers
+
+    private static func provider(_ row: CipherDatabase.Row) throws -> Provider {
+        guard let kind = Provider.Kind(rawValue: row.text(2)), let address = URL(string: row.text(3)) else {
+            throw HomeError.storage
+        }
+        return Provider(id: try row.uuid(0), name: row.text(1), kind: kind, address: address, key: row.text(4))
+    }
+
+    func providers() throws -> [Provider] {
+        try db.locked {
+            try db.rows("SELECT id, name, kind, address, secret FROM provider ORDER BY position", read: Self.provider)
+        }
+    }
+
+    func provider(_ id: UUID) throws -> Provider {
+        guard let provider = try providers().first(where: { $0.id == id }) else {
+            throw HomeError.missing("This provider has been removed.")
+        }
+        return provider
+    }
+
+    func save(_ provider: Provider) throws {
+        try db.locked {
+            try db.execute("""
+            INSERT INTO provider VALUES (?, (SELECT coalesce(max(position), 0) + 1 FROM provider), ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name = excluded.name, address = excluded.address, secret = excluded.secret
+            """, [.text(provider.id.uuidString), .text(provider.name), .text(provider.kind.rawValue),
+                  .text(provider.address.absoluteString), .text(provider.key)])
+        }
+    }
+
+    func deleteProvider(_ id: UUID) throws {
+        try db.locked {
+            try db.execute("DELETE FROM provider WHERE id = ?", [.text(id.uuidString)])
+            guard db.changes == 1 else { throw HomeError.missing("This provider has been removed.") }
+        }
+    }
+
+    func models(of provider: UUID) throws -> [ProviderModel] {
+        try db.locked {
+            try db.rows("SELECT id, label, max_output, enabled FROM model WHERE provider_id = ? ORDER BY label, id",
+                        [.text(provider.uuidString)]) {
+                ProviderModel(id: $0.text(0), label: $0.text(1), maxOutput: $0.int(2) > 0 ? $0.int(2) : nil,
+                              enabled: $0.int(3) == 1)
+            }
+        }
+    }
+
+    /// Takes a fresh list from the provider. Models the family already uses stay, even when they are not listed.
+    func refresh(_ models: [ProviderModel], of provider: UUID) throws {
+        try db.locked {
+            try db.transaction {
+                try db.execute("DELETE FROM model WHERE provider_id = ? AND enabled = 0", [.text(provider.uuidString)])
+                for model in models { try insert(model, provider: provider) }
+            }
+        }
+    }
+
+    func setModel(_ id: String, enabled: Bool, of provider: UUID) throws {
+        try db.locked {
+            try db.transaction {
+                try insert(ProviderModel(id: id, label: id, maxOutput: nil), provider: provider, keepLabel: true)
+                try db.execute("UPDATE model SET enabled = ? WHERE provider_id = ? AND id = ?",
+                               [.int(enabled ? 1 : 0), .text(provider.uuidString), .text(id)])
+            }
+        }
+    }
+
+    private func insert(_ model: ProviderModel, provider: UUID, keepLabel: Bool = false) throws {
+        let update = keepLabel ? "NOTHING" : "UPDATE SET label = excluded.label, max_output = excluded.max_output"
+        try db.execute("INSERT INTO model VALUES (?, ?, ?, ?, 0) ON CONFLICT(provider_id, id) DO \(update)",
+                       [.text(provider.uuidString), .text(model.id), .text(model.label), .int(model.maxOutput ?? 0)])
+    }
+
+    // MARK: Settings
+
+    func instructions() throws -> String {
+        try db.locked {
+            try db.rows("SELECT value FROM setting WHERE name = 'instructions'") { $0.text(0) }.first
+        } ?? ChatInstructions.defaultText
+    }
+
+    func setInstructions(_ text: String) throws {
+        try db.locked {
+            try db.execute("INSERT INTO setting VALUES ('instructions', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                           [.text(text)])
+        }
+    }
+
+    // MARK: Chats
+
+    /// One shared connection per person, so a reply that is still arriving and a page load never collide.
+    func chats(of account: Account) throws -> ChatStore {
+        lock.lock()
+        defer { lock.unlock() }
+        if let store = opened[account.id] { return store }
+        let name = account.id.uuidString.lowercased()
+        let store = try ChatStore(Self.open(folder.appendingPathComponent("chats-\(name).v1.db"), key: mainKey,
+                                            purpose: "chats/\(name)"))
+        opened[account.id] = store
+        return store
+    }
+}

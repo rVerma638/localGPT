@@ -18,3 +18,11 @@ jobs:
       - run: swift test
       - run: bash scripts/build-app.sh
       - run: bash scripts/test-background.sh
+      - run: bash scripts/build-home.sh
+      - name: Start localGPT Home and load its page
+        run: |
+          open ".build/localGPT Home.app"
+          curl --retry 30 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:8470/api/state | grep '"needsSetup":true'
+          lsof -nP -iTCP:8470 -sTCP:LISTEN | tee listeners.txt
+          grep -q '127.0.0.1:8470' listeners.txt
+          ! grep -E '(\*|\[::\]|0\.0\.0\.0):8470' listeners.txt

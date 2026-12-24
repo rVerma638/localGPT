@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 013 · A home server for the family
+
+**24 December 2026 · Approved by the owner. Step 1 implemented on a branch, pending checks on the owner's Mac.** One Mac runs a server and each family member uses it from a browser. This changes two earlier rules at the owner's request: the app is no longer for one person only, and ADR 001's "no HTTP listener" no longer applies to localGPT Home. It still applies to localGPT.app.
+
+- **Separate app.** localGPT Home has its own bundle ID, data folder and Keychain item. It never opens localGPT.app's history or library. The server runs inside the app, so quitting stops it. A login service comes later.
+- **Web server.** Hummingbird 2.29.0, pinned. Step 1 listens on 127.0.0.1 only. Requests need a local host name, changes need a matching Origin and a JSON body, and the session cookie is HttpOnly and SameSite=Strict. Other devices wait for step 2 and an encrypted private network.
+- **Accounts.** Setup needs a one-time code that the app passes in the link after `#`. Passwords are hashed with PBKDF2-SHA256 at 600,000 rounds. Repeated wrong attempts have to wait. Only a digest of each session token is stored. The database allows one owner.
+- **Storage.** One SQLCipher file holds accounts, providers and keys. Each person's chats are in a separate file with a separate key. All keys derive from one 32-byte Keychain item. The server refuses to make a new key while data exists.
+- **Providers.** OpenAI Responses, Anthropic Messages and OpenAI-compatible chat, all streamed. A provider is saved only after it accepts the key. Keys go only to the saved address: HTTPS, or HTTP on this Mac, with no redirects. Changing the address needs the key again. Browsers see only the last four characters. The adapters in ChatCore stay as they are for localGPT.app.
+- **Replies.** The server saves a question before sending it, sends it once, and finishes the reply without the browser. Unfinished, stopped and failed turns stay visible and are not sent again. Provider error text is never shown or logged. There is no automatic fallback, so Anthropic's server-side fallback models are not requested.
+- **Not covered yet.** Token counts are recorded but there is no spending limit. There is no password reset, backup or activity log. Anyone who controls the Mac account can reach the data.
+
 ## ADR 012 · Encrypted library and cited answers from files
 
 **24 December 2026 · Implemented on a branch, pending checks on the owner's Mac.** Moves sources from the history snapshot into one SQLCipher database with FTS5, as ADR 003 proposed, and supersedes the storage and search parts of ADR 007. The owner approved adding SQLCipher and sending matching passages to the chosen provider. Files and the index stay on the Mac.
