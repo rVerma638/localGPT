@@ -56,49 +56,27 @@ public struct Passage: Identifiable, Equatable, Sendable {
 }
 
 /// Sources, passages and the search index in one encrypted database.
-/// A lock serializes the single connection, so it can be shared between threads.
-public final class Library: @unchecked Sendable {
+public final class Library: Sendable {
     public static let queryByteLimit = 2048
     private static let version = 1
 
-    private var handle: OpaquePointer?
-    private let lock = NSLock()
+    private typealias Row = CipherDatabase.Row
+    private let db: CipherDatabase
 
     /// Opens the library, creating it when the file does not exist. Fails closed on a wrong key.
     public init(file: URL, key: Data) throws {
-        guard key.count == 32 else { throw LibraryError.unreadable }
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let status = sqlite3_open_v2(file.path, &handle, flags, nil)
-        do {
-            guard status == SQLITE_OK else { throw Self.error(status) }
-            sqlite3_busy_timeout(handle, 2000)
-            let hex = key.map { String(format: "%02x", $0) }.joined()
-            try execute("PRAGMA key = \"x'\(hex)'\"")
-            // A plain SQLite library would ignore the key and write readable text.
-            guard let cipher = try rows("PRAGMA cipher_version", read: { $0.text(0) }).first, !cipher.isEmpty else {
-                throw LibraryError.cipher
-            }
-            try execute("PRAGMA temp_store = MEMORY")
-            try execute("PRAGMA foreign_keys = ON")
-            try execute("PRAGMA secure_delete = ON")
-            try migrate()
-        } catch {
-            sqlite3_close_v2(handle)
-            handle = nil
-            throw error
-        }
+        db = try CipherDatabase(file: file, key: key)
+        try migrate()
     }
 
-    deinit { sqlite3_close_v2(handle) }
-
     private func migrate() throws {
-        let current = try rows("PRAGMA user_version", read: { $0.int(0) }).first ?? 0
+        let current = try db.rows("PRAGMA user_version", read: { $0.int(0) }).first ?? 0
         guard current <= Self.version else { throw LibraryError.newer }
         guard current < 1 else { return }
-        try transaction {
+        try db.transaction {
             // Another copy of the app may have created the tables while this one waited.
-            guard try rows("PRAGMA user_version", read: { $0.int(0) }).first == 0 else { return }
-            try execute("""
+            guard try db.rows("PRAGMA user_version", read: { $0.int(0) }).first == 0 else { return }
+            try db.execute("""
             CREATE TABLE source(
                 id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL UNIQUE,
                 kind TEXT NOT NULL CHECK(kind IN ('note', 'fact', 'text', 'pdf')),
@@ -139,8 +117,8 @@ public final class Library: @unchecked Sendable {
 
     /// Notes and facts, in the order they were added, with their full text.
     public func sources() throws -> [KnowledgeSource] {
-        try locked {
-            try rows("""
+        try db.locked {
+            try db.rows("""
             SELECT s.id, s.kind, s.title, s.fingerprint, o.bytes FROM source s
             JOIN original o ON o.source_id = s.id WHERE s.kind IN ('note', 'fact') ORDER BY s.position
             """) { row in
@@ -153,8 +131,8 @@ public final class Library: @unchecked Sendable {
     }
 
     public func documents() throws -> [LibraryDocument] {
-        try locked {
-            try rows("""
+        try db.locked {
+            try db.rows("""
             SELECT id, title, kind, fingerprint, length, unread FROM source
             WHERE kind IN ('text', 'pdf') ORDER BY position
             """) { row in
@@ -166,18 +144,18 @@ public final class Library: @unchecked Sendable {
     }
 
     public func add(_ source: KnowledgeSource, replacing old: UUID? = nil) throws {
-        try locked { try transaction { try insert(source, replacing: old) } }
+        try db.locked { try db.transaction { try insert(source, replacing: old) } }
     }
 
     /// Copies sources from an earlier history file. Running it twice adds nothing twice.
     /// Every record is read back and compared before the copy is committed.
     public func adopt(_ sources: [KnowledgeSource]) throws {
-        try locked {
-            try transaction {
+        try db.locked {
+            try db.transaction {
                 for source in sources {
-                    let exists = try rows("SELECT 1 FROM source WHERE id = ?", [.text(source.id.uuidString)]) { _ in true }
+                    let exists = try db.rows("SELECT 1 FROM source WHERE id = ?", [.text(source.id.uuidString)]) { _ in true }
                     if exists.isEmpty { try insert(source, replacing: nil) }
-                    let saved = try rows("""
+                    let saved = try db.rows("""
                     SELECT s.kind, s.title, s.fingerprint, o.bytes FROM source s
                     JOIN original o ON o.source_id = s.id WHERE s.id = ?
                     """, [.text(source.id.uuidString)]) {
@@ -193,9 +171,9 @@ public final class Library: @unchecked Sendable {
     @discardableResult
     public func add(_ document: ImportedDocument) throws -> UUID {
         let id = UUID()
-        try locked {
-            try transaction {
-                let copies = try rows("SELECT title FROM source WHERE fingerprint = ?",
+        try db.locked {
+            try db.transaction {
+                let copies = try db.rows("SELECT title FROM source WHERE fingerprint = ?",
                                       [.text(document.fingerprint)]) { $0.text(0) }
                 if let title = copies.first { throw LibraryError.duplicate(title) }
                 try insert(id: id, kind: document.format.rawValue, title: document.title,
@@ -209,17 +187,17 @@ public final class Library: @unchecked Sendable {
 
     /// Removes the source with its original, passages and index entries.
     public func delete(_ id: UUID) throws {
-        try locked {
-            try transaction {
-                try execute("DELETE FROM source WHERE id = ?", [.text(id.uuidString)])
-                guard sqlite3_changes(handle) == 1 else { throw LibraryError.missing }
+        try db.locked {
+            try db.transaction {
+                try db.execute("DELETE FROM source WHERE id = ?", [.text(id.uuidString)])
+                guard db.changes == 1 else { throw LibraryError.missing }
             }
         }
     }
 
     public func original(of id: UUID) throws -> Data {
-        try locked {
-            guard let bytes = try rows("SELECT bytes FROM original WHERE source_id = ?", [.text(id.uuidString)],
+        try db.locked {
+            guard let bytes = try db.rows("SELECT bytes FROM original WHERE source_id = ?", [.text(id.uuidString)],
                                        read: { $0.data(0) }).first else { throw LibraryError.missing }
             return bytes
         }
@@ -228,10 +206,10 @@ public final class Library: @unchecked Sendable {
     private func insert(_ source: KnowledgeSource, replacing old: UUID?) throws {
         var position: Int?
         if let old {
-            position = try rows("SELECT position FROM source WHERE id = ? AND kind = ?",
+            position = try db.rows("SELECT position FROM source WHERE id = ? AND kind = ?",
                                 [.text(old.uuidString), .text(source.kind.rawValue)]) { $0.int(0) }.first
             guard position != nil else { throw LibraryError.missing }
-            try execute("DELETE FROM source WHERE id = ?", [.text(old.uuidString)])
+            try db.execute("DELETE FROM source WHERE id = ?", [.text(old.uuidString)])
         }
         let sections = source.lines.enumerated().map { TextSection(number: $0 + 1, text: String($1)) }
         try insert(id: source.id, kind: source.kind.rawValue, title: source.title,
@@ -242,22 +220,22 @@ public final class Library: @unchecked Sendable {
 
     private func insert(id: UUID, kind: String, title: String, fingerprint: String, bytes: Data,
                         length: Int, unread: Int, passages: [PassageDraft], position: Int?) throws {
-        let next = try position ?? rows("SELECT coalesce(max(position), 0) + 1 FROM source") { $0.int(0) }[0]
-        try execute("INSERT INTO source VALUES (?, ?, ?, ?, ?, ?, ?)",
+        let next = try position ?? db.rows("SELECT coalesce(max(position), 0) + 1 FROM source") { $0.int(0) }[0]
+        try db.execute("INSERT INTO source VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [.text(id.uuidString), .int(next), .text(kind), .text(title), .text(fingerprint),
                      .int(length), .int(unread)])
-        try execute("INSERT INTO original VALUES (?, ?)", [.text(id.uuidString), .data(bytes)])
-        let statement = try prepare("""
+        try db.execute("INSERT INTO original VALUES (?, ?)", [.text(id.uuidString), .data(bytes)])
+        let statement = try db.prepare("""
         INSERT INTO passage(source_id, ordinal, unit, first, last, title, heading, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """)
         defer { sqlite3_finalize(statement) }
         for (ordinal, passage) in passages.enumerated() {
             sqlite3_reset(statement)
-            try bind([.text(id.uuidString), .int(ordinal), .text(passage.place.unit.rawValue),
+            try db.bind([.text(id.uuidString), .int(ordinal), .text(passage.place.unit.rawValue),
                       .int(passage.place.start), .int(passage.place.end), .text(title),
                       .text(passage.heading), .text(passage.text)], to: statement)
             let status = sqlite3_step(statement)
-            guard status == SQLITE_DONE else { throw Self.error(status) }
+            guard status == SQLITE_DONE else { throw CipherDatabase.error(status) }
         }
     }
 
@@ -268,8 +246,8 @@ public final class Library: @unchecked Sendable {
     /// Best passages for a question, taken only from the sources in scope.
     public func search(_ query: String, scope: Set<UUID>, limit: Int) throws -> [Passage] {
         guard !scope.isEmpty, let match = SearchTerms.match(query) else { return [] }
-        return try locked {
-            try rows("""
+        return try db.locked {
+            try db.rows("""
             SELECT \(Self.columns) FROM passage_index JOIN passage p ON p.id = passage_index.rowid
             WHERE passage_index MATCH ? AND p.source_id IN (SELECT value FROM json_each(?))
             ORDER BY bm25(passage_index, 1.0, 1.5, 1.5), p.id LIMIT ?
@@ -278,15 +256,15 @@ public final class Library: @unchecked Sendable {
     }
 
     public func passages(of id: UUID, limit: Int = -1) throws -> [Passage] {
-        try locked {
-            try rows("SELECT \(Self.columns) FROM passage p WHERE p.source_id = ? ORDER BY p.ordinal LIMIT ?",
+        try db.locked {
+            try db.rows("SELECT \(Self.columns) FROM passage p WHERE p.source_id = ? ORDER BY p.ordinal LIMIT ?",
                      [.text(id.uuidString), .int(limit)], read: Self.passage)
         }
     }
 
     public func passage(of id: UUID, ordinal: Int) throws -> Passage? {
-        try locked {
-            try rows("SELECT \(Self.columns) FROM passage p WHERE p.source_id = ? AND p.ordinal = ?",
+        try db.locked {
+            try db.rows("SELECT \(Self.columns) FROM passage p WHERE p.source_id = ? AND p.ordinal = ?",
                      [.text(id.uuidString), .int(ordinal)], read: Self.passage).first
         }
     }
@@ -299,106 +277,6 @@ public final class Library: @unchecked Sendable {
         guard let unit = Place.Unit(rawValue: row.text(4)) else { throw LibraryError.unreadable }
         return Passage(sourceID: try row.uuid(0), ordinal: row.int(1), title: row.text(2), heading: row.text(3),
                        place: Place(unit: unit, start: row.int(5), end: row.int(6)), text: row.text(7))
-    }
-
-    // MARK: SQLite
-
-    private enum Value {
-        case text(String), int(Int), data(Data)
-    }
-
-    private struct Row {
-        let statement: OpaquePointer?
-
-        func int(_ column: Int32) -> Int { Int(sqlite3_column_int64(statement, column)) }
-
-        func text(_ column: Int32) -> String { String(decoding: data(column), as: UTF8.self) }
-
-        func data(_ column: Int32) -> Data {
-            guard let bytes = sqlite3_column_blob(statement, column) else { return Data() }
-            return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, column)))
-        }
-
-        func uuid(_ column: Int32) throws -> UUID {
-            guard let id = UUID(uuidString: text(column)) else { throw LibraryError.unreadable }
-            return id
-        }
-    }
-
-    private func locked<T>(_ body: () throws -> T) throws -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
-    }
-
-    private func transaction(_ body: () throws -> Void) throws {
-        try execute("BEGIN IMMEDIATE")
-        do {
-            try body()
-            try execute("COMMIT")
-        } catch {
-            sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
-            throw error
-        }
-    }
-
-    private static func error(_ status: Int32) -> LibraryError {
-        switch status & 0xff {
-        case SQLITE_NOTADB: return .unreadable
-        case SQLITE_BUSY, SQLITE_LOCKED: return .busy
-        case SQLITE_FULL: return .full
-        default: return .database(status)
-        }
-    }
-
-    private func execute(_ sql: String) throws {
-        let status = sqlite3_exec(handle, sql, nil, nil, nil)
-        guard status == SQLITE_OK else { throw Self.error(status) }
-    }
-
-    private func execute(_ sql: String, _ values: [Value]) throws {
-        _ = try rows(sql, values) { _ in }
-    }
-
-    private func prepare(_ sql: String) throws -> OpaquePointer? {
-        var statement: OpaquePointer?
-        let status = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
-        guard status == SQLITE_OK else { throw Self.error(status) }
-        return statement
-    }
-
-    private func bind(_ values: [Value], to statement: OpaquePointer?) throws {
-        // SQLite copies each value before the call returns.
-        let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (index, value) in values.enumerated() {
-            let position = Int32(index + 1)
-            let status: Int32
-            switch value {
-            case .int(let number):
-                status = sqlite3_bind_int64(statement, position, Int64(number))
-            case .text(let text):
-                status = sqlite3_bind_text(statement, position, text, Int32(text.utf8.count), copy)
-            case .data(let data):
-                status = data.withUnsafeBytes { bytes in
-                    bytes.isEmpty ? sqlite3_bind_zeroblob(statement, position, 0) :
-                        sqlite3_bind_blob64(statement, position, bytes.baseAddress, UInt64(bytes.count), copy)
-                }
-            }
-            guard status == SQLITE_OK else { throw Self.error(status) }
-        }
-    }
-
-    private func rows<T>(_ sql: String, _ values: [Value] = [], read: (Row) throws -> T) throws -> [T] {
-        let statement = try prepare(sql)
-        defer { sqlite3_finalize(statement) }
-        try bind(values, to: statement)
-        var result: [T] = []
-        while true {
-            let status = sqlite3_step(statement)
-            if status == SQLITE_DONE { return result }
-            guard status == SQLITE_ROW else { throw Self.error(status) }
-            result.append(try read(Row(statement: statement)))
-        }
     }
 }
 

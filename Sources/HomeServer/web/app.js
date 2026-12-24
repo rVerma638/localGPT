@@ -1,0 +1,704 @@
+// Everything shown here is set as text, never as HTML, so a model's reply cannot run code in this page.
+const root = document.getElementById("app");
+
+function h(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (name in node && name !== "list") node[name] = value;
+    else if (value !== null && value !== undefined) node.setAttribute(name, value);
+  }
+  node.append(...children.flat().filter((child) => child !== null && child !== undefined && child !== false));
+  return node;
+}
+
+// The session lives in this page's own storage and is sent by hand. Other servers on this Mac can't read it.
+const session = {
+  headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
+  start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
+  end() { localStorage.removeItem("session"); state.account = null; },
+};
+
+async function api(method, path, body, headers = session.headers()) {
+  let response;
+  try {
+    response = await fetch("/api" + path, {
+      method,
+      headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac.");
+  }
+  if (response.status === 401 && path !== "/session" && state.account) {
+    session.end();
+    signIn("You’ve been signed out. Sign in to continue.");
+  }
+  const data = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data?.error ?? "Something went wrong. Reload the page and try again.");
+  return data;
+}
+
+const state = { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() };
+
+// Setup and sign-in
+
+function gate(title, intro, fields, action, submit) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const button = h("button", { className: "main", type: "submit" }, action);
+  const form = h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      problem.hidden = true;
+      try {
+        await submit(Object.fromEntries(new FormData(form)));
+      } catch (error) {
+        problem.textContent = error.message;
+        problem.hidden = false;
+        button.disabled = false;
+      }
+    },
+  }, fields, problem, button);
+  root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), h("p", { className: "quiet" }, intro), form)));
+  form.querySelector("input")?.focus();
+}
+
+const field = (label, props) => h("label", {}, label, h("input", { required: true, ...props }));
+
+function setUp(code) {
+  if (!code) {
+    root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, "Finish setting up"),
+      h("p", {}, "Open the localGPT Home app on the Mac and choose Open in Browser. That link lets you create the owner account."))));
+    return;
+  }
+  gate("Create the owner account", "You’ll use this name and password to sign in. There’s no way to reset the password yet, so keep it in your password manager.", [
+    field("Your name", { name: "name", autocomplete: "username", maxLength: 60 }),
+    field("Password, at least 10 characters", { name: "password", type: "password", autocomplete: "new-password", minLength: 10, maxLength: 256 }),
+    field("Password again", { name: "again", type: "password", autocomplete: "new-password" }),
+  ], "Create account", async ({ name, password, again }) => {
+    if (password !== again) throw new Error("The two passwords don’t match.");
+    session.start(await api("POST", "/setup", { code, name, password }));
+    history.replaceState(null, "", "/");
+    await openHome();
+  });
+}
+
+function signIn(intro = "Use the name and password for this home.") {
+  gate("Sign in", intro, [
+    field("Name", { name: "name", autocomplete: "username", maxLength: 60 }),
+    field("Password", { name: "password", type: "password", autocomplete: "current-password" }),
+  ], "Sign in", async (form) => {
+    session.start(await api("POST", "/session", form));
+    await openHome();
+  });
+}
+
+// Frame
+
+const managesHome = () => state.account?.role !== "member";
+let frame, list, main;
+
+async function openHome() {
+  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map() });
+  list = h("div", { className: "list", "aria-label": "Chats" });
+  main = h("main");
+  const go = (action) => () => { frame.classList.remove("open"); action(); };
+  frame = h("div", { className: "frame", onkeydown: (event) => { if (event.key === "Escape") frame.classList.remove("open"); } },
+    h("nav", { "aria-label": "Main" },
+      h("strong", {}, "localGPT Home"),
+      h("button", { type: "button", onclick: go(() => openChat(null)) }, "New chat"),
+      list,
+      h("div", { className: "foot" },
+        managesHome() && h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
+        h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
+    main);
+  main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
+  root.replaceChildren(frame);
+  [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
+  else await openChat(null);
+}
+
+function leave() {
+  opening++;
+  state.reply?.abort();
+  // Kept until the server confirms, so a sign-out that fails can be finished later, even after a restart.
+  localStorage.setItem("signingOut", localStorage.getItem("session") ?? "");
+  session.end();
+  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map() });
+  finishLeaving();
+}
+
+/// Shows no private content. Signing in is offered only once the server has ended the old session.
+async function finishLeaving() {
+  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), ...content)));
+  page("Signing out…");
+  try {
+    await api("DELETE", "/session", undefined, { Authorization: "Bearer " + localStorage.getItem("signingOut") });
+  } catch (error) {
+    const again = h("button", { type: "button", className: "main", onclick: finishLeaving }, "Try again");
+    page("Sign-out isn’t finished", h("p", { role: "alert" }, error.message),
+      h("p", { className: "quiet" }, "Your chats are hidden in this browser, but the home server hasn’t confirmed that your session has ended."), again);
+    again.focus();
+    return;
+  }
+  localStorage.removeItem("signingOut");
+  signIn();
+}
+
+function drawList(current) {
+  list.replaceChildren(...state.chats.map((chat) => h("button", {
+    type: "button", title: chat.title, "aria-current": String(chat.id === current),
+    onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
+  }, chat.title)));
+  document.getElementById("admin")?.setAttribute("aria-current", String(current === "admin"));
+}
+
+/// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
+function show(title, detail, actions, ...content) {
+  main.replaceChildren(h("header", {},
+    h("button", { type: "button", className: "menu", onclick: () => frame.classList.add("open") }, "Menu"),
+    h("h2", {}, title), detail && h("span", { className: "quiet" }, detail), actions), ...content);
+}
+
+// Chat
+
+/// "nvidia/nemotron-3.5-lightning-30b-a3b" reads as "Nemotron 3.5 Lightning 30B A3B". A name from the provider is kept.
+function friendly(id, label = id) {
+  if (label !== id) return label;
+  return id.split("/").pop().split(/[-_:]+/).map((word) =>
+    /^(gpt|glm|oss|vl)$/.test(word) || /^[a-z]?\d+[bm]$/.test(word) || /^a\d+b$/.test(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+}
+
+/// Two models that would read the same show their full IDs instead.
+function modelName(model) {
+  const name = friendly(model.model, model.label);
+  return state.models.some((other) => other !== model && other.providerID === model.providerID && friendly(other.model, other.label) === name) ? model.model : name;
+}
+
+function chatModelName(chat) {
+  const model = state.models.find((model) => model.providerID === chat.providerID && model.model === chat.model);
+  return model ? modelName(model) : friendly(chat.model);
+}
+
+let opening = 0;
+
+async function openChat(id) {
+  const turn = ++opening;
+  state.reply?.abort();
+  state.reply = null;
+  let saved = null;
+  if (id) {
+    try {
+      saved = await api("GET", "/chats/" + id);
+    } catch (error) {
+      if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, h("p", { className: "column" }, error.message)));
+      return;
+    }
+  } else {
+    // A failed reply may have changed what is known about a model.
+    state.models = await api("GET", "/models").catch(() => state.models);
+  }
+  if (turn !== opening || !state.account) return;
+  state.chat = saved?.chat ?? null;
+  drawList(id);
+
+  const column = h("div", { className: "column" });
+  const scroll = h("div", { className: "scroll" }, column);
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const input = h("textarea", {
+    rows: 1, "aria-label": "Message", placeholder: "Message", maxLength: 200000, value: state.drafts.get(id) ?? "",
+    oninput: () => { state.drafts.set(id, input.value); fit(); update(); },
+    onkeydown: (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
+    },
+  });
+  const fit = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + 2 + "px"; };
+  const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
+    h("option", { value: index }, modelName(model) + " · " + model.provider + (model.trial === 2 ? " (not found last time)" : ""))));
+  const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
+  const remembered = state.models.findIndex((model) => model.providerID + model.model === localStorage.getItem("model"));
+  // The person's own choice comes first, then a model known to answer, then one that hasn't failed.
+  const best = [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
+    state.models.findIndex((model) => model.trial !== 2)].find((index) => index >= 0);
+  // When every model has failed, sending waits for a deliberate choice.
+  if (best === undefined && state.models.length) picker.prepend(h("option", { value: "", disabled: true }, "Choose a model"));
+  picker.value = best ?? "";
+  details();
+  picker.addEventListener("change", () => {
+    const model = state.models[picker.value];
+    localStorage.setItem("model", model.providerID + model.model);
+    details();
+    update();
+  });
+  const button = h("button", { type: "button", className: "main", onclick: () => state.reply ? stop() : send() }, "Send");
+  const ready = () => input.value.trim() && (state.chat || picker.value !== "");
+  const update = () => {
+    button.textContent = state.reply ? "Stop" : "Send";
+    button.disabled = !state.reply && !ready();
+  };
+
+  const heading = () => show(state.chat?.title ?? "New chat", state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName),
+    state.chat && h("button", { type: "button", className: "plain danger", onclick: (event) => remove(event.currentTarget) }, "Delete"),
+    scroll, compose);
+  // A second press confirms, so nothing is deleted by accident.
+  const remove = async (control) => {
+    if (control.textContent === "Delete") {
+      control.textContent = "Delete for good?";
+      control.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
+      control.addEventListener("blur", () => { control.textContent = "Delete"; }, { once: true });
+      return;
+    }
+    try {
+      await api("DELETE", "/chats/" + state.chat.id);
+      state.chats = state.chats.filter((chat) => chat.id !== state.chat.id);
+      openChat(null);
+    } catch (error) { fail(error); }
+  };
+  const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
+
+  let compose;
+  if (saved && !saved.available) {
+    compose = h("div", { className: "compose" }, h("p", { className: "column quiet" }, "This chat’s model is no longer available. Start a new chat to continue."));
+  } else if (!saved && !state.models.length) {
+    compose = null;
+  } else {
+    compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, input,
+      h("div", { className: "row" }, state.chat ? h("span") : picker, button)));
+  }
+
+  const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  const toEnd = () => { scroll.scrollTop = scroll.scrollHeight; };
+
+  const send = async () => {
+    const text = input.value.trim();
+    if (!ready() || state.reply) return;
+    problem.hidden = true;
+    const waiting = new AbortController();
+    state.reply = waiting;
+    button.disabled = true;
+    const model = state.models[picker.value];
+    try {
+      const chat = await api("POST", "/messages", {
+        chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+      state.drafts.delete(id);
+      state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
+      if (turn !== opening) { drawList(state.chat?.id); return; }
+      if (!state.chat) { openChat(chat.id); return; }
+      drawList(chat.id);
+      input.value = "";
+      fit();
+      column.append(bubble({ role: "user", text }));
+      follow(chat.id, waiting);
+    } catch (error) {
+      if (turn !== opening) return;
+      state.reply = null;
+      fail(error);
+      update();
+    }
+  };
+
+  const stop = () => api("POST", `/chats/${state.chat.id}/stop`, {}).catch(fail);
+
+  const follow = async (chat, connection) => {
+    state.reply = connection;
+    update();
+    const holder = bubble({ role: "assistant", text: "", state: "pending" });
+    column.append(holder);
+    toEnd();
+    let text = "", ending = null, due = false;
+    const draw = () => {
+      due = false;
+      if (ending || turn !== opening) return;
+      const stay = atEnd();
+      if (text) holder.replaceChildren(...markdown(text));
+      if (stay) toEnd();
+    };
+    try {
+      const response = await fetch(`/api/chats/${chat}/reply`, { signal: connection.signal, headers: session.headers() });
+      if (response.status === 200) {
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const events = buffer.split("\n\n");
+          buffer = events.pop();
+          for (const event of events) {
+            const update = JSON.parse(event.slice(6));
+            if (update.state) ending = update; else text += update.text;
+          }
+          if (!due) { due = true; requestAnimationFrame(draw); }
+        }
+      }
+    } catch { /* The saved chat below shows what happened. */ }
+    if (turn !== opening) return;
+    if (!ending) {
+      // Finished before this page connected, or the connection dropped.
+      try {
+        const last = (await api("GET", "/chats/" + chat)).messages.at(-1);
+        if (turn !== opening) return;
+        ending = last.state === "pending"
+          ? { state: "failed", note: "The connection dropped. Reopen this chat to see the reply." }
+          : { state: last.state, note: last.note };
+        text = last.text || text;
+      } catch (error) { ending = { state: "failed", note: error.message }; }
+    }
+    if (turn !== opening) return;
+    const stay = atEnd();
+    holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note }));
+    if (ending.state === "failed") await offerAnother(chat);
+    if (turn !== opening) return;
+    if (stay) toEnd();
+    state.reply = null;
+    update();
+  };
+
+  /// After the provider couldn't find the model. This chat keeps its model, and nothing is sent again.
+  const showAnother = () => column.append(h("p", {}, h("button", { type: "button", onclick: () => openChat(null) }, "New chat with another model")));
+  const offerAnother = async (chat) => {
+    const latest = await api("GET", "/chats/" + chat).catch(() => null);
+    if (latest?.notFound && turn === opening) showAnother();
+  };
+
+  if (saved) {
+    const pending = saved.messages.at(-1)?.state === "pending";
+    column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map(bubble));
+    if (saved.notFound && !pending && saved.messages.at(-1)?.state === "failed") showAnother();
+    heading();
+    toEnd();
+    if (pending) follow(id, new AbortController());
+  } else {
+    if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
+      + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
+    problem.hidden = !problem.textContent;
+    column.append(h("div", {}, h("h1", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
+      h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
+        : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
+      !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
+      state.models.length > 0 && best === undefined && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
+    column.classList.add("empty");
+    heading();
+  }
+  fit();
+  update();
+  if (matchMedia("(hover: hover)").matches) input.focus();
+}
+
+function bubble(message) {
+  if (message.role === "user") return h("div", { className: "message user" }, message.text);
+  const note = message.note && h("div", { className: "note" + (message.state === "failed" ? " bad" : "") }, message.note);
+  const waiting = message.state === "pending" && h("span", { className: "waiting", role: "status" }, "Thinking…");
+  return h("div", { className: "message" }, message.text ? markdown(message.text) : [], waiting, note);
+}
+
+// A small Markdown reader that builds elements directly. Unknown syntax stays as plain text.
+
+function inline(text) {
+  const nodes = [];
+  const pattern = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*|(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  let end = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > end) nodes.push(text.slice(end, match.index));
+    end = match.index + match[0].length;
+    if (match[2] !== undefined) nodes.push(h("code", {}, match[2].trim() || match[2]));
+    else if (match[3] !== undefined) nodes.push(h("strong", {}, inline(match[3])));
+    else if (match[4] !== undefined) nodes.push(h("em", {}, inline(match[4])));
+    else nodes.push(h("a", { href: match[6], target: "_blank", rel: "noopener noreferrer", title: match[6] }, inline(match[5])));
+  }
+  if (end < text.length) nodes.push(text.slice(end));
+  return nodes;
+}
+
+const item = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
+
+function markdown(text, depth = 0) {
+  if (depth > 20) return [h("p", {}, text)];
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const blocks = [];
+  let at = 0;
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+  const starts = (line) => /^\s*(```|~~~)|^#{1,6}\s|^\s*>|^\s*([-*_])(\s*\2){2,}\s*$/.test(line) || item.test(line);
+  while (at < lines.length) {
+    const line = lines[at];
+    const fence = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)/);
+    if (!line.trim()) { at++; continue; }
+    if (fence) {
+      const code = [];
+      for (at++; at < lines.length && !lines[at].trim().startsWith(fence[1]); at++) code.push(lines[at]);
+      at++;
+      blocks.push(codeBlock(code.join("\n"), fence[2]));
+    } else if (/^#{1,6}\s/.test(line)) {
+      const [, marks, title] = line.match(/^(#+)\s+(.*?)\s*#*$/) ?? [null, "#", line];
+      blocks.push(h(marks.length < 3 ? "h3" : "h4", {}, inline(title)));
+      at++;
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      blocks.push(h("hr"));
+      at++;
+    } else if (/^\s*>/.test(line)) {
+      const quote = [];
+      for (; at < lines.length && /^\s*>/.test(lines[at]); at++) quote.push(lines[at].replace(/^\s*> ?/, ""));
+      blocks.push(h("blockquote", {}, markdown(quote.join("\n"), depth + 1)));
+    } else if (item.test(line)) {
+      const [, indent, bullet, number] = line.match(item);
+      const entries = [];
+      for (; at < lines.length; at++) {
+        const next = lines[at].match(item);
+        if (next && next[1].length <= indent.length) {
+          if (next[1].length < indent.length || Boolean(next[2]) !== Boolean(bullet)) break;
+          entries.push([next[4]]);
+        } else if (!lines[at].trim()) {
+          const after = lines[at + 1] ?? "";
+          if (!after.trim() || (!item.test(after) && !/^\s{2,}/.test(after))) break;
+          entries.at(-1).push("");
+        } else if (next || /^\s{2,}/.test(lines[at])) {
+          entries.at(-1).push(lines[at].slice(Math.min(lines[at].search(/\S/), indent.length + 2)));
+        } else if (starts(lines[at]) || !lines[at - 1].trim()) break;
+        else entries.at(-1).push(lines[at]);
+      }
+      const contents = entries.map((entry) => {
+        const inside = markdown(entry.join("\n"), depth + 1);
+        return h("li", {}, inside[0]?.tagName === "P" ? [...inside[0].childNodes, ...inside.slice(1)] : inside);
+      });
+      blocks.push(bullet ? h("ul", {}, contents) : h("ol", { start: Number(number) }, contents));
+    } else if (line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[at + 1] ?? "") && lines[at + 1].includes("|")) {
+      const head = cells(line);
+      const rows = [];
+      for (at += 2; at < lines.length && lines[at].includes("|"); at++) rows.push(cells(lines[at]));
+      blocks.push(h("div", { className: "table" }, h("table", {},
+        h("thead", {}, h("tr", {}, head.map((cell) => h("th", {}, inline(cell))))),
+        h("tbody", {}, rows.map((row) => h("tr", {}, head.map((_, index) => h("td", {}, inline(row[index] ?? "")))))))));
+    } else {
+      const paragraph = [];
+      do paragraph.push(lines[at++]); while (at < lines.length && lines[at].trim() && !starts(lines[at]));
+      blocks.push(h("p", {}, paragraph.flatMap((part, index) => index ? [h("br"), ...inline(part)] : inline(part))));
+    }
+  }
+  return blocks;
+}
+
+function codeBlock(code, language) {
+  const copy = h("button", { type: "button", className: "plain", onclick: async () => {
+    try { await navigator.clipboard.writeText(code); copy.textContent = "Copied"; } catch { copy.textContent = "Couldn’t copy"; }
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  } }, "Copy");
+  return h("div", { className: "code" }, h("div", {}, h("span", { className: "quiet" }, language), copy), h("pre", {}, h("code", {}, code)));
+}
+
+// Providers
+
+const presets = [
+  { label: "OpenAI", kind: "openai" },
+  { label: "Anthropic", kind: "anthropic" },
+  { label: "Google Gemini", kind: "compatible", address: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { label: "NVIDIA", kind: "compatible", address: "https://integrate.api.nvidia.com/v1" },
+  { label: "Other (OpenAI-compatible)", kind: "compatible", address: "", other: true },
+];
+
+async function openAdmin() {
+  const turn = ++opening;
+  state.reply?.abort();
+  state.reply = null;
+  state.chat = null;
+  let providers, instructions;
+  try {
+    [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
+  } catch (error) {
+    if (turn === opening && state.account) show("Providers and models", null, null, h("div", { className: "scroll" }, h("p", { className: "column bad" }, error.message)));
+    return;
+  }
+  if (turn !== opening) return;
+  drawList("admin");
+  const refreshModels = async () => { state.models = await api("GET", "/models"); };
+  const sections = h("div", {});
+  const draw = () => sections.replaceChildren(...providers.map((provider) => providerSection(provider, async (changed) => {
+    providers = changed ? providers.map((other) => other.id === changed.id ? changed : other) : providers.filter((other) => other.id !== provider.id);
+    await refreshModels();
+    if (!changed) draw();
+  })));
+  draw();
+  show("Providers and models", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
+    h("p", { className: "quiet" }, "Keys are encrypted on this Mac and never shown again. Only the models you turn on appear in chat."),
+    sections,
+    addSection(async (provider) => { providers.push(provider); await refreshModels(); draw(); }, !providers.length),
+    instructionsSection(instructions.text))));
+}
+
+/// Runs an action with its button disabled, and shows what went wrong beside it.
+async function run(button, problem, action) {
+  const label = button.textContent;
+  button.disabled = true;
+  problem.hidden = true;
+  if (button.dataset.busy) button.textContent = button.dataset.busy;
+  try {
+    await action();
+  } catch (error) {
+    problem.textContent = error.message;
+    problem.hidden = false;
+  }
+  button.textContent = label;
+  button.disabled = false;
+}
+
+function addSection(added, open) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const type = h("select", { name: "type" }, presets.map((preset, index) => h("option", { value: index }, preset.label)));
+  const name = field("Name", { name: "name", maxLength: 60, value: presets[0].label });
+  const address = field("Web address", { name: "address", placeholder: "https://…/v1", autocapitalize: "off", spellcheck: false });
+  const key = field("API key", { name: "key", type: "password", autocomplete: "off" });
+  const save = h("button", { type: "submit", className: "main", "data-busy": "Testing the key…" }, "Test and save");
+  const change = () => {
+    const preset = presets[type.value];
+    name.lastChild.value = preset.other ? "" : preset.label;
+    address.hidden = preset.kind !== "compatible";
+    address.lastChild.required = preset.kind === "compatible";
+    address.lastChild.value = preset.address ?? "";
+    key.lastChild.required = !preset.other;
+  };
+  type.addEventListener("change", change);
+  change();
+  const form = h("form", { className: "panel", hidden: !open, onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      const values = Object.fromEntries(new FormData(form));
+      const provider = await api("POST", "/admin/providers", { name: values.name, kind: presets[values.type].kind, address: values.address || null, key: values.key });
+      form.reset();
+      change();
+      form.hidden = true;
+      toggle.hidden = false;
+      await added(provider);
+    });
+  } }, h("label", {}, "Provider", type), name, address, key,
+  h("p", { className: "quiet" }, "Testing asks the provider for its list of models. It sends no messages. Some providers don’t check the key until the first message."), problem, h("div", { className: "row" }, save));
+  const toggle = h("button", { type: "button", hidden: open, onclick: () => { form.hidden = false; toggle.hidden = true; type.focus(); } }, "Add a provider");
+  return h("section", { className: "section" }, toggle, form);
+}
+
+function providerSection(provider, changed) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const count = h("span", { className: "quiet" });
+  const models = h("ul", { className: "models" });
+  let all = false;
+  const more = h("button", { type: "button", className: "plain", onclick: () => { all = true; draw(); } });
+  const hint = h("span", { className: "quiet" });
+  const search = h("input", { type: "search", placeholder: "Find a model", "aria-label": "Find a model from " + provider.name, oninput: () => draw() });
+  const path = "/admin/providers/" + provider.id;
+  const take = async (next) => { provider = next; draw(); await changed(next); };
+  const draw = () => {
+    const wanted = search.value.trim().toLowerCase();
+    const likely = (model) => model.enabled || (provider.documented?.length ? provider.documented.includes(model.id) : model.canChat);
+    const matching = provider.models.filter((model) => (friendly(model.id, model.label) + " " + model.id).toLowerCase().includes(wanted));
+    const found = wanted || all ? matching : matching.filter(likely);
+    const hidden = matching.length - found.length;
+    more.hidden = !hidden;
+    more.textContent = `Show ${hidden} more`;
+    hint.hidden = !hidden;
+    hint.textContent = provider.documented?.length ? "Showing models that NVIDIA documents for chat." : "Models that aren’t for chat are hidden.";
+    found.sort((a, b) => b.enabled - a.enabled || b.canChat - a.canChat);
+    count.textContent = `${provider.models.filter((model) => model.enabled).length} of ${provider.models.length} models on`;
+    models.replaceChildren(...found.slice(0, 200).map((model) => h("li", {}, h("label", {},
+      h("input", { type: "checkbox", checked: model.enabled, disabled: !model.canChat, onchange: (event) => choose(model.id, event.currentTarget) }),
+      h("span", {}, friendly(model.id, model.label), h("small", {}, model.id), about(model) && h("small", {}, about(model)))))));
+    if (!found.length) {
+      const exact = search.value.trim();
+      models.append(h("li", {}, h("label", {}, exact
+        ? h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => { search.value = ""; await take(await api("PUT", path + "/models", { model: exact, enabled: true })); }) }, `Turn on “${exact}”`)
+        : "This provider listed no models. Type a model ID above to add it.")));
+    }
+    search.hidden = false;
+  };
+  const choose = async (model, box) => {
+    box.disabled = true;
+    problem.hidden = true;
+    try {
+      const next = await api("PUT", path + "/models", { model, enabled: box.checked });
+      provider = next;
+      count.textContent = `${next.models.filter((entry) => entry.enabled).length} of ${next.models.length} models on`;
+      await changed(next);
+    } catch (error) {
+      box.checked = !box.checked;
+      problem.textContent = error.message;
+      problem.hidden = false;
+    }
+    box.disabled = false;
+  };
+
+  const refresh = h("button", { type: "button", "data-busy": "Updating…", onclick: () => run(refresh, problem, async () => take(await api("POST", path + "/refresh", {}))) }, "Update list");
+  const keyInput = field("New API key", { type: "password", autocomplete: "off" });
+  const ending = h("span", { className: "quiet" });
+  const drawKey = () => { ending.textContent = provider.address.replace("https://", "") + (provider.keyEnding ? " · key ending " + provider.keyEnding : " · no key"); };
+  const saveKey = h("button", { type: "submit", className: "main", "data-busy": "Testing the key…" }, "Test and replace");
+  const keyForm = h("form", { className: "panel", hidden: true, onsubmit: (event) => {
+    event.preventDefault();
+    run(saveKey, problem, async () => {
+      await take(await api("PATCH", path, { key: keyInput.lastChild.value }));
+      keyForm.reset();
+      keyForm.hidden = true;
+      drawKey();
+    });
+  } }, keyInput, h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: () => { keyForm.reset(); keyForm.hidden = true; } }, "Cancel")));
+  const remove = h("button", { type: "button", className: "danger", onclick: () => {
+    if (remove.textContent === "Remove") {
+      remove.textContent = "Remove it and its key?";
+      remove.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
+      remove.addEventListener("blur", () => { remove.textContent = "Remove"; }, { once: true });
+      return;
+    }
+    run(remove, problem, async () => { await api("DELETE", path); await changed(null); });
+  } }, "Remove");
+  draw();
+  drawKey();
+  return h("section", { className: "section" },
+    h("div", { className: "head" }, h("h2", {}, provider.name), h("div", { className: "row" }, refresh,
+      h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key"), remove)),
+    ending, keyForm, problem,
+    h("div", { className: "row" }, count), search, models, h("div", { className: "row" }, hint, more));
+}
+
+/// What the family should know before turning a model on. A model that has answered here needs no note.
+function about(model) {
+  if (!model.canChat) return "Not a chat model";
+  return [
+    model.source === "manual" && "Added by hand",
+    model.source === "dropped" && "No longer in the provider’s list",
+    ["Not tried yet", null, "Not found when last used"][model.trial],
+  ].filter(Boolean).join(" · ");
+}
+
+function instructionsSection(text) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const input = h("textarea", { rows: 5, value: text, oninput: () => { saved.textContent = ""; } });
+  const saved = h("span", { className: "quiet", role: "status" });
+  const save = h("button", { type: "submit" }, "Save instructions");
+  return h("section", { className: "section" }, h("form", { onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      await api("PUT", "/admin/instructions", { text: input.value });
+      saved.textContent = "Saved. New messages will use this.";
+    });
+  } }, h("label", {}, "Instructions for every chat", input),
+  h("p", { className: "quiet" }, "Sent to the provider with each message, along with the date and time. Don’t put anything private here."),
+  problem, h("div", { className: "row" }, save, saved)));
+}
+
+// Start
+
+// Another tab signed in or out.
+addEventListener("storage", (event) => { if (event.key === "session" || event.key === null) location.reload(); });
+
+if (localStorage.getItem("signingOut") !== null) await finishLeaving();
+else try {
+  const { needsSetup, account } = await api("GET", "/state");
+  if (account) state.account = account; else session.end();
+  if (needsSetup) setUp(new URLSearchParams(location.hash.slice(1)).get("setup"));
+  else {
+    if (location.hash) history.replaceState(null, "", "/");
+    if (account) await openHome(); else signIn();
+  }
+} catch (error) {
+  root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), h("p", {}, error.message))));
+}

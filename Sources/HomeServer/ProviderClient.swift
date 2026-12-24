@@ -1,0 +1,280 @@
+import ChatCore
+import Foundation
+
+struct TokenUsage: Equatable, Sendable {
+    var input = 0
+    var output = 0
+}
+
+enum ReplyPiece: Equatable, Sendable {
+    case text(String)
+    case usage(TokenUsage)
+    /// The provider said the reply is complete. A note explains a reply that was cut short.
+    case end(note: String)
+}
+
+/// Why a provider request failed, without echoing anything the provider sent.
+enum ProviderFailure: LocalizedError, Equatable {
+    case key, limit, model, rejected, tooLong, refused, unavailable, connection, interrupted, format
+
+    init(status: Int) {
+        switch status {
+        case 401, 403: self = .key
+        case 404: self = .model
+        case 413: self = .tooLong
+        case 402, 429: self = .limit
+        case 400..<500: self = .rejected
+        default: self = .unavailable
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .key: return "The provider didn’t accept the key, or the key can’t use this model. An admin can check it in Providers and models."
+        case .limit: return "The provider’s rate or spending limit was reached. Wait a moment, or check the account’s billing."
+        case .model: return "The provider couldn’t find this model. A model can be listed without being available to your account. Nothing was retried."
+        case .rejected: return "The provider rejected the request. The chat may be too long for this model, or the model may not support chat."
+        case .tooLong: return "This chat is too long to send. Start a new chat."
+        case .refused: return "The model declined to answer. Try rephrasing, or start a new chat."
+        case .unavailable: return "The provider is having problems. Try again later. Nothing was retried."
+        case .connection: return "Couldn’t reach the provider. Check the internet connection and the provider’s address."
+        case .interrupted: return "The reply stopped before it was complete. The provider may still charge for it. Nothing was retried."
+        case .format: return "The provider sent something this app doesn’t understand. Check the provider’s type and address."
+        }
+    }
+}
+
+/// Splits a byte stream into server-sent event payloads. Chunks can end anywhere, even inside a character.
+struct EventParser {
+    /// Limits for one event, counting every line of it.
+    static let byteLimit = 4 * 1024 * 1024
+    static let lineLimit = 10_000
+    private var line: [UInt8] = []
+    private var data: [String] = []
+    private var bytesSeen = 0
+    private var linesSeen = 0
+
+    mutating func feed(_ bytes: Data) throws -> [String] {
+        var events: [String] = []
+        for byte in bytes {
+            bytesSeen += 1
+            guard bytesSeen <= Self.byteLimit else { throw ProviderFailure.format }
+            guard byte == 0x0A else {
+                line.append(byte)
+                continue
+            }
+            linesSeen += 1
+            guard linesSeen <= Self.lineLimit else { throw ProviderFailure.format }
+            if line.last == 0x0D { line.removeLast() }
+            if line.isEmpty {
+                if !data.isEmpty { events.append(data.joined(separator: "\n")) }
+                data = []
+                (bytesSeen, linesSeen) = (0, 0)
+            } else if line.starts(with: Array("data:".utf8)) {
+                let value = line.dropFirst(5)
+                data.append(String(decoding: value.first == 0x20 ? value.dropFirst() : value, as: UTF8.self))
+            }
+            line = []
+        }
+        return events
+    }
+}
+
+/// Each provider's own wire format. The key goes into a header and nowhere else.
+struct ProviderClient: Sendable {
+    let provider: Provider
+
+    private func request(_ path: String, query: String? = nil) -> URLRequest {
+        let address = provider.address.absoluteString + path + (query.map { "?" + $0 } ?? "")
+        var request = URLRequest(url: URL(string: address)!)
+        switch provider.kind {
+        case .anthropic:
+            request.setValue(provider.key, forHTTPHeaderField: "x-api-key")
+            request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        case .openAI, .compatible:
+            if !provider.key.isEmpty {
+                request.setValue("Bearer \(provider.key)", forHTTPHeaderField: "Authorization")
+            }
+        }
+        return request
+    }
+
+    func modelsRequest() -> URLRequest {
+        request("/models", query: provider.kind == .anthropic ? "limit=1000" : nil)
+    }
+
+    static func models(_ body: Data) throws -> [ProviderModel] {
+        struct List: Decodable {
+            struct Entry: Decodable {
+                let id: String
+                let display_name: String?
+                let max_tokens: Int?
+            }
+            let data: [Entry]
+        }
+        guard let list = try? JSONDecoder().decode(List.self, from: body) else { throw ProviderFailure.format }
+        var seen = Set<String>()
+        return list.data.prefix(2000).filter { ProviderRules.validModel($0.id) && seen.insert($0.id).inserted }.map {
+            ProviderModel(id: $0.id, label: $0.display_name.map { String($0.prefix(120)) } ?? $0.id, maxOutput: $0.max_tokens)
+        }
+    }
+
+    func replyRequest(model: ProviderModel, messages: [Message], instructions: String) throws -> URLRequest {
+        let turns = messages.map { ["role": $0.role, "content": $0.text] }
+        let path: String
+        let payload: [String: Any]
+        switch provider.kind {
+        case .openAI:
+            path = "/responses"
+            payload = ["model": model.id, "stream": true, "store": false, "max_output_tokens": 16_384,
+                       "instructions": instructions, "input": turns]
+        case .anthropic:
+            // Thinking counts toward this limit, so it is generous. It never exceeds what the model allows.
+            path = "/messages"
+            payload = ["model": model.id, "stream": true, "max_tokens": min(model.maxOutput ?? 16_000, 32_000),
+                       "system": instructions, "messages": turns]
+        case .compatible:
+            path = "/chat/completions"
+            payload = ["model": model.id, "stream": true, "max_tokens": 8192,
+                       "stream_options": ["include_usage": true],
+                       "messages": [["role": "system", "content": instructions]] + turns]
+        }
+        var request = request(path)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        guard body.count <= 2 * 1024 * 1024 else { throw ProviderFailure.tooLong }
+        request.httpBody = body
+        return request
+    }
+
+    /// OpenAI-compatible providers send token counts after the reply ends, then `[DONE]`.
+    func isLast(_ event: String, ended: Bool) -> Bool { event == "[DONE]" || (ended && provider.kind != .compatible) }
+
+    private static let cutShort = "The reply reached the length limit and was cut short."
+
+    func pieces(_ event: String) throws -> [ReplyPiece] {
+        if event == "[DONE]" { return [] }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(event.utf8)) as? [String: Any] else {
+            throw ProviderFailure.format
+        }
+        switch provider.kind {
+        case .openAI: return try Self.responses(object)
+        case .anthropic: return try Self.anthropic(object)
+        case .compatible: return try Self.completions(object)
+        }
+    }
+
+    private static func usage(_ object: Any?, _ input: String, _ output: String) -> [ReplyPiece] {
+        guard let usage = object as? [String: Any] else { return [] }
+        return [.usage(TokenUsage(input: usage[input] as? Int ?? 0, output: usage[output] as? Int ?? 0))]
+    }
+
+    private static func responses(_ object: [String: Any]) throws -> [ReplyPiece] {
+        let response = object["response"] as? [String: Any]
+        let used = usage(response?["usage"], "input_tokens", "output_tokens")
+        switch object["type"] as? String {
+        case "response.output_text.delta", "response.refusal.delta":
+            return (object["delta"] as? String).map { [.text($0)] } ?? []
+        case "response.completed": return used + [.end(note: "")]
+        case "response.incomplete":
+            let reason = (response?["incomplete_details"] as? [String: Any])?["reason"] as? String
+            if reason == "content_filter" { throw ProviderFailure.refused }
+            return used + [.end(note: cutShort)]
+        case "response.failed", "error": throw ProviderFailure.unavailable
+        default: return []
+        }
+    }
+
+    private static func anthropic(_ object: [String: Any]) throws -> [ReplyPiece] {
+        let delta = object["delta"] as? [String: Any]
+        switch object["type"] as? String {
+        case "message_start":
+            return usage((object["message"] as? [String: Any])?["usage"], "input_tokens", "output_tokens")
+        case "content_block_delta" where delta?["type"] as? String == "text_delta":
+            return (delta?["text"] as? String).map { [.text($0)] } ?? []
+        case "message_delta":
+            // Later counts are running totals. Input is only repeated by some models.
+            let used = usage(object["usage"], "input_tokens", "output_tokens")
+            switch delta?["stop_reason"] as? String {
+            case "refusal": throw ProviderFailure.refused
+            case "max_tokens", "model_context_window_exceeded": return used + [.end(note: cutShort)]
+            case "end_turn", "stop_sequence": return used + [.end(note: "")]
+            default: return used
+            }
+        case "error": throw ProviderFailure.unavailable
+        default: return []
+        }
+    }
+
+    private static func completions(_ object: [String: Any]) throws -> [ReplyPiece] {
+        if object["error"] is [String: Any] { throw ProviderFailure.unavailable }
+        var pieces = usage(object["usage"], "prompt_tokens", "completion_tokens")
+        guard let choice = (object["choices"] as? [[String: Any]])?.first else { return pieces }
+        if let text = (choice["delta"] as? [String: Any])?["content"] as? String, !text.isEmpty {
+            pieces.append(.text(text))
+        }
+        switch choice["finish_reason"] as? String {
+        case nil: break
+        case "content_filter": throw ProviderFailure.refused
+        case "length": pieces.append(.end(note: cutShort))
+        default: pieces.append(.end(note: ""))
+        }
+        return pieces
+    }
+}
+
+/// Checks on what an admin types in, before it is saved or used in a request.
+enum ProviderRules {
+    /// Providers list every model they host without saying what each is for. This catches the kinds whose names
+    /// give them away. Any other model counts as unproven until it has answered.
+    static func canChat(_ id: String) -> Bool {
+        let id = id.lowercased()
+        let words = id.split { !$0.isLetter && !$0.isNumber }
+        let others: Set<Substring> = ["bge", "nvclip", "whisper", "tts", "transcribe", "realtime", "moderation",
+                                      "dall", "imagen", "sora", "veo"]
+        return !id.contains("gpt-image")
+            && !words.contains { others.contains($0) || $0.hasPrefix("embed") || $0.hasPrefix("rerank") }
+    }
+
+    static func validModel(_ id: String) -> Bool {
+        (1...200).contains(id.utf8.count) && id.utf8.allSatisfy { (33...126).contains($0) }
+            && !id.hasPrefix("sk-") && !id.hasPrefix("nvapi-")
+    }
+
+    static func key(_ text: String, address: URL) throws -> String {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.isEmpty && isThisMac(address) { return key }
+        guard (8...4096).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw HomeError.invalid("Paste the whole API key, with no spaces.")
+        }
+        return key
+    }
+
+    static func name(_ text: String) throws -> String {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(name.count), !name.contains(where: \.isNewline) else {
+            throw HomeError.invalid("Enter a name of up to 60 characters.")
+        }
+        return name
+    }
+
+    private static func isThisMac(_ url: URL) -> Bool {
+        ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
+    }
+
+    /// Keys only travel over HTTPS. Plain HTTP is allowed for a model running on this Mac.
+    static func address(_ text: String?, kind: Provider.Kind) throws -> URL {
+        let standard = ["openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com/v1"]
+        var text = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text.isEmpty { text = standard[kind.rawValue] ?? "" }
+        while text.hasSuffix("/") { text.removeLast() }
+        guard let parts = URLComponents(string: text), let url = parts.url, parts.host?.isEmpty == false,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.scheme == "https" || (parts.scheme == "http" && isThisMac(url)) else {
+            throw HomeError.invalid("Enter the provider’s web address, starting with https://.")
+        }
+        return url
+    }
+}

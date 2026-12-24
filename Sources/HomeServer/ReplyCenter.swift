@@ -1,0 +1,134 @@
+import ChatCore
+import Foundation
+
+enum ReplyEvent: Equatable, Sendable {
+    /// Text to add. The first event after connecting carries everything so far.
+    case text(String)
+    case finished(ChatMessage.State, note: String)
+}
+
+/// Runs replies independently of any browser, so closing a tab does not lose one. A page can join at any time.
+actor ReplyCenter {
+    static let perPerson = 3
+    private static let textLimit = 2 * 1024 * 1024
+
+    private struct Running {
+        let person: UUID
+        let reply: Int
+        let store: ChatStore
+        var text = ""
+        var usage = TokenUsage()
+        var watchers: [UUID: AsyncStream<ReplyEvent>.Continuation] = [:]
+        var task: Task<Void, Never>?
+    }
+
+    private var running: [UUID: Running] = [:]
+
+    func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
+
+    /// Saves the question, then sends it once. `chat` is created by the caller only after the limits pass.
+    func start(person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
+               model: ProviderModel, instructions: String, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
+        if let existing, running[existing] != nil {
+            throw HomeError.busy("Wait for the current reply to finish, or stop it.")
+        }
+        guard running.values.filter({ $0.person == person }).count < Self.perPerson else {
+            throw HomeError.busy("You have \(Self.perPerson) replies in progress. Wait for one to finish.")
+        }
+        let history = try existing.map { ChatStore.history(try store.messages(in: $0)) } ?? []
+        let request = try client.replyRequest(model: model, messages: history + [Message(role: "user", text: prompt)],
+                                              instructions: instructions)
+        let chat = try existing.map(store.chat) ?? store.create(provider: client.provider, model: model.id, prompt: prompt)
+        let reply = try store.begin(prompt, in: chat.id)
+        running[chat.id] = Running(person: person, reply: reply, store: store)
+        running[chat.id]?.task = Task {
+            do {
+                let (status, body, cancel) = try await ProviderTransport.open(request)
+                defer { cancel() }
+                guard status == 200 else { throw ProviderFailure(status: status) }
+                var parser = EventParser()
+                var ending: String?
+                do {
+                    reading: for try await chunk in body {
+                        for event in try parser.feed(chunk) {
+                            for piece in try client.pieces(event) {
+                                if case .end(let note) = piece { ending = note } else { try receive(piece, chat: chat.id, reply: reply) }
+                            }
+                            if client.isLast(event, ended: ending != nil) { break reading }
+                        }
+                    }
+                } catch ProviderFailure.interrupted where ending != nil {
+                    // The reply was already complete when the connection dropped.
+                }
+                try Task.checkCancellation()
+                guard let ending else { throw ProviderFailure.interrupted }
+                let empty = running[chat.id]?.text.isEmpty != false
+                if !empty { onTrial(.answered) }
+                finish(chat.id, reply, empty ? .failed : .done, note: empty ? "The model sent an empty reply." : ending)
+            } catch {
+                let failure = error as? ProviderFailure ?? .interrupted
+                if failure == .model { onTrial(.notFound) }
+                finish(chat.id, reply, .failed, note: failure.localizedDescription)
+            }
+        }
+        return chat
+    }
+
+    private func receive(_ piece: ReplyPiece, chat: UUID, reply: Int) throws {
+        // A stopped reply can still deliver a last chunk after the next one has begun.
+        guard var job = running[chat], job.reply == reply else { return }
+        switch piece {
+        case .text(let text):
+            job.text += text
+            guard job.text.utf8.count <= Self.textLimit else { throw ProviderFailure.format }
+            running[chat] = job
+            for watcher in job.watchers.values { watcher.yield(.text(text)) }
+        case .usage(let usage):
+            // Counts are running totals, and some events repeat only one of them.
+            job.usage = TokenUsage(input: max(usage.input, job.usage.input), output: max(usage.output, job.usage.output))
+            running[chat] = job
+        case .end: break
+        }
+    }
+
+    private func finish(_ chat: UUID, _ reply: Int, _ state: ChatMessage.State, note: String) {
+        guard let job = running[chat], job.reply == reply else { return }
+        running[chat] = nil
+        var state = state, note = note
+        do {
+            try job.store.finish(job.reply, text: job.text, state: state, note: note, usage: job.usage)
+        } catch {
+            (state, note) = (.failed, "This reply couldn’t be saved. Copy it before you leave this page.")
+        }
+        for watcher in job.watchers.values {
+            watcher.yield(.finished(state, note: note))
+            watcher.finish()
+        }
+    }
+
+    func stop(_ chat: UUID) {
+        guard let job = running[chat] else { return }
+        job.task?.cancel()
+        finish(chat, job.reply, .stopped, note: "Stopped. The provider may still charge for this reply.")
+    }
+
+    func stopAll() {
+        for (chat, job) in running {
+            job.task?.cancel()
+            finish(chat, job.reply, .failed, note: "The server stopped before this reply finished. The provider may still charge for it.")
+        }
+    }
+
+    /// Nil when no reply is in progress. The saved chat then holds the result.
+    func watch(_ chat: UUID) -> AsyncStream<ReplyEvent>? {
+        guard let job = running[chat] else { return nil }
+        let id = UUID()
+        let (stream, output) = AsyncStream<ReplyEvent>.makeStream()
+        output.onTermination = { _ in Task { await self.leave(chat, id) } }
+        output.yield(.text(job.text))
+        running[chat]?.watchers[id] = output
+        return stream
+    }
+
+    private func leave(_ chat: UUID, _ watcher: UUID) { running[chat]?.watchers[watcher] = nil }
+}

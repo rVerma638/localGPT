@@ -11,6 +11,18 @@ Build fresh in localGPT. Personal-AI remains reference material only. Demonstrat
 | 5 · Platform | 4 | Add Bedrock, configurable tools, skills and agents. Verify provider parity, authority and spend using C, F and G2. |
 | 6 · Studio | 5 | Transfer encrypted state and scheduling authority. Independently attempt duplicate execution on the retired host using G4. |
 
+## localGPT Home
+
+The owner chose a home server for the family on 24 December 2026 ([ADR 013](decisions.md)). It takes priority over milestones 5 and 6.
+
+| Step | Outcome |
+|---|---|
+| 1 · Admin and providers | Create the owner account, add providers and keys, and chat in a browser on the same Mac. **On a branch.** |
+| 2 · People | Invitations, roles, the owner's recovery code, other devices over a private network, and turning access off. |
+| 3 · Controls | Models and monthly limits per person, usage, an activity log, backup and restore. |
+| 4 · Files | Private and shared files with cited answers. |
+| 5 · Child accounts | Only if needed, and before any child uses the app. |
+
 ## Engineering reference
 
 Use the relevant portions of the original A–G test matrix below as risks arise. These rows are not separate owner approval requests. The A–E full release criteria still apply. M1 is a development preview. Its manual chat path has no tool execution or autonomous spending. Before enabling autonomous cloud calls, implement and verify reservations and the applicable C1 controls.

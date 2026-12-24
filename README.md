@@ -55,18 +55,30 @@ Files, facts and the search index are kept in `~/Library/Application Support/loc
 
 The worker can run while the app is closed and the Mac stays signed in. After logout or reboot, the schedule shows that it needs attention. On wake, the worker can catch up within one hour and skips older slots. **Stop Schedule** ends future runs. Deleting a scheduled note stops the schedule and hides excerpts from that source in earlier results.
 
+## localGPT Home, the family server (preview)
+
+localGPT Home is a separate app for a household. It runs a small server on this Mac, and you use it from a browser. It keeps its own data and does not open or change localGPT.app's history. Step 1 works on this Mac only, with one account.
+
+1. Build it with `bash scripts/build-home.sh`, then open `.build/localGPT Home.app`. macOS may ask for Keychain access.
+2. Choose **Open in Browser** and create the owner account. There is no password reset yet.
+3. In **Providers and models**, add OpenAI, Anthropic, Google Gemini, NVIDIA or another OpenAI-compatible provider. The app asks for the provider's model list with the key, then encrypts the key on this Mac. Some providers do not check the key until the first message.
+4. Turn on the models you want. "Not tried yet" means a model is listed but has not answered here, so it may not chat or your account may not include it. Then choose **New chat** and ask something. You can close the page while a reply arrives.
+
+Each message sends the chat so far, the shared instructions, and the date, time and time zone to the provider of the model you chose, and can incur charges. There is no spending limit in the app yet, so set one in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off.
+
 ## Developer commands
 
-On macOS 14 or later with Xcode and Swift 6 or newer, run from the checkout. The first build downloads SQLCipher.
+On macOS 14 or later with Xcode and Swift 6.2 or newer, run from the checkout. The first build downloads SQLCipher and the Hummingbird web server.
 
 ```sh
 swift test
 bash scripts/test-background.sh  # separate offline quit-and-return test
 bash scripts/build-app.sh
 open .build/localGPT.app
+bash scripts/build-home.sh  # localGPT Home, the family server
 ```
 
-The script builds a local ad hoc signed app. The only third-party package is the pinned SQLCipher build. No global installation is required. Only the current development Mac has been tested.
+The script builds a local ad hoc signed app. Third-party packages are the pinned SQLCipher build and, for localGPT Home, the pinned Hummingbird web server with its dependencies. No global installation is required. Only the current development Mac has been tested.
 
 ## Project record
 

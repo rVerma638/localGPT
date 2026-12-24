@@ -1,0 +1,133 @@
+import ChatCore
+import Foundation
+import XCTest
+@testable import HomeServer
+
+final class ProviderClientTests: XCTestCase {
+    private func client(_ kind: Provider.Kind, address: String? = nil) throws -> ProviderClient {
+        ProviderClient(provider: Provider(id: UUID(), name: "Test", kind: kind,
+                                          address: try ProviderRules.address(address ?? (kind == .compatible ? "https://example.com/v1/" : nil), kind: kind),
+                                          key: "secret-key-1234"))
+    }
+
+    private func body(_ request: URLRequest) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+    }
+
+    func testEventsSurviveAnySplit() throws {
+        let stream = Data("event: a\r\ndata: {\"text\":\"héllo 👋\"}\r\n\r\n: comment\ndata: one\ndata: two\n\ndata: unfinished".utf8)
+        for size in 1...stream.count {
+            var parser = EventParser()
+            var events: [String] = []
+            var rest = stream[...]
+            while !rest.isEmpty {
+                events += try parser.feed(Data(rest.prefix(size)))
+                rest = rest.dropFirst(size)
+            }
+            XCTAssertEqual(events, ["{\"text\":\"héllo 👋\"}", "one\ntwo"], "chunk size \(size)")
+        }
+    }
+
+    func testOversizedEventsAreRefused() throws {
+        // Many short lines and no blank line to end the event.
+        var parser = EventParser()
+        XCTAssertThrowsError(try parser.feed(Data(String(repeating: "data: x\n", count: EventParser.lineLimit + 1).utf8)))
+        parser = EventParser()
+        let line = Data(("data: " + String(repeating: "x", count: 1024 * 1024) + "\n").utf8)
+        XCTAssertThrowsError(try (0..<5).forEach { _ in _ = try parser.feed(line) })
+        // The limits are per event, so a long reply is fine.
+        parser = EventParser()
+        let events = try parser.feed(Data(String(repeating: "data: x\n\n", count: EventParser.lineLimit + 1).utf8))
+        XCTAssertEqual(events.count, EventParser.lineLimit + 1)
+    }
+
+    func testEachProviderGetsItsOwnRequest() throws {
+        let messages = [Message(role: "user", text: "Hi"), Message(role: "assistant", text: "Hello"), Message(role: "user", text: "Bye")]
+        let openAI = try client(.openAI).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: nil), messages: messages, instructions: "Be kind.")
+        XCTAssertEqual(openAI.url?.absoluteString, "https://api.openai.com/v1/responses")
+        XCTAssertEqual(openAI.value(forHTTPHeaderField: "Authorization"), "Bearer secret-key-1234")
+        XCTAssertEqual(try body(openAI)["store"] as? Bool, false)
+        XCTAssertEqual(try body(openAI)["instructions"] as? String, "Be kind.")
+        XCTAssertEqual((try body(openAI)["input"] as? [[String: String]])?.map { $0["content"] }, ["Hi", "Hello", "Bye"])
+
+        let anthropic = try client(.anthropic).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: 8000), messages: messages, instructions: "Be kind.")
+        XCTAssertEqual(anthropic.url?.absoluteString, "https://api.anthropic.com/v1/messages")
+        XCTAssertEqual(anthropic.value(forHTTPHeaderField: "x-api-key"), "secret-key-1234")
+        XCTAssertNil(anthropic.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(try body(anthropic)["max_tokens"] as? Int, 8000)
+        XCTAssertEqual(try body(anthropic)["system"] as? String, "Be kind.")
+
+        let compatible = try client(.compatible).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: nil), messages: messages, instructions: "Be kind.")
+        XCTAssertEqual(compatible.url?.absoluteString, "https://example.com/v1/chat/completions")
+        XCTAssertEqual((try body(compatible)["messages"] as? [[String: String]])?.map { $0["role"] }, ["system", "user", "assistant", "user"])
+        for request in [openAI, anthropic, compatible] {
+            XCTAssertFalse(String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("secret-key"))
+        }
+    }
+
+    func testRepliesFromEachProvider() throws {
+        let openAI = try client(.openAI)
+        XCTAssertEqual(try openAI.pieces(#"{"type":"response.output_text.delta","delta":"Hi"}"#), [.text("Hi")])
+        XCTAssertEqual(try openAI.pieces(#"{"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":2}}}"#),
+                       [.usage(TokenUsage(input: 5, output: 2)), .end(note: "")])
+        XCTAssertEqual(try openAI.pieces(#"{"type":"response.created","response":{}}"#), [])
+        XCTAssertThrowsError(try openAI.pieces(#"{"type":"response.failed","response":{"error":{"message":"secret"}}}"#))
+
+        let anthropic = try client(.anthropic)
+        XCTAssertEqual(try anthropic.pieces(#"{"type":"message_start","message":{"usage":{"input_tokens":9,"output_tokens":1}}}"#),
+                       [.usage(TokenUsage(input: 9, output: 1))])
+        XCTAssertEqual(try anthropic.pieces(#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hidden"}}"#), [])
+        XCTAssertEqual(try anthropic.pieces(#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hi"}}"#), [.text("Hi")])
+        XCTAssertEqual(try anthropic.pieces(#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}"#),
+                       [.usage(TokenUsage(input: 0, output: 12)), .end(note: "")])
+        XCTAssertThrowsError(try anthropic.pieces(#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#)) {
+            XCTAssertEqual($0 as? ProviderFailure, .refused)
+        }
+
+        let compatible = try client(.compatible)
+        XCTAssertEqual(try compatible.pieces(#"{"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}"#), [.text("Hi")])
+        XCTAssertEqual(try compatible.pieces(#"{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}"#),
+                       [.usage(TokenUsage(input: 3, output: 4))])
+        guard case .end(let note)? = try compatible.pieces(#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#).first else {
+            return XCTFail("Expected an ending")
+        }
+        XCTAssertFalse(note.isEmpty)
+        XCTAssertEqual(try compatible.pieces("[DONE]"), [])
+        XCTAssertThrowsError(try compatible.pieces("<html>"))
+    }
+
+    func testAddressesAndKeys() throws {
+        for bad in ["http://example.com/v1", "ftp://example.com", "https://user:pass@example.com", "https://example.com/v1?key=1", "example.com", "",
+                    "http://127.0.0.1.example.com/v1", "http://localhost@example.com/v1"] {
+            XCTAssertThrowsError(try ProviderRules.address(bad, kind: .compatible), bad)
+        }
+        let local = try ProviderRules.address("http://localhost:11434/v1", kind: .compatible)
+        XCTAssertEqual(try ProviderRules.key("", address: local), "")
+        XCTAssertThrowsError(try ProviderRules.key("", address: ProviderRules.address(nil, kind: .openAI)))
+        XCTAssertThrowsError(try ProviderRules.key("two words here", address: local))
+        XCTAssertFalse(ProviderRules.validModel("sk-something-pasted-by-mistake"))
+    }
+
+    func testModelsThatCannotChat() {
+        for id in ["nvidia/embed-qa-4", "nvidia/nv-embedqa-e5-v5", "text-embedding-3-small", "baai/bge-m3",
+                   "nvidia/llama-3.2-nv-rerankqa-1b-v1", "whisper-1", "gpt-4o-mini-tts", "omni-moderation-latest", "gpt-image-1"] {
+            XCTAssertFalse(ProviderRules.canChat(id), id)
+        }
+        for id in ["nvidia/nemotron-3.5-lightning", "meta/llama-3.3-70b-instruct", "gpt-5", "gemini-2.5-flash", "claude-opus-5-6"] {
+            XCTAssertTrue(ProviderRules.canChat(id), id)
+        }
+    }
+
+    func testNvidiaChatModels() {
+        XCTAssertTrue(NvidiaCatalog.chatModels.allSatisfy { ProviderRules.canChat($0) && ProviderRules.validModel($0) })
+        XCTAssertFalse(NvidiaCatalog.chatModels.contains("nvidia/embed-qa-4"))
+        XCTAssertTrue(NvidiaCatalog.covers(URL(string: "https://integrate.api.nvidia.com/v1")!))
+        XCTAssertFalse(NvidiaCatalog.covers(URL(string: "https://integrate.api.nvidia.com.evil.example/v1")!))
+    }
+
+    func testModelList() throws {
+        let models = try ProviderClient.models(Data(#"{"data":[{"id":"a","display_name":"Model A","max_tokens":64000},{"id":"b"},{"id":"b"},{"id":"bad id"}]}"#.utf8))
+        XCTAssertEqual(models, [ProviderModel(id: "a", label: "Model A", maxOutput: 64000), ProviderModel(id: "b", label: "b", maxOutput: nil)])
+        XCTAssertThrowsError(try ProviderClient.models(Data("<html>".utf8)))
+    }
+}
