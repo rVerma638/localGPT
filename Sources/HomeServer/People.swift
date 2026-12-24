@@ -85,7 +85,7 @@ extension HomeStore {
                 // Random bytes in place of a password hash, so no password can match until the link is used.
                 let person = try insert(name: name, role: role, status: .invited,
                                         password: PasswordHash(salt: Data.random(16), digest: Data.random(32), rounds: PasswordHash.rounds))
-                return (person.id, try insertLink(for: person.id, now: now))
+                return (person.id, try insertLink(for: person.id, by: actor, now: now))
             }
         }
     }
@@ -97,19 +97,35 @@ extension HomeStore {
                 guard try managed(id, by: actor).1 != .off else {
                     throw HomeError.busy("Turn this person’s access on first.")
                 }
-                return try insertLink(for: id, now: now)
+                return try insertLink(for: id, by: actor, now: now)
             }
         }
     }
 
-    private func insertLink(for id: UUID, now: Date) throws -> String {
+    private func insertLink(for id: UUID, by issuer: UUID, now: Date) throws -> String {
         let token = Data.random(32).token
         try db.execute("DELETE FROM link WHERE account_id = ? OR expires <= ?",
                        [.text(id.uuidString), .int(Int(now.timeIntervalSince1970))])
-        try db.execute("INSERT INTO link VALUES (?, ?, ?)",
-                       [.data(Self.linkDigest(token)), .text(id.uuidString),
+        try db.execute("INSERT INTO link(digest, account_id, issuer_id, expires) VALUES (?, ?, ?, ?)",
+                       [.data(Self.linkDigest(token)), .text(id.uuidString), .text(issuer.uuidString),
                         .int(Int(now.addingTimeInterval(Self.linkLifetime).timeIntervalSince1970))])
         return token
+    }
+
+    /// Ends links whose maker may no longer manage the person they are for. Call it after any change of role or
+    /// access, or a kept link would outlast the maker's authority.
+    private func endStrayLinks() throws {
+        let links = try db.rows("""
+        SELECT a.id, a.name, a.role, i.id, i.name, i.role, i.status FROM link l
+        JOIN account a ON a.id = l.account_id JOIN account i ON i.id = l.issuer_id
+        """) { row -> (Account, Account, String) in
+            guard let role = Role(rawValue: row.text(5)) else { throw HomeError.storage }
+            return (try Self.account(row), Account(id: try row.uuid(3), name: row.text(4), role: role), row.text(6))
+        }
+        for (person, issuer, status) in links
+        where status != Person.Status.active.rawValue || !PeopleRules.manages(issuer, person) {
+            try db.execute("DELETE FROM link WHERE account_id = ?", [.text(person.id.uuidString)])
+        }
     }
 
     /// Who a link is for. It stays usable.
@@ -155,6 +171,7 @@ extension HomeStore {
                 // An admin may not turn a member into an admin, and only the owner reaches an admin at all.
                 guard try active(actor).role == .owner, PeopleRules.grants(try active(actor), role) else { throw HomeError.notYours }
                 try db.execute("UPDATE account SET role = ? WHERE id = ?", [.text(role.rawValue), .text(id.uuidString)])
+                try endStrayLinks()
             }
         }
     }
@@ -171,6 +188,7 @@ extension HomeStore {
                 guard !on else { return }
                 try db.execute("DELETE FROM session WHERE account_id = ?", [.text(id.uuidString)])
                 try db.execute("DELETE FROM link WHERE account_id = ?", [.text(id.uuidString)])
+                try endStrayLinks()
             }
         }
     }
@@ -226,6 +244,7 @@ extension HomeStore {
                 try db.execute("UPDATE account SET role = 'admin' WHERE role = 'owner'")
                 try db.execute("UPDATE account SET role = 'owner' WHERE id = ?", [.text(admin.uuidString)])
                 try set("recovery", to: "")
+                try endStrayLinks()
                 return try active(admin)
             }
         }

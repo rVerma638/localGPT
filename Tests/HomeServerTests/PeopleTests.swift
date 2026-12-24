@@ -309,4 +309,49 @@ final class PeopleTests: HomeTestCase {
             XCTAssertEqual(sent, 0)
         }
     }
+
+    func testALinkEndsWithItsMakersAuthority() throws {
+        let store = try HomeStore(folder: folder, key: key)
+        let password = try PasswordHash("a family password")
+        let owner = try store.createOwner(name: "Sam", password: password)
+        func join(_ name: String, _ role: Role) throws -> UUID {
+            try store.useLink(try store.invite(name: name, role: role, by: owner.id).link, password: password).id
+        }
+        let alex = try join("Alex", .admin), kim = try join("Kim", .member)
+
+        // The person moves out of the maker's reach.
+        var link = try store.newLink(for: kim, by: alex)
+        try store.setRole(.admin, of: kim, by: owner.id)
+        XCTAssertThrowsError(try store.holder(ofLink: link))
+        try store.setRole(.member, of: kim, by: owner.id)
+        // The maker loses their role, then their access. The owner's own link is unaffected.
+        link = try store.newLink(for: kim, by: alex)
+        let kept = try store.invite(name: "Robin", role: .member, by: owner.id).link
+        try store.setRole(.member, of: alex, by: owner.id)
+        XCTAssertThrowsError(try store.holder(ofLink: link))
+        try store.setRole(.admin, of: alex, by: owner.id)
+        link = try store.newLink(for: kim, by: alex)
+        try store.setAccess(false, of: alex, by: owner.id)
+        XCTAssertThrowsError(try store.holder(ofLink: link))
+        XCTAssertNoThrow(try store.holder(ofLink: kept))
+
+        // The earlier owner can't use a kept link to undo a takeover.
+        try store.setAccess(true, of: alex, by: owner.id)
+        link = try store.newLink(for: alex, by: owner.id)
+        _ = try store.takeOver(alex, code: try store.makeRecoveryCode(by: owner.id, password: password))
+        XCTAssertThrowsError(try store.holder(ofLink: link))
+        XCTAssertNoThrow(try store.holder(ofLink: kept), "the earlier owner is still an admin, so may still invite")
+    }
+
+    func testGuessesAtSignInDoNotBlockSomeoneSignedIn() async throws {
+        let server = try server()
+        try await server.application().test(.router) { client in
+            let owner = Browser(client)
+            try await self.setUp(owner, server)
+            for _ in 0..<5 { try await Browser(client).call(.post, "/api/session", ["name": "Sam", "password": "wrong password"], expect: 401) }
+            try await owner.call(.post, "/api/recovery", ["current": "correct horse battery"])
+            for _ in 0..<5 { try await owner.call(.post, "/api/recovery", ["current": "wrong password"], expect: 400) }
+            try await owner.call(.post, "/api/recovery", ["current": "correct horse battery"], expect: 429)
+        }
+    }
 }

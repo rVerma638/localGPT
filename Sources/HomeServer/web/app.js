@@ -152,11 +152,12 @@ async function openHome() {
       h("button", { type: "button", onclick: go(() => openChat(null)) }, "New chat"),
       list,
       h("div", { className: "foot" },
-        managesHome() && h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
-        managesHome() && h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
+        h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
+        h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
         h("button", { type: "button", id: "you", className: "plain", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
+  for (const id of ["admin", "people"]) frame.querySelector("#" + id).hidden = !managesHome();
   main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
   [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
@@ -197,6 +198,7 @@ function drawList(current) {
     onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
   }, chat.title)));
   for (const page of ["admin", "people", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  for (const page of ["admin", "people"]) document.getElementById(page).hidden = !managesHome();
 }
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
@@ -752,6 +754,7 @@ function sureButton(label, question, problem, action) {
   const button = h("button", { type: "button", className: "danger", onclick: () => {
     if (button.textContent === label) {
       button.textContent = question;
+      button.focus(); // Safari doesn't focus a clicked button, and losing focus is what takes the question back.
       button.addEventListener("blur", () => { button.textContent = label; }, { once: true });
     } else {
       button.textContent = label;
@@ -769,6 +772,9 @@ async function openPage(id, title, load) {
   state.chat = null;
   let content;
   try {
+    // A role can change while the page is open.
+    state.account = (await api("GET", "/state")).account ?? state.account;
+    if (turn !== opening) return;
     content = await load();
   } catch (error) { content = [h("p", { className: "bad", role: "alert" }, error.message)]; }
   if (turn !== opening || !state.account) return;

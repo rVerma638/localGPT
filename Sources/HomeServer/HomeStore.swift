@@ -115,6 +115,7 @@ final class HomeStore: @unchecked Sendable {
                     CREATE TABLE link(
                         digest BLOB PRIMARY KEY NOT NULL,
                         account_id TEXT NOT NULL UNIQUE REFERENCES account(id) ON DELETE CASCADE,
+                        issuer_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
                         expires INTEGER NOT NULL
                     );
                     PRAGMA user_version = 3;

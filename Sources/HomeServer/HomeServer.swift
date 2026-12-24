@@ -13,6 +13,8 @@ public final class HomeServer: Sendable {
     let store: HomeStore
     let replies = ReplyCenter()
     let signIns = SignInGuard()
+    /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
+    let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
     let setupCode = Data.random(24).token
     private let port: Int
