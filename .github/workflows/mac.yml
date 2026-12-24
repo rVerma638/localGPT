@@ -10,8 +10,13 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-latest
-    timeout-minutes: 30
+    # Both kinds of Mac. GitHub is sometimes short of one of them.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
