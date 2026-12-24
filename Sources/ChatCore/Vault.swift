@@ -80,6 +80,7 @@ private struct LoginKeychain: VaultSecrets {
 public final class Vault {
     private let file: URL
     private let secrets: VaultSecrets
+    private let libraryFile: URL
     private var snapshot: SHA256.Digest?
     private let context = Data("localGPT/history/v1".utf8)
 
@@ -93,6 +94,7 @@ public final class Vault {
     init(folder: URL, secrets: VaultSecrets) throws {
         self.secrets = secrets
         file = folder.appendingPathComponent("history.v1.enc")
+        libraryFile = folder.appendingPathComponent("library.v1.db")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -108,6 +110,23 @@ public final class Vault {
         let key = SymmetricKey(size: .bits256)
         try secrets.add(key.withUnsafeBytes { Data($0) }, for: "history")
         return key
+    }
+
+    private var hasLibrary: Bool { FileManager.default.fileExists(atPath: libraryFile.path) }
+
+    /// The knowledge library shares the history key's Keychain item through a separate derived key.
+    /// Returns nil when no library exists and none should be created.
+    public func library(create: Bool) throws -> Library? {
+        let exists = hasLibrary
+        guard exists || create else { return nil }
+        let secret = try key(create: !exists && ciphertext() == nil)
+        let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: secret,
+                                             info: Data("localGPT/library/v1".utf8), outputByteCount: 32)
+        let library = try Library(file: libraryFile, key: derived.withUnsafeBytes { Data($0) })
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: libraryFile.path)
+        } catch { throw VaultError.disk }
+        return library
     }
 
     private func ciphertext() throws -> Data? {
@@ -138,7 +157,7 @@ public final class Vault {
         guard flock(fd, LOCK_EX) == 0 else { throw VaultError.disk }
         let existing = try ciphertext()
         guard existing.map({ SHA256.hash(data: $0) }) == snapshot else { throw VaultError.changed }
-        let secret = try key(create: existing == nil)
+        let secret = try key(create: existing == nil && !hasLibrary)
         if let existing {
             // A Keychain item may have changed since load. Never overwrite on a wrong key.
             do {

@@ -2,6 +2,7 @@
 
 **Milestone 4 preview · Separate Digest, Schedules and Activity verified.** Follow the [current plan](backlog.md) and [working agreement](../AGENTS.md). Personal-AI is reference only. The original Cloud handoff below is historical.
 
+- 24 December 2026 · Added the encrypted knowledge library, PDF import and cited answers from chosen files. See [ADR 012](decisions.md). The storage, search, migration and chat logic passed 60 tests in a Linux harness that replaced Apple-only parts with stand-ins. **Not run:** the Mac build, PDF import, app packaging with the SQLCipher framework, the interface, and the move of the owner's own data.
 - SwiftUI app in Sources/Desktop, shared models, encrypted vault and NVIDIA and OpenAI adapters in Sources/ChatCore. See [README](../README.md) for build and normal usage.
 - Lead verified ten offline tests, release packaging, ad hoc signature, native demo send, quit, reopen, restored sample and Settings. Independent source review identified draft loss, missing save retry, prompt-derived window titles and account-switch disclosure. Fixed all four. Regression tests cover draft and save recovery.
 - 16 December 2026 · NVIDIA Nemotron 3.5 Lightning added. Separate Keychain accounts and provider-bound conversations. Catalog lookup listed the model. Verified local Keychain import, 16 offline tests and release build. Review prompted model-field validation and independent handling of unavailable provider keys. Live OpenAI, billing and cancellation remain unverified. The demo is scripted. This was the foreground-only M1 build.

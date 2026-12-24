@@ -1,0 +1,20 @@
+name: Mac build and tests
+
+on:
+  push:
+    branches: [main, ask-your-files]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test
+      - run: bash scripts/build-app.sh
+      - run: bash scripts/test-background.sh

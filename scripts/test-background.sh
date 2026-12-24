@@ -8,7 +8,7 @@ if [[ "${KEEP_PROBE:-0}" != 1 ]]; then
     trap 'cd / && rm -rf -- "$work"' EXIT
 fi
 echo "Synthetic workspace: $work"
-cp -R Sources Tests Package.swift scripts "$work/"
+cp -R Sources Tests Package.swift Package.resolved scripts "$work/"
 cd "$work"
 python3 -B - <<'PY'
 from pathlib import Path

@@ -25,6 +25,9 @@ extension AssistantContext {
                 parts.append(Excerpt(title: source.title, line: citation.line, text: quote))
             }
             return parts
+        case .library:
+            // Files are searched for each question instead of being attached whole.
+            return nil
         }
     }
 }

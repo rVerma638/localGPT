@@ -18,6 +18,7 @@ struct HomeWorkspace: View {
     @State private var line: Int?
     @State private var snapshot = ActivitySnapshot()
     @State private var assistant = true
+    @State private var reading: ReadingTarget?
 
     private enum Tone {
         static let canvas = Color(red: 0.964, green: 0.961, blue: 0.937)
@@ -119,6 +120,14 @@ struct HomeWorkspace: View {
         }.background(Tone.canvas).foregroundStyle(Tone.ink).tint(Tone.accent)
             .environment(\.colorScheme, .light)
             .sheet(isPresented: $chat.settings) { Preferences(initial: provider, chat: chat) }
+            .sheet(item: $reading) { DocumentReader(chat: chat, target: $0) }
+            .onChange(of: chat.filesToAsk) { _, files in
+                guard let files, !files.isEmpty else { return }
+                expandedScope = .library(files)
+                choices[.library(files)] = UUID()
+                expanded = true
+                chat.filesToAsk = nil
+            }
             .onChange(of: newChat) {
                 expandedScope = nil
                 expanded = true
@@ -311,17 +320,30 @@ struct HomeWorkspace: View {
         switch scope {
         case .note(let id): return "note-" + id.uuidString
         case .digest(let id): return "digest-" + id
+        case .library(let ids): return "library-" + ids.map(\.uuidString).sorted().joined(separator: ",")
         case nil: return "home"
         }
     }
 
     private var provider: Mode { thread?.mode ?? draftModes[draftKey] ?? chat.assistantMode }
     private var model: String { thread?.model ?? (provider == .nvidia ? Nemotron.model : chat.model) }
-    private var sharing: Bool { thread?.usedReference == true || (optedIn.contains(draftKey) && canAttach) }
+    private var files: Set<UUID>? {
+        if case .library(let ids) = scope { return ids }
+        return nil
+    }
+
+    private var sharing: Bool {
+        if files != nil { return provider != .demo && canAttach }
+        return thread?.usedReference == true || (optedIn.contains(draftKey) && canAttach)
+    }
+
     private var sourceName: String? {
         switch scope {
         case .note(let id): return notes.first { $0.id == id }?.title
         case .digest(let id): return snapshot.reports.first { $0.id == id }?.ticket.action.name
+        case .library(let ids):
+            guard !ids.isEmpty, ids.isSubset(of: chat.libraryIDs) else { return nil }
+            return ids.count == 1 ? ids.first.flatMap { chat.title(of: $0) } : "\(ids.count) files"
         case nil: return nil
         }
     }
@@ -373,13 +395,13 @@ struct HomeWorkspace: View {
                         .lineLimit(1)
                 }.buttonStyle(.plain).keyboardShortcut("[", modifiers: .command)
                 Spacer()
-                if scope != nil && scope != context, let name = sourceName {
+                if scope != nil && scope != context && files == nil, let name = sourceName {
                     Button("Open " + name) {
                         browse(true)
                         switch expandedScope {
                         case .note(let id): noteID = id; line = nil
                         case .digest(let id): reportID = id
-                        case nil: break
+                        case .library, nil: break
                         }
                         assistant = true
                     }.lineLimit(1)
@@ -462,6 +484,8 @@ struct HomeWorkspace: View {
                 }
             } else if (thread?.usedReference == true && !canAttach) {
                 Text("Read-only · Original reference unavailable.").foregroundStyle(Tone.ochre)
+            } else if files != nil && thread == nil && !canAttach {
+                Text("These files are no longer in Knowledge.").foregroundStyle(Tone.ochre)
             } else { composer }
         }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -476,6 +500,7 @@ struct HomeWorkspace: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(mine ? "You" : "Assistant").font(.caption.bold()).foregroundStyle(Tone.secondary)
                                 Text(verbatim: message.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                if message.role == "assistant" { citations(message) }
                                 if message.role == "interrupted" && chat.job?.messageID != message.id {
                                     Text("Interrupted · Check before resending. A live request may have been billed.").font(.caption).foregroundStyle(Tone.ochre)
                                     Button("Copy to composer") { drafts[draftKey] = message.text }
@@ -486,7 +511,8 @@ struct HomeWorkspace: View {
                         }
                     } else {
                         Text("What would you like to work on?").font(.system(size: expanded ? 32 : 23, design: .serif))
-                        Text(scope == nil ? "Open a note or digest to work with it here." : "Follow-ups stay in this conversation.")
+                        Text(files != nil ? "Answers cite the page or lines they came from." :
+                             scope == nil ? "Open a note or digest, or choose files in Knowledge." : "Follow-ups stay in this conversation.")
                             .foregroundStyle(Tone.secondary)
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -495,11 +521,33 @@ struct HomeWorkspace: View {
         }
     }
 
+    @ViewBuilder private func citations(_ message: Message) -> some View {
+        if let references = message.references {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(references) { reference in
+                    Button("[\(reference.marker)] \(reference.title) · \(reference.place.label)") {
+                        reading = ReadingTarget(reference)
+                    }.buttonStyle(.link).lineLimit(1)
+                        .disabled(!chat.libraryIDs.contains(reference.sourceID))
+                }
+                if references.isEmpty {
+                    Text("No source cited. Check this answer against your files.").foregroundStyle(Tone.ochre)
+                } else if !message.unmatchedCitations.isEmpty {
+                    Text("Some citations match no passage that was sent: "
+                         + message.unmatchedCitations.map { "S\($0)" }.joined(separator: ", ")).foregroundStyle(Tone.ochre)
+                }
+            }.font(.caption).padding(.top, 4)
+        }
+    }
+
     private var composer: some View {
         let key = draftKey
         return VStack(alignment: .leading, spacing: 10) {
             if provider != .demo {
-                if thread?.usedReference == true {
+                if files != nil {
+                    Label("Searches these files for every question", systemImage: "text.magnifyingglass")
+                        .font(.caption.bold())
+                } else if thread?.usedReference == true {
                     Label("Included with every follow-up · Start a new chat to detach", systemImage: "paperclip")
                         .font(.caption.bold())
                 } else if canAttach {
@@ -511,9 +559,13 @@ struct HomeWorkspace: View {
                         } else { optedIn.remove(draftKey) }
                     }))
                 }
-                Text(sharing ? "Each send shares this source, chat history and app instructions. API charges may apply." :
+                Text(files != nil ? "Each send shares the best-matching passages, file names, this chat and app instructions. API charges may apply." :
+                    sharing ? "Each send shares this source, chat history and app instructions. API charges may apply." :
                     "Sends this chat, app instructions and local time. No source attached. API charges may apply.")
                     .font(.caption).foregroundStyle(Tone.secondary)
+            } else if files != nil {
+                Text("The offline demo cannot read files. Choose NVIDIA or OpenAI to ask about them.")
+                    .font(.caption).foregroundStyle(Tone.ochre)
             }
             TextField(thread == nil ? "Ask a question" : "Ask a follow-up", text: Binding(get: { drafts[key] ?? "" }, set: { value in
                 drafts[key] = value
@@ -526,7 +578,7 @@ struct HomeWorkspace: View {
             } else {
                 Button(provider == .demo ? "Run offline demo" : "Send to " + provider.rawValue, action: send)
                     .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-                    .disabled(chat.unsaved || (drafts[draftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(chat.unsaved || (files != nil && provider == .demo) || (drafts[draftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }

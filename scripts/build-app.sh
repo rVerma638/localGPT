@@ -9,6 +9,11 @@ mkdir -p .build/Icon.iconset
 swift scripts/Icon.swift .build/Icon.iconset
 iconutil -c icns .build/Icon.iconset -o "$app/Contents/Resources/Icon.icns"
 install -m 755 "$bin/Desktop" "$app/Contents/MacOS/localGPT"
+# The encrypted database engine ships as a framework inside the app.
+rm -rf "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/Frameworks"
+ditto "$bin/SQLCipher.framework" "$app/Contents/Frameworks/SQLCipher.framework"
+install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/localGPT"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,6 +29,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+codesign --force --sign - "$app/Contents/Frameworks/SQLCipher.framework"
 codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+codesign --verify --strict --deep "$app"
 echo "$app"

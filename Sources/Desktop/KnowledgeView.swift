@@ -1,5 +1,4 @@
 import ChatCore
-import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,14 +7,21 @@ struct KnowledgeView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var scope: Set<UUID> = []
     @State private var query = ""
-    @State private var matches: [KnowledgeMatch]?
+    @State private var matches: [Passage]?
+    @State private var reading: ReadingTarget?
+    @State private var failures: [ChatModel.ImportFailure] = []
     @State private var importing = false
     @State private var editor: FactDraft?
-    @State private var deletion: KnowledgeSource?
+    @State private var deletion: Deletion?
     @State private var error: String?
 
+    private struct Deletion: Identifiable {
+        let id: UUID
+        let title: String
+    }
+
     private static let fileTypes: [UTType] = [
-        .plainText, .json, .commaSeparatedText, .tabSeparatedText, .xml
+        .pdf, .plainText, .json, .commaSeparatedText, .tabSeparatedText, .xml
     ] + ["md", "jsonl", "yaml", "yml", "toml", "log"].compactMap {
         UTType(filenameExtension: $0)
     }
@@ -27,21 +33,39 @@ struct KnowledgeView: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("Search selected sources on this Mac. Normal chats and their providers have no access to these sources.")
-                .foregroundStyle(.secondary)
+            Text("Files stay on this Mac. When you ask about them, only the passages that match your question go to the provider you choose.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Import File…") { importing = true }
+                Button("Import Files…") { importing = true }.disabled(chat.importStatus != nil)
                 Button("Add Fact…") { editor = FactDraft() }
+                if let status = chat.importStatus {
+                    ProgressView().controlSize(.small)
+                    Text(verbatim: status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button("Ask About Selected") {
+                    chat.filesToAsk = scope
+                    dismiss()
+                }.buttonStyle(.borderedProminent).disabled(scope.isEmpty)
             }
-            if chat.sources.isEmpty {
+            if !failures.isEmpty { importFailures }
+            if chat.sources.isEmpty && chat.documents.isEmpty {
                 ContentUnavailableView("No sources", systemImage: "doc.text",
-                                       description: Text("Import a UTF-8 file such as Markdown, CSV or JSON, or enter a fact."))
+                                       description: Text("Import PDF or text files, or enter a fact."))
                     .frame(height: 140)
             } else {
                 List {
-                    Section("Sources to search") {
-                        ForEach(chat.sources) { source in
-                            sourceRow(source)
+                    Section {
+                        ForEach(chat.documents) { document in documentRow(document) }
+                        ForEach(chat.sources) { source in sourceRow(source) }
+                    } header: {
+                        HStack {
+                            Text("Sources to search or ask about")
+                            Spacer()
+                            Button(scope == chat.libraryIDs ? "Select None" : "Select All") {
+                                scope = scope == chat.libraryIDs ? [] : chat.libraryIDs
+                                matches = nil
+                            }.buttonStyle(.borderless)
                         }
                     }
                 }.frame(minHeight: 140, idealHeight: 190)
@@ -52,16 +76,17 @@ struct KnowledgeView: View {
                     .onSubmit(search)
                 Button("Search", action: search).disabled(!canSearch)
             }
-            if query.utf8.count > KnowledgeSearch.queryByteLimit {
+            if query.utf8.count > Library.queryByteLimit {
                 Text("Shorten the search to 2 KB or less.").foregroundStyle(.orange)
             }
             if let error { Text(verbatim: error).foregroundStyle(.orange) }
             results
         }
         .padding(22)
-        .frame(width: 650, height: 620)
+        .frame(width: 700, height: 680)
         .fileImporter(isPresented: $importing, allowedContentTypes: Self.fileTypes,
-                      allowsMultipleSelection: false, onCompletion: importFile)
+                      allowsMultipleSelection: true, onCompletion: importFiles)
+        .sheet(item: $reading) { DocumentReader(chat: chat, target: $0) }
         .sheet(item: $editor) { draft in
             FactEditor(draft: draft) { title, text in
                 let fact = try KnowledgeSource(kind: .fact, title: title, bytes: Data(text.utf8))
@@ -80,32 +105,66 @@ struct KnowledgeView: View {
         } message: { _ in
             Text("This removes the saved copy from localGPT. The original file stays where it is.")
         }
-        .onChange(of: chat.sources.map(\.id)) { _, ids in
+        .onChange(of: chat.libraryIDs) { _, ids in
             scope.formIntersection(ids)
             matches = nil
         }
         .onChange(of: query) { matches = nil }
     }
 
+    private var importFailures: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(failures.count == 1 ? "1 file was not imported" : "\(failures.count) files were not imported").font(.headline)
+            ScrollView {
+                ForEach(failures) { failure in
+                    Text(verbatim: "\(failure.file): \(failure.reason)")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }.frame(maxHeight: 60)
+        }.foregroundStyle(.orange)
+    }
+
+    private func selection(_ id: UUID, title: String, detail: String) -> some View {
+        Toggle(isOn: Binding(get: { scope.contains(id) }, set: { selected in
+            if selected { scope.insert(id) } else { scope.remove(id) }
+            matches = nil
+        })) {
+            VStack(alignment: .leading) {
+                Text(verbatim: title).lineLimit(1)
+                Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }.toggleStyle(.checkbox)
+    }
+
+    private func documentRow(_ document: LibraryDocument) -> some View {
+        HStack {
+            selection(document.id, title: document.title, detail: summary(of: document))
+            Spacer()
+            deleteButton(document.id, title: document.title)
+        }
+    }
+
+    private func summary(of document: LibraryDocument) -> String {
+        guard document.format == .pdf else { return "Text file · \(document.length.formatted()) lines" }
+        let pages = document.length == 1 ? "PDF · 1 page" : "PDF · \(document.length.formatted()) pages"
+        guard document.unreadPages > 0 else { return pages }
+        return pages + " · \(document.unreadPages.formatted()) without readable text"
+    }
+
+    private func deleteButton(_ id: UUID, title: String) -> some View {
+        Button(role: .destructive) { deletion = Deletion(id: id, title: title) } label: {
+            Image(systemName: "trash")
+        }.buttonStyle(.borderless).accessibilityLabel("Delete \(title)")
+    }
+
     private func sourceRow(_ source: KnowledgeSource) -> some View {
         HStack {
-            Toggle(isOn: Binding(get: { scope.contains(source.id) }, set: { selected in
-                if selected { scope.insert(source.id) } else { scope.remove(source.id) }
-                matches = nil
-            })) {
-                VStack(alignment: .leading) {
-                    Text(verbatim: source.title).lineLimit(1)
-                    Text(source.kind == .note ? "Imported note" : "Approved fact")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }.toggleStyle(.checkbox)
+            selection(source.id, title: source.title, detail: source.kind == .note ? "Imported note" : "Approved fact")
             Spacer()
             if source.kind == .fact {
                 Button("Edit…") { editor = FactDraft(source) }.buttonStyle(.borderless)
             }
-            Button(role: .destructive) { deletion = source } label: {
-                Image(systemName: "trash")
-            }.buttonStyle(.borderless).accessibilityLabel("Delete \(source.title)")
+            deleteButton(source.id, title: source.title)
         }
     }
 
@@ -117,13 +176,10 @@ struct KnowledgeView: View {
                         Text("No matching evidence in the selected sources.").foregroundStyle(.secondary)
                     }
                     ForEach(matches) { match in
-                        if let quote = match.resolve(in: chat.sources, scope: scope),
-                           let source = chat.sources.first(where: { $0.id == match.sourceID }) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: "\(source.title) · Line \(match.line)")
-                                    .font(.headline)
-                                Text(verbatim: quote).textSelection(.enabled)
-                            }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button("\(match.title) · \(match.place.label)") { reading = ReadingTarget(match) }
+                                .buttonStyle(.link).font(.headline)
+                            Text(verbatim: match.text).lineLimit(6).textSelection(.enabled)
                         }
                     }
                 }
@@ -133,40 +189,24 @@ struct KnowledgeView: View {
 
     private var canSearch: Bool {
         !scope.isEmpty && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && query.utf8.count <= KnowledgeSearch.queryByteLimit
+            && query.utf8.count <= Library.queryByteLimit
     }
 
     private func search() {
         guard canSearch else { return }
-        matches = KnowledgeSearch.find(query, in: chat.sources, scope: scope)
+        do {
+            matches = try chat.searchLibrary(query, scope: scope)
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 
-    private func importFile(_ result: Result<[URL], Error>) {
-        do {
-            guard let url = try result.get().first else { return }
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            let fd = url.withUnsafeFileSystemRepresentation { path in
-                path.map { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) } ?? -1
-            }
-            guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
-            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            defer { try? file.close() }
-            var info = stat()
-            guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-                throw CocoaError(.fileReadUnsupportedScheme)
-            }
-            // Read in bounded chunks. A short read does not necessarily mean EOF.
-            var bytes = Data()
-            while bytes.count <= KnowledgeSource.byteLimit,
-                  let chunk = try file.read(upToCount: KnowledgeSource.byteLimit + 1 - bytes.count),
-                  !chunk.isEmpty {
-                bytes.append(chunk)
-            }
-            let note = try KnowledgeSource(kind: .note, title: url.lastPathComponent, bytes: bytes)
-            try chat.saveSource(note)
-            error = nil
-        } catch { self.error = (error as? LocalizedError)?.errorDescription ?? "Could not import this file." }
+    private func importFiles(_ result: Result<[URL], Error>) {
+        error = nil
+        failures = []
+        switch result {
+        case .success(let urls): Task { failures = await chat.importFiles(urls) }
+        case .failure(let failure): error = failure.localizedDescription
+        }
     }
 }
 

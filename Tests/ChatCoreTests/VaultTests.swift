@@ -69,8 +69,27 @@ final class VaultTests: XCTestCase {
         try bytes.write(to: copy.appendingPathComponent("history.v1.enc"))
         let plaintext = try XCTUnwrap(reopened.load())
         let sources = try JSONDecoder().decode([KnowledgeSource].self, from: plaintext)
-        let citation = KnowledgeSearch.find("transcript", in: sources, scope: [source.id]).first
-        XCTAssertEqual(citation?.resolve(in: sources, scope: [source.id]), source.text)
+        XCTAssertEqual(sources, [source])
+    }
+
+    func testLibraryUsesItsOwnKeyAndNeverReplacesALostOne() throws {
+        let vault = try open()
+        XCTAssertNil(try vault.library(create: false))
+        XCTAssertTrue(secrets.values.isEmpty)
+        let source = try KnowledgeSource(kind: .note, title: "Synthetic.md", bytes: note)
+        try XCTUnwrap(vault.library(create: true)).add(source)
+        let file = folder.appendingPathComponent("library.v1.db")
+        let bytes = try Data(contentsOf: file)
+        XCTAssertNil(bytes.range(of: note))
+        XCTAssertThrowsError(try Library(file: file, key: XCTUnwrap(secrets.values["history"])))
+        XCTAssertEqual(try open().library(create: false)?.sources(), [source])
+
+        // Neither store may create a new key while the other still needs the old one.
+        secrets.values.removeAll()
+        XCTAssertThrowsError(try open().library(create: true))
+        XCTAssertThrowsError(try open().save(note))
+        XCTAssertTrue(secrets.values.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
     }
 
     func testMissingAndWrongKeysDoNotReplaceHistory() throws {

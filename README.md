@@ -1,6 +1,6 @@
 # localGPT
 
-A native macOS assistant for one owner. This local developer build supports NVIDIA Nemotron 3.5 Lightning, OpenAI Responses and a scripted offline demo. Each Send can finish after you quit the app. The Knowledge library supports local search across selected notes and approved facts. It can also run a scheduled offline digest after you quit the desktop. Multi-step agents and Bedrock are planned.
+A native macOS assistant for one owner. This local developer build supports NVIDIA Nemotron 3.5 Lightning, OpenAI Responses and a scripted offline demo. Each Send can finish after you quit the app. You can import PDF and text files and ask about them, with answers that cite the page or lines they came from. It can also run a scheduled offline digest after you quit the desktop. Multi-step agents and Bedrock are planned.
 
 ## Try the app
 
@@ -32,15 +32,19 @@ The encrypted transcript stores questions and replies, which may quote shared ma
 
 **Stop** cancels waiting and requests cancellation of the in-flight work. A request already in progress may still incur charges. Only one user-initiated message runs at a time. Chat sends have no shell execution or automatic retry. A three-minute deadline bounds the job. Sleep, logout, reboot, killing the worker or quitting before handoff can interrupt it. If no result arrives, review the saved message and use **Copy to composer** only if you want to send it again. Interrupted messages stay out of subsequent provider context.
 
-## Find information in your notes
+## Ask your files
 
-1. Open **Knowledge** in the sidebar. Use **Import File…** for UTF-8 text, Markdown, JSON, JSON Lines, CSV, TSV, XML, YAML, TOML or logs. Use **Add Fact…** to enter a fact you approve.
-2. Select the sources you want to search. Enter a few keywords, an ID or a date and choose **Search**. Results show up to three matching lines with the source title and original line number.
-3. Use **Edit…** to correct an approved fact, or the trash button to remove a source from the library. To update an imported note, delete the old copy and import the new one.
+1. Open **Knowledge** and choose **Import Files…**. You can select several PDF or UTF-8 text files at once, including Markdown, JSON, CSV, XML, YAML and logs. Files that cannot be read are listed with the reason, and the rest still import.
+2. Select the files to use and choose **Ask About Selected**. A new chat opens for those files. Choose NVIDIA or OpenAI and ask your question.
+3. Each answer lists the passages it cites. Click one to open the saved copy at that page or line. The app warns you when an answer cites nothing, or cites a passage that was not sent.
 
-The library holds up to 50 sources and accepts up to 64 KB per source. Imported files are copied into the encrypted local store. Search runs on this Mac and matches the original lines, including keys and values in structured files. Search does not contact a provider. Source selection, queries and results last for the current Knowledge session.
+Every question searches only the files chosen for that chat, on this Mac. The app sends up to ten matching passages with their file names, the chat so far and your instructions to the provider you chose. If nothing matches, nothing is sent. With a single file, a question that matches no words, such as “Summarize this”, uses the opening passages. Search matches words and their common endings, so use terms that appear in the file.
 
-Use a current build to open history that contains Knowledge, a digest schedule, or customized assistant instructions. There is no backup or recovery workflow yet.
+Use **Search** in Knowledge to look through the selected files without contacting a provider. Use **Add Fact…** to enter a fact you approve, and **Edit…** to correct it. To update a file, delete the old copy and import the new one. Deleting a file removes its text and search entries. Chats that quoted it stay, but become read-only.
+
+Text files can be up to 20 MB and PDFs up to 200 MB. Text files over 64 KB cannot be used in a digest. Scanned pages, password-protected PDFs and other file types are not supported yet.
+
+Files, facts and the search index are kept in `~/Library/Application Support/localGPT/library.v1.db`, encrypted with SQLCipher. Its key is derived from the history key in your login Keychain. Notes saved by an earlier build move there the first time you open this one. After that, earlier builds cannot open your history. There is no backup or recovery workflow yet, so keep your original files.
 
 ## Schedule an offline digest
 
@@ -53,7 +57,7 @@ The worker can run while the app is closed and the Mac stays signed in. After lo
 
 ## Developer commands
 
-On macOS 14 or later with Xcode and Swift 5.10 or newer, run from the checkout.
+On macOS 14 or later with Xcode and Swift 6 or newer, run from the checkout. The first build downloads SQLCipher.
 
 ```sh
 swift test
@@ -62,7 +66,7 @@ bash scripts/build-app.sh
 open .build/localGPT.app
 ```
 
-The script builds a local ad hoc signed app. No third-party packages or global installation are required. Only the current development Mac has been tested.
+The script builds a local ad hoc signed app. The only third-party package is the pinned SQLCipher build. No global installation is required. Only the current development Mac has been tested.
 
 ## Project record
 

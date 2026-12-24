@@ -6,7 +6,7 @@ Build fresh in localGPT. Personal-AI remains reference material only. Demonstrat
 |---|---|---|
 | 1 · Native chat | None | Configure NVIDIA or OpenAI in Settings, chat and reopen encrypted history. Review key handling, provider boundaries, failure and restart. **Complete.** The local build passed 16 offline tests and the owner confirmed a live NVIDIA Nemotron response. |
 | 2 · Autonomous task | 1 | **Quit-and-return preview delivered.** One explicit request continues outside the GUI. Signed offline worker tested. Live background inference and wider A0–A4, D/E release checks remain open. |
-| 3 · Knowledge and memory | 2 | **Local preview.** Import selected notes, read cited excerpts and correct approved facts. The full B1, E and G1 scope, including production restore and project policies, remains open. |
+| 3 · Knowledge and memory | 2 | **Local preview.** Import PDF and text files, ask about chosen files with citations, and correct approved facts. The full B1, E and G1 scope, including production restore and project policies, remains open. |
 | 4 · Scheduling | 2 and 3 | **Offline preview.** Save a digest action, schedule it once, daily or weekly, and inspect cited results in Activity after quitting. Service restart, physical sleep testing, live spending controls and the remaining B2 and D criteria stay open. |
 | 5 · Platform | 4 | Add Bedrock, configurable tools, skills and agents. Verify provider parity, authority and spend using C, F and G2. |
 | 6 · Studio | 5 | Transfer encrypted state and scheduling authority. Independently attempt duplicate execution on the retired host using G4. |

@@ -2,26 +2,6 @@ import XCTest
 import ChatCore
 @testable import Desktop
 
-private final class MemoryStore: ChatStorage {
-    var data: Data?
-    var fail = false
-    var nvidia: String?
-    var denyNvidia = false
-    func nvidiaKey() throws -> String? {
-        if denyNvidia { throw CocoaError(.fileReadNoPermission) }
-        return nvidia
-    }
-    func setNvidiaKey(_ key: String?) throws { nvidia = key }
-    var key: String?
-    func load() throws -> Data? { data }
-    func save(_ data: Data) throws {
-        if fail { throw CocoaError(.fileWriteOutOfSpace) }
-        self.data = data
-    }
-    func apiKey() throws -> String? { key }
-    func setAPIKey(_ key: String?) throws { self.key = key }
-}
-
 final class ChatModelTests: XCTestCase {
     @MainActor private func makeChat(_ store: MemoryStore) -> ChatModel {
         ChatModel(launch: { request in
@@ -194,7 +174,7 @@ final class ChatModelTests: XCTestCase {
         try chat.saveSource(fact)
         struct LegacyHistory: Decodable { let model: String }
         XCTAssertThrowsError(try JSONDecoder().decode(LegacyHistory.self, from: XCTUnwrap(store.data)))
-        let prior = try XCTUnwrap(KnowledgeSearch.find("2027-03-04", in: chat.sources, scope: [fact.id]).first)
+        XCTAssertEqual(try chat.searchLibrary("2027-03-04", scope: [fact.id]).map(\.sourceID), [fact.id])
         chat.draft = "Hello provider"
         chat.send()
         for _ in 0..<100 where chat.busy { await Task.yield() }
@@ -204,13 +184,10 @@ final class ChatModelTests: XCTestCase {
         XCTAssertEqual(reopened.sources, [fact])
         let correction = try KnowledgeSource(kind: .fact, title: "Renewal", bytes: Data("PRIVATE-MARKER 2027-04-04".utf8))
         try reopened.saveSource(correction, replacing: fact.id)
-        XCTAssertNil(prior.resolve(in: reopened.sources, scope: [fact.id, correction.id]))
-        XCTAssertTrue(KnowledgeSearch.find("2027-03-04", in: reopened.sources, scope: [correction.id]).isEmpty)
-
-        store.fail = true
-        XCTAssertThrowsError(try reopened.deleteSource(correction.id))
         XCTAssertEqual(reopened.sources, [correction])
-        store.fail = false
+        XCTAssertTrue(try reopened.searchLibrary("2027-03-04", scope: [fact.id, correction.id]).isEmpty)
+        XCTAssertThrowsError(try reopened.saveSource(correction, replacing: fact.id))
+
         try reopened.deleteSource(correction.id)
         XCTAssertTrue(makeChat(store).sources.isEmpty)
     }

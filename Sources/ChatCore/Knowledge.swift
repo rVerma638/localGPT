@@ -7,7 +7,6 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
     }
 
     public static let byteLimit = 64 * 1024
-    public static let countLimit = 50
 
     public let id: UUID
     public let kind: Kind
@@ -29,6 +28,15 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
         self.title = title
         self.text = text
         fingerprint = SHA256.hash(data: bytes).description
+    }
+
+    /// Restores a source that was validated when it was first added.
+    init(id: UUID, kind: Kind, title: String, text: String, fingerprint: String) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.text = text
+        self.fingerprint = fingerprint
     }
 
     public enum InputError: LocalizedError {
@@ -61,40 +69,5 @@ public struct KnowledgeMatch: Identifiable, Codable, Equatable, Sendable {
         let lines = source.lines
         guard (1...lines.count).contains(line) else { return nil }
         return String(lines[line - 1])
-    }
-}
-
-public enum KnowledgeSearch {
-    public static let queryByteLimit = 2048
-
-    private static let commonWords: Set<String> = [
-        "a", "an", "and", "are", "can", "did", "do", "does", "for", "in", "is", "me",
-        "of", "on", "or", "the", "to", "was", "what", "when", "where", "which", "who", "with"
-    ]
-
-    private static func terms<S: StringProtocol>(in text: S) -> Set<String> {
-        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "-" }
-            .map(String.init).filter { $0.contains { $0.isLetter || $0.isNumber } })
-    }
-
-    public static func find(_ query: String, in sources: [KnowledgeSource],
-                            scope: Set<UUID>) -> [KnowledgeMatch] {
-        guard query.utf8.count <= queryByteLimit else { return [] }
-        let keywords = terms(in: query).subtracting(commonWords)
-        guard !keywords.isEmpty else { return [] }
-
-        var best: [(match: KnowledgeMatch, score: Int)] = []
-        for source in sources where scope.contains(source.id) {
-            for (index, line) in source.lines.enumerated() {
-                let score = terms(in: line).intersection(keywords).count
-                guard score > 0 else { continue }
-                let match = KnowledgeMatch(sourceID: source.id, fingerprint: source.fingerprint, line: index + 1)
-                let position = best.firstIndex { $0.score < score } ?? best.endIndex
-                guard position < 3 else { continue }
-                best.insert((match, score), at: position)
-                if best.count > 3 { best.removeLast() }
-            }
-        }
-        return best.map(\.match)
     }
 }

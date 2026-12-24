@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 012 · Encrypted library and cited answers from files
+
+**24 December 2026 · Implemented on a branch, pending checks on the owner's Mac.** Moves sources from the history snapshot into one SQLCipher database with FTS5, as ADR 003 proposed, and supersedes the storage and search parts of ADR 007. The owner approved adding SQLCipher and sending matching passages to the chosen provider. Files and the index stay on the Mac.
+
+- **Storage.** Pin SQLCipher.swift 4.22.0. The desktop process owns the database until a background service exists. Its key is derived with HKDF from the history key, so there is one secret to keep. Opening fails closed on a wrong key, a missing cipher or a newer schema. No new key is created while either store exists.
+- **Migration.** Copy earlier sources in one transaction, read each back and compare it, then save the history without them. An interrupted move repeats safely. Earlier builds refuse the new history format.
+- **Passages.** Split text at headings and blank lines into at most 280 words. A PDF passage never spans two pages, so a citation opens one page. Keep the original bytes for the source viewer.
+- **Answers.** A chat is tied to a fixed set of files. Search is limited to those files before the result limit applies. Ranking statistics still cover the whole index, which is acceptable for one owner and one scope. Revisit before adding projects that must stay separate.
+- **Citations.** Passages are numbered once per chat. Only cited passages are saved with the answer. A missing or unknown citation is shown as a warning. A valid citation shows where the text came from and does not prove that the answer is right.
+
+PDF parsing runs in the desktop process, which has no sandbox. Move it to an isolated process before importing files from untrusted senders automatically. Search by meaning, more file types and background upkeep are separate steps.
+
 ## ADR 011 · Conversations tied to workspace sources
 
 Supersedes the single-turn behavior in ADR 010. The expanded view and panel share a conversation. A chat stores its optional note ID or exact schedule ID and run instant, separately from permission to include the reference. Each live send uses the pinned provider and model, completed turns and fresh clock. Explicit inclusion applies to this thread and is visible on subsequent sends. Re-resolve the reference before each send. An unavailable note or retired run blocks replay, as does a legacy reference without lineage. Start a new thread to detach or change provider. Drafts stay in memory. Revisit for history compression or mixed-source tasks.
