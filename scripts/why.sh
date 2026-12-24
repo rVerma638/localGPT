@@ -13,6 +13,25 @@ case "off":
     let done = DispatchSemaphore(value: 0)
     SMAppService.agent(plistName: id + ".server.plist").unregister { if let e = $0 { print("off:", e) }; done.signal() }
     done.wait(); exit(0)
+case "cycle":
+    // Registers, and if it is not launched repairs it in this same process, or leaves that to the caller.
+    let kind = CommandLine.arguments[2]
+    func up(_ s: Int) -> Bool { for _ in 0..<(s * 4) { if access(out, F_OK) == 0 { return true }; usleep(250_000) }; return false }
+    func fresh() -> SMAppService { SMAppService.agent(plistName: id + ".server.plist") }
+    func off(_ a: SMAppService) { let d = DispatchSemaphore(value: 0); a.unregister { _ in d.signal() }; d.wait(); sleep(1) }
+    if kind == "announced" { print("announce", LSRegisterURL(Bundle.main.bundleURL as CFURL, true)) }
+    let a = fresh()
+    do { try a.register() } catch { print("register:", error) }
+    if up(5) { print("RESULT good | \(kind)"); exit(0) }
+    print("RESULT BAD | \(kind)")
+    if kind == "outside" { exit(3) }
+    for round in 1...2 {
+        off(a)
+        if kind == "announce again" { print(LSRegisterURL(Bundle.main.bundleURL as CFURL, true)) }
+        do { try (kind == "new object" ? fresh() : a).register() } catch { print("register:", error) }
+        if up(6) { print("REPAIRED | \(kind) | round \(round)"); exit(0) }
+    }
+    print("NOT REPAIRED | \(kind)"); exit(3)
 default: NSApplication.shared.run()
 }
 S
@@ -33,28 +52,13 @@ P
 }
 up() { for _ in $(seq $(($1 * 2))); do [[ -e "/tmp/$id.up" ]] && return 0; sleep .5; done; return 1; }
 try() { echo "  try $1"; rm -f "/tmp/$id.up"; }
-for n in $(seq 60); do
-  mode=$((n % 6)); folder="$work"
-  [[ $mode == 4 ]] && folder=/Applications
-  make "$folder" "$n"
-  case $mode in
-    0) name="shell, never opened"; "$run" on ;;
-    1) name="opened first, then shell"; open "$app"; sleep 2; pkill -f "$run"; sleep 1; "$run" on ;;
-    2) name="lsregister first, then shell"; "$ls" -f "$app"; "$run" on ;;
-    3) name="registered by the opened app"; open "$app" --args on ;;
-    4) name="registered by the opened app, in Applications"; open "$app" --args on ;;
-    5) name="opened, app stays open, then shell"; open "$app"; sleep 2; "$run" on; pkill -xf "$run" ;;
-  esac
-  if up 5; then echo "RESULT good | $name"; "$run" off; continue; fi
-  echo "RESULT BAD | $name | $n"
-  fixed=""
-  try "off and on"; "$run" off; sleep 1; "$run" on; up 5 && fixed="off and on"
-  [[ -z "$fixed" ]] && { try "on again by the opened app"; "$run" off; sleep 1; open -n "$app" --args on; up 6 && fixed="opened app"; }
-  [[ -z "$fixed" ]] && { try "lsregister"; "$run" off; "$ls" -f "$app"; sleep 1; "$run" on; up 5 && fixed="lsregister"; }
-  [[ -z "$fixed" ]] && { try "signed again"; "$run" off; /usr/bin/plutil -replace CFBundleVersion -string 2 "$app/Contents/Info.plist"; codesign --force --sign - "$app" 2>/dev/null; "$run" on; up 5 && fixed="signed again"; }
-  [[ -z "$fixed" ]] && { try "moved"; "$run" off; mv "$app" "$work/Moved $n.app"; app="$work/Moved $n.app"; run="$app/Contents/MacOS/Probe $n"; "$run" on; up 5 && fixed="moved"; }
-  [[ -z "$fixed" ]] && { try "new Login Items process"; "$run" off; sudo killall backgroundtaskmanagementd; sleep 2; "$run" on; up 5 && fixed="new Login Items process"; }
-  echo "  FIXED BY: ${fixed:-nothing}"
-  sudo log show --last 2m --info --debug --style compact --predicate "process IN {\"backgroundtaskmanagementd\",\"smd\",\"lsd\"} AND eventMessage CONTAINS \"probe$n\"" | grep -v BTMConfig | cut -c1-420 | head -40
-  "$run" off
+kinds=("announced" "same object" "announced" "new object" "announced" "announce again" "announced" "outside")
+for n in $(seq 160); do
+  kind="${kinds[$((n % 8))]}"
+  make "$work" "$n"
+  "$run" cycle "$kind"; code=$?
+  if [[ $code == 3 ]]; then
+    "$run" off; sleep 1; "$run" on; up 6 && echo "THEN REPAIRED by a new process | $kind" || echo "THEN NOT REPAIRED by a new process | $kind"
+  fi
+  "$run" off; pkill -f "$run"
 done
