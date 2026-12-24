@@ -28,7 +28,10 @@ actor ReplyCenter {
 
     /// Saves the question, then sends it once. `chat` is created by the caller only after the limits pass.
     func start(person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
-               model: ProviderModel, instructions: String, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
+               model: ProviderModel, instructions: String,
+               permitted: @Sendable () throws -> Void, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
+        // Checked here because stopping a person's replies runs on this actor too, so none can slip in after it.
+        try permitted()
         if let existing, running[existing] != nil {
             throw HomeError.busy("Wait for the current reply to finish, or stop it.")
         }
@@ -110,6 +113,10 @@ actor ReplyCenter {
         guard let job = running[chat] else { return }
         job.task?.cancel()
         finish(chat, job.reply, .stopped, note: "Stopped. The provider may still charge for this reply.")
+    }
+
+    func stopAll(of person: UUID) {
+        for (chat, job) in running where job.person == person { stop(chat) }
     }
 
     func stopAll() {

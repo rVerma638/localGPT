@@ -13,15 +13,60 @@ Build fresh in localGPT. Personal-AI remains reference material only. Demonstrat
 
 ## localGPT Home
 
-The owner chose a home server for the family on 24 December 2026 ([ADR 013](decisions.md)). It takes priority over milestones 5 and 6.
+localGPT Home is the one app developed from here on ([ADR 014](decisions.md)). It brings over everything localGPT.app does and replaces milestones 5 and 6 above. localGPT.app keeps working, gets only fixes that protect data, and is retired after step 7.
 
-| Step | Outcome |
-|---|---|
-| 1 · Admin and providers | Create the owner account, add providers and keys, and chat in a browser on the same Mac. **On a branch.** |
-| 2 · People | Invitations, roles, the owner's recovery code, other devices over a private network, and turning access off. |
-| 3 · Controls | Models and monthly limits per person, usage, an activity log, backup and restore. |
-| 4 · Files | Private and shared files with cited answers. |
-| 5 · Child accounts | Only if needed, and before any child uses the app. |
+| Step | Outcome | Done when |
+|---|---|---|
+| 1 · Chat and providers | Owner account, providers and keys, and browser chat on the same Mac. **On a branch.** | A second provider is added without a code change, a model that isn't found leads to a new chat, and no key appears in browser traffic or logs. |
+| 2a · People | Invitations, roles, turning access off, passwords, and a printed code that lets an admin take over from the owner. **On a branch.** | A second person joins with a one-time link and can't open the owner's chats. Turning off their access ends their sessions and replies. |
+| 2b · Always on, other devices | A service that runs whenever the Mac is on, and a private encrypted connection for other devices. The server and the browser stay separate, so the server can move to another Mac. | A second person signs in from another device after the Mac restarts with no window open. |
+| 3 · Usage and safety | Usage and monthly limits per person, an activity log, backup and restore. | A message over the limit is not sent. A backup restored on a clean account opens the same chats, with no signed-in sessions. |
+| 4 · Children | Child accounts run by a parent, with the controls below. | A child reaches only the models and hours a parent allowed, and a parent sees what was asked. No child message goes to a provider whose terms don't allow it. |
+| 5 · Knowledge | Private and shared files, search, cited answers, approved facts and memory. | Two people ask about the same shared file and open the cited page. A private file never appears in the other person's search, answers or citations. |
+| 6 · Digests and schedules | Saved digests, schedules that run once, daily or weekly, and Activity with history and results. | A person schedules a digest, closes the browser and returns to one completed run with cited results. Restarting the service at any point does not run it twice. |
+| 7 · Move from localGPT.app | An optional, explicit move of chats, files, facts, digests, schedules and settings. | Counts and contents match on a synthetic copy and the original is unchanged. Each moved schedule is active in only one app, also after an interrupted move. |
+| 8 · Agents and tools | Agents, configurable tools, skills and Bedrock, using C, F and G2 below. | Each tool acts only with the person's current permissions and limits. |
+
+### Children and parental controls
+
+Home will support children under 13, so step 4 is firm. No child uses the app before it is done. The account data already has a child role that nobody can be given, that sees no models and that the server won't let chat ([ADR 015](decisions.md)).
+
+The controls below are proposed. The owner settles the details before step 4 is built.
+
+- **A parent runs the account.** An admin creates it and sets the password. A child can't invite people or change settings.
+- **Controls.** Allowed models, hours, a daily limit, instructions that suit the age, no web links or files unless allowed, and a pause button.
+- **Openness.** Parents can read a child's chats, and the child's page says so. Deleting a chat doesn't hide it from a parent.
+- **Providers.** Each provider is off for children until an admin confirms its terms. Checked on 24 December 2026, and to be checked again before release:
+
+| Provider | What its published terms say | For children under 13 |
+|---|---|---|
+| Google Gemini API | [Terms](https://ai.google.dev/gemini-api/terms), effective 23 March 2026: not for an app directed at people under 18 or likely to be used by them | No. Read strictly, Gemini shouldn't be connected to a Home that children use, even for adults. |
+| NVIDIA hosted trial API | [Terms](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf), version 19 September 2025: testing and evaluation only, and no personal information | No. It isn't for everyday use by adults either. |
+| OpenAI API | [Under-18 guidance](https://developers.openai.com/api/docs/guides/safety-checks/under-18-api-guidance): no personal data of children under 13 without zero data retention, plus filters, monitoring and legal compliance | Only with zero data retention set up on the OpenAI account. |
+| Anthropic API | [Guidelines for organizations serving minors](https://support.claude.com/en/articles/9307344-responsible-use-of-anthropic-s-models-guidelines-for-organizations-serving-minors): extra safeguards, telling users it is an AI, and compliance with child privacy law. No separate rule for under 13 | Possible with those safeguards. Whether they cover a private household is unclear, so ask Anthropic first. |
+| A model running at home | No provider receives the messages. The model's own license still applies | The simplest fit for privacy. Safeguards are still needed. |
+
+### What moves from localGPT.app
+
+Existing logic is reused where the code allows. Anything that assumes one person changes first: each store, search and job must belong to an account.
+
+| Feature today | Reuse | Step | Check in Home |
+|---|---|---|---|
+| Chat with NVIDIA and OpenAI, encrypted history, shared instructions, date and time | Done in Home, with streaming and more providers | 1 | Reopen a chat after quitting the app |
+| Restore the standard instructions | Done in Home | 2a | The standard text returns and is used after saving |
+| Offline demo | Rebuilt as a demo model that sends nothing | 3 | Someone tries a chat with no key and no network |
+| Replies that finish after quitting | Replaced by the always-on service | 2b | Close the browser during a reply and return to the full answer |
+| Reply interrupted by a restart, then copied to the composer | Rules in `Conversation` | 2a | An interrupted question is shown and never resent |
+| Import of PDF and text files, with a reason for each refusal | `FileImport`, `DocumentReader` | 5 | A mixed upload keeps the good files and names the bad ones |
+| Encrypted library, passages and word search | `Library`, `Passages`, one library per person plus a shared one | 5 | Search never crosses a permission |
+| Ask selected files, with citations that open the page or line | `Evidence` | 5 | A missing or unknown citation shows a warning |
+| Approved facts | `Knowledge` | 5 | A correction is used in the next answer |
+| Workspace, and chats beside a note or digest | Rebuilt as web pages | 5 and 6 | A deleted source stops further sends in its chat |
+| Saved digests with cited lines | `DigestContent` | 6 | Every line links to its source |
+| Once, daily and weekly schedules, time zones and catch-up after sleep | `ScheduleTiming` | 6 | Clock changes and three missed slots cause at most one catch-up run |
+| Test run 20 seconds after saving a schedule | `ScheduleTiming` | 6 | One result appears with the browser closed |
+| New chat (⌘ N) and send (⌘ Return) from the keyboard | None. Browsers keep ⌘ N for themselves | 5 | New chat and send work from the keyboard with other keys |
+| Activity, with the results of earlier runs | `DigestActivity` as reference | 6 | Deleting a source hides its excerpts from earlier results |
 
 ## Engineering reference
 

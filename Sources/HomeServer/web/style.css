@@ -107,3 +107,17 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
   header { padding-inline: 12px; }
   header .quiet { display: none; }
 }
+
+/* People */
+.section > .panel { margin-block: 14px; }
+div.panel { display: grid; gap: 14px; }
+div.panel > * { margin: 0; }
+.recovery { font: 600 20px/1.6 ui-monospace, Menlo, monospace; letter-spacing: .04em; }
+.actions { margin-top: 14px; }
+
+/* Only the recovery page is ever printed. */
+@media print {
+  html, body, #app, .frame, main, .scroll { display: block; height: auto; overflow: visible; }
+  nav, header, .paper button, .paper .quiet, .section > :not(div), .column > :not(:has(.paper)) { display: none !important; }
+  .paper { background: none; padding: 0; }
+}

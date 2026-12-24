@@ -4,8 +4,12 @@ import Foundation
 
 enum Role: String, Codable {
     case owner, admin, member
+    /// Reserved. Nobody can be given this role yet, and it can't chat, until there are parental controls and
+    /// providers whose terms allow it.
+    case child
 
-    var managesHome: Bool { self != .member }
+    var managesHome: Bool { self == .owner || self == .admin }
+    var canChat: Bool { self != .child }
 }
 
 struct Account: Codable, Equatable {
@@ -51,12 +55,12 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 2
+    private static let version = 3
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     private let folder: URL
     private let mainKey: SymmetricKey
-    private let db: CipherDatabase
+    let db: CipherDatabase
     private let lock = NSLock()
     private var opened: [UUID: ChatStore] = [:]
 
@@ -90,6 +94,31 @@ final class HomeStore: @unchecked Sendable {
                     try db.execute("ALTER TABLE model ADD COLUMN source TEXT NOT NULL DEFAULT 'listed'")
                     try db.execute("ALTER TABLE model ADD COLUMN answered INTEGER NOT NULL DEFAULT 0")
                     try db.execute("PRAGMA user_version = 2")
+                }
+            }
+            if current < 3 {
+                // The table is rebuilt to allow another role. Foreign keys are off meanwhile, so sessions stay.
+                try db.execute("PRAGMA foreign_keys = OFF")
+                defer { try? db.execute("PRAGMA foreign_keys = ON") }
+                try db.transaction {
+                    try db.execute("""
+                    CREATE TABLE next_account(
+                        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, lookup TEXT NOT NULL UNIQUE,
+                        role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'member', 'child')),
+                        salt BLOB NOT NULL, digest BLOB NOT NULL, rounds INTEGER NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN ('invited', 'active', 'off'))
+                    );
+                    INSERT INTO next_account SELECT id, name, lookup, role, salt, digest, rounds, 'active' FROM account;
+                    DROP TABLE account;
+                    ALTER TABLE next_account RENAME TO account;
+                    CREATE UNIQUE INDEX one_owner ON account(role) WHERE role = 'owner';
+                    CREATE TABLE link(
+                        digest BLOB PRIMARY KEY NOT NULL,
+                        account_id TEXT NOT NULL UNIQUE REFERENCES account(id) ON DELETE CASCADE,
+                        expires INTEGER NOT NULL
+                    );
+                    PRAGMA user_version = 3;
+                    """)
                 }
             }
         }
@@ -140,35 +169,32 @@ final class HomeStore: @unchecked Sendable {
         try db.locked {
             try db.transaction {
                 guard try db.rows("SELECT 1 FROM account", read: { _ in true }).isEmpty else { throw HomeError.setupDone }
-                return try insert(name: name, role: .owner, password: password)
+                return try insert(name: name, role: .owner, status: .active, password: password)
             }
         }
     }
 
-    private func insert(name: String, role: Role, password: PasswordHash) throws -> Account {
+    /// Call it inside `locked`.
+    func insert(name: String, role: Role, status: Person.Status, password: PasswordHash) throws -> Account {
         let account = Account(id: UUID(), name: name, role: role)
-        try db.execute("INSERT INTO account VALUES (?, ?, ?, ?, ?, ?, ?)",
+        try db.execute("INSERT INTO account(id, name, lookup, role, salt, digest, rounds, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                        [.text(account.id.uuidString), .text(name), .text(Self.lookup(name)), .text(role.rawValue),
-                        .data(password.salt), .data(password.digest), .int(password.rounds)])
+                        .data(password.salt), .data(password.digest), .int(password.rounds),
+                        .text(status.rawValue)])
         return account
     }
 
-    /// Nothing in the app calls this yet. Invitations will.
-    func addAccount(name: String, role: Role) throws -> Account {
-        let password = PasswordHash(salt: Data.random(16), digest: Data.random(32), rounds: 1)
-        return try db.locked { try insert(name: name, role: role, password: password) }
-    }
-
-    private static func account(_ row: CipherDatabase.Row) throws -> Account {
+    static func account(_ row: CipherDatabase.Row) throws -> Account {
         guard let role = Role(rawValue: row.text(2)) else { throw HomeError.storage }
         return Account(id: try row.uuid(0), name: row.text(1), role: role)
     }
 
-    func account(named name: String) throws -> (Account, PasswordHash)? {
+    func account(named name: String) throws -> (account: Account, password: PasswordHash, status: Person.Status)? {
         try db.locked {
-            try db.rows("SELECT id, name, role, salt, digest, rounds FROM account WHERE lookup = ?",
+            try db.rows("SELECT id, name, role, salt, digest, rounds, status FROM account WHERE lookup = ?",
                         [.text(Self.lookup(name))]) {
-                (try Self.account($0), PasswordHash(salt: $0.data(3), digest: $0.data(4), rounds: $0.int(5)))
+                guard let status = Person.Status(rawValue: $0.text(6)) else { throw HomeError.storage }
+                return (try Self.account($0), PasswordHash(salt: $0.data(3), digest: $0.data(4), rounds: $0.int(5)), status)
             }.first
         }
     }
@@ -177,15 +203,18 @@ final class HomeStore: @unchecked Sendable {
 
     /// Only a digest is stored, so the file cannot be used to sign in.
     /// The prefix retires sessions from early builds, which kept them in a cookie.
-    private static func digest(_ token: String) -> Data { Data(SHA256.hash(data: Data(("session 2 " + token).utf8))) }
+    static func digest(_ token: String) -> Data { Data(SHA256.hash(data: Data(("session 2 " + token).utf8))) }
 
-    func createSession(for account: Account, now: Date = Date()) throws -> String {
+    /// Fails if access was turned off, or the password changed, while the sign-in was being checked.
+    func createSession(for account: Account, password: PasswordHash, now: Date = Date()) throws -> String {
         let token = Data.random(32).token
         try db.locked {
             try db.execute("DELETE FROM session WHERE expires <= ?", [.int(Int(now.timeIntervalSince1970))])
-            try db.execute("INSERT INTO session VALUES (?, ?, ?)",
-                           [.data(Self.digest(token)), .text(account.id.uuidString),
-                            .int(Int(now.addingTimeInterval(Self.sessionLifetime).timeIntervalSince1970))])
+            try db.execute("""
+            INSERT INTO session SELECT ?, id, ? FROM account WHERE id = ? AND digest = ? AND status = 'active'
+            """, [.data(Self.digest(token)), .int(Int(now.addingTimeInterval(Self.sessionLifetime).timeIntervalSince1970)),
+                  .text(account.id.uuidString), .data(password.digest)])
+            guard db.changes == 1 else { throw HomeError.credentials }
         }
         return token
     }
@@ -194,7 +223,7 @@ final class HomeStore: @unchecked Sendable {
         try db.locked {
             try db.rows("""
             SELECT a.id, a.name, a.role FROM session s JOIN account a ON a.id = s.account_id
-            WHERE s.digest = ? AND s.expires > ?
+            WHERE s.digest = ? AND s.expires > ? AND a.status = 'active'
             """, [.data(Self.digest(token)), .int(Int(now.timeIntervalSince1970))], read: Self.account).first
         }
     }
@@ -316,17 +345,23 @@ final class HomeStore: @unchecked Sendable {
 
     // MARK: Settings
 
+    /// Call it inside `locked`.
+    func setting(_ name: String) throws -> String? {
+        try db.rows("SELECT value FROM setting WHERE name = ?", [.text(name)]) { $0.text(0) }.first
+    }
+
+    /// Call it inside `locked`.
+    func set(_ name: String, to value: String) throws {
+        try db.execute("INSERT INTO setting VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                       [.text(name), .text(value)])
+    }
+
     func instructions() throws -> String {
-        try db.locked {
-            try db.rows("SELECT value FROM setting WHERE name = 'instructions'") { $0.text(0) }.first
-        } ?? ChatInstructions.defaultText
+        try db.locked { try setting("instructions") } ?? ChatInstructions.defaultText
     }
 
     func setInstructions(_ text: String) throws {
-        try db.locked {
-            try db.execute("INSERT INTO setting VALUES ('instructions', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
-                           [.text(text)])
-        }
+        try db.locked { try set("instructions", to: text) }
     }
 
     // MARK: Chats
