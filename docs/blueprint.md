@@ -2,6 +2,8 @@
 
 **Engineering blueprint · Decision draft 01 · 14 December 2026**
 
+> Cloud baseline. The [Phase 0 decisions](decisions.md) propose changes to the stack, data layout and trust boundaries. The [backlog](backlog.md) preserves the release gates and splits feasibility from the first digest.
+
 The first release should prove one promise. Assign a recurring task through chat, close the window and come back to a verified result or a clear explanation of what stopped it.
 
 ## 1. First release
