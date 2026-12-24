@@ -196,6 +196,9 @@ async function openChat(id) {
       if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, h("p", { className: "column" }, error.message)));
       return;
     }
+  } else {
+    // A failed reply may have changed what is known about a model.
+    state.models = await api("GET", "/models").catch(() => state.models);
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
@@ -219,17 +222,21 @@ async function openChat(id) {
   // The person's own choice comes first, then a model known to answer, then one that hasn't failed.
   const best = [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
     state.models.findIndex((model) => model.trial !== 2)].find((index) => index >= 0);
-  if (best !== undefined) picker.value = best;
+  // When every model has failed, sending waits for a deliberate choice.
+  if (best === undefined && state.models.length) picker.prepend(h("option", { value: "", disabled: true }, "Choose a model"));
+  picker.value = best ?? "";
   details();
   picker.addEventListener("change", () => {
     const model = state.models[picker.value];
     localStorage.setItem("model", model.providerID + model.model);
     details();
+    update();
   });
   const button = h("button", { type: "button", className: "main", onclick: () => state.reply ? stop() : send() }, "Send");
+  const ready = () => input.value.trim() && (state.chat || picker.value !== "");
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
-    button.disabled = !state.reply && !input.value.trim();
+    button.disabled = !state.reply && !ready();
   };
 
   const heading = () => show(state.chat?.title ?? "New chat", state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName),
@@ -265,7 +272,7 @@ async function openChat(id) {
 
   const send = async () => {
     const text = input.value.trim();
-    if (!text || state.reply) return;
+    if (!ready() || state.reply) return;
     problem.hidden = true;
     const waiting = new AbortController();
     state.reply = waiting;
@@ -351,10 +358,7 @@ async function openChat(id) {
   };
 
   /// After the provider couldn't find the model. This chat keeps its model, and nothing is sent again.
-  const showAnother = () => column.append(h("p", {}, h("button", { type: "button", onclick: async () => {
-    state.models = await api("GET", "/models").catch(() => state.models);
-    openChat(null);
-  } }, "New chat with another model")));
+  const showAnother = () => column.append(h("p", {}, h("button", { type: "button", onclick: () => openChat(null) }, "New chat with another model")));
   const offerAnother = async (chat) => {
     const latest = await api("GET", "/chats/" + chat).catch(() => null);
     if (latest?.notFound && turn === opening) showAnother();
@@ -368,10 +372,14 @@ async function openChat(id) {
     toEnd();
     if (pending) follow(id, new AbortController());
   } else {
+    if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
+      + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
+    problem.hidden = !problem.textContent;
     column.append(h("div", {}, h("h1", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
       h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
-      !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider")));
+      !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
+      state.models.length > 0 && best === undefined && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
     column.classList.add("empty");
     heading();
   }
