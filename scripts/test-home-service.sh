@@ -49,3 +49,24 @@ for round in 1 2 3; do
     silent
 done
 echo "On and off again three times."
+
+# This part deletes the test home and its key, so it runs only on GitHub's Macs.
+[[ "${GITHUB_ACTIONS:-}" == true ]] || exit 0
+"$home" --background on
+answers
+# Replace the app under a registered service, as an update does. macOS may then refuse to launch it.
+app="$PWD/.build/localGPT Home.app"
+plutil -replace CFBundleVersion -string 2 "$app/Contents/Info.plist"
+codesign --force --sign - "$app"
+# A program signed anew may not read the old key.
+security delete-generic-password -s localGPT.home.v1 > /dev/null
+kill -9 "$(serving)"
+rm -rf "$HOME/Library/Application Support/localGPT Home"
+sleep 15
+[[ -z "$(serving)" ]]
+launchctl print "gui/$(id -u)/com.localgpt.home.server" | grep -E "state =|last exit code"
+"$home" --background on
+answers
+"$home" --background off
+silent
+echo "Registered again after macOS no longer started it."

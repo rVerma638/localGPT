@@ -18,6 +18,7 @@ enum ServiceProblem: LocalizedError {
 /// Runs the home server as a login agent of this Mac user. macOS starts it at login and again if it fails.
 enum BackgroundService {
     static let argument = "--serve"
+    private static let log = Logger(subsystem: "com.localgpt.home", category: "service")
     private static let agent = SMAppService.agent(plistName: "com.localgpt.home.server.plist")
 
     static var isOn: Bool { agent.status == .enabled }
@@ -28,6 +29,43 @@ enum BackgroundService {
         do { try agent.register() } catch where agent.status == .requiresApproval {
             // The window explains how to allow it.
         }
+    }
+
+    /// Turns the service on and waits until it answers.
+    /// macOS sometimes accepts the service but refuses to launch it (`launchctl print` says "spawn failed", code 78),
+    /// for example after the app was replaced. It stays that way until the service is registered again.
+    static func start(key: Data) async throws {
+        var repairs = 0
+        while true {
+            try turnOn()
+            guard !needsApproval else { throw ServiceProblem.approval }
+            var absent = 0
+            for _ in 0..<60 {
+                if await HomePresence.find(key: key)?.build == HomeFiles.build { return }
+                try await Task.sleep(for: .milliseconds(500))
+                // One that is running may be waiting for the Keychain or opening its data, so it is left alone.
+                absent = isRunning ? 0 : absent + 1
+                if absent == 12, repairs < 2 { break }
+            }
+            guard absent >= 12, repairs < 2 else { throw ServiceProblem.silent }
+            repairs += 1
+            log.error("Registered but not started. Registering it again.")
+            try await turnOff()
+            try await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// Whether macOS has started the service: another process of this same program.
+    private static var isRunning: Bool {
+        func path(_ process: pid_t) -> String? {
+            var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            let length = proc_pidpath(process, &buffer, UInt32(buffer.count))
+            return length > 0 ? String(decoding: buffer.prefix(Int(length)), as: UTF8.self) : nil
+        }
+        var processes = [pid_t](repeating: 0, count: Int(max(0, proc_listallpids(nil, 0))) + 100)
+        _ = proc_listallpids(&processes, Int32(processes.count * MemoryLayout<pid_t>.stride))
+        let program = path(getpid())
+        return processes.contains { $0 > 0 && $0 != getpid() && path($0) == program }
     }
 
     static func turnOff() async throws {
@@ -50,7 +88,7 @@ enum BackgroundService {
             } catch {
                 // Only the kind of problem goes to the Mac's log, never private content.
                 let kind = "\(type(of: error)) \((error as NSError).code)"
-                Logger(subsystem: "com.localgpt.home", category: "service").error("Could not start: \(kind, privacy: .public)")
+                log.error("Could not start: \(kind, privacy: .public)")
                 // macOS starts it again only after a failure that trying again could fix. The app explains the others.
                 exit(canPass(error) ? 1 : 0)
             }
@@ -79,8 +117,7 @@ enum BackgroundService {
             do {
                 switch word {
                 case "on":
-                    _ = try HomeFiles.key(mayCreate: true)
-                    try turnOn()
+                    try await start(key: try HomeFiles.key(mayCreate: true))
                 case "off": try await turnOff()
                 case "check":
                     // Finds it the way the app does: at the real address, with this home's key.
