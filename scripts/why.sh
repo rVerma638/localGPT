@@ -12,13 +12,11 @@ logs() {
   echo "--- unified"
   sudo log show --last "$1" --info --debug --style compact --predicate '(process IN {"launchd","xpcproxy","amfid","smd","backgroundtaskmanagementd","syspolicyd","lsd","taskgated-helper","trustd","runningboardd"} OR process == "kernel") AND (eventMessage CONTAINS[c] "localgpt" OR eventMessage CONTAINS[c] "constraint" OR eventMessage CONTAINS[c] "spawn" OR eventMessage CONTAINS[c] "AMFI")' | grep -v "BTMConfig" | tail -160 | cut -c1-700
 }
-sw_vers; codesign -dvvv "$app" 2>&1 | grep -E "CDHash|Identifier|flags"
-mdfind "kMDItemCFBundleIdentifier == com.localgpt.home"
-"$ls" -dump | grep -E "path:.*localGPT" 
-osascript -e 'quit app "localGPT Home"'; sleep 5; pgrep -lf "localGPT Home"
+osascript -e 'quit app "localGPT Home"'
+for _ in $(seq 30); do [[ -z "$(lsof -tnP -iTCP:8470 -sTCP:LISTEN)" ]] && break; sleep 1; done
 "$home" --background on
 if up 5; then echo "RESULT good"; state; logs 1m; exit 0; fi
-echo "RESULT bad"; state; logs 3m
+echo "RESULT bad"; state; logs 3m; "$ls" -dump | grep -E "path:.*localGPT"
 sfltool dumpbtm 2>/dev/null | grep -B6 -A14 localgpt
 echo "=== A kickstart"; launchctl kickstart -k "$job"; up 12 && echo "FIXED by A" ; state
 echo "=== B lsregister, wait for launchd's own retry"; "$ls" -f "$app"; up 25 && echo "FIXED by B"; state
