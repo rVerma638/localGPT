@@ -71,7 +71,7 @@ enum BackgroundService {
         }
     }
 
-    /// Turns the service on or off without a window, for checks on a test Mac.
+    /// Turns the service on or off, or looks for it, without a window, for checks on a test Mac.
     static func command(_ word: String?) -> Never {
         Task.detached {
             do {
@@ -80,6 +80,11 @@ enum BackgroundService {
                     _ = try HomeFiles.key(mayCreate: true)
                     try turnOn()
                 case "off": try await turnOff()
+                case "check":
+                    // Finds it the way the app does: at the real address, with this home's key.
+                    guard await HomePresence.find(key: try HomeFiles.key(mayCreate: false))?.build == HomeFiles.build else {
+                        throw ServiceProblem.silent
+                    }
                 default: break
                 }
                 print(["not registered", "enabled", "requires approval", "not found"][min(agent.status.rawValue, 3)])

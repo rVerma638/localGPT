@@ -31,14 +31,14 @@ public struct HomePresence: Codable, Equatable, Sendable {
     }
 
     /// Nil when nothing answers, or when what answers does not hold the key.
-    public static func find(key: Data, port: Int = HomeServer.defaultPort) async -> HomePresence? {
+    public static func find(key: Data, host: String = "127.0.0.1", port: Int = HomeServer.defaultPort) async -> HomePresence? {
         let challenge = Data.random(24).token
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 3
         configuration.connectionProxyDictionary = [:]
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
-        guard let url = URL(string: "http://127.0.0.1:\(port)/api/presence/\(challenge)"),
+        guard let url = URL(string: "http://\(host):\(port)/api/presence/\(challenge)"),
               let (data, _) = try? await session.data(from: url), data.count < 4096,
               let found = try? JSONDecoder().decode(HomePresence.self, from: data),
               found.isGenuine(challenge, key: proofKey(key)) else { return nil }
