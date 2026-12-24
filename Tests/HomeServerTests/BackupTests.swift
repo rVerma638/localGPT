@@ -55,7 +55,8 @@ final class BackupTests: HomeTestCase {
             let left = try FileManager.default.contentsOfDirectory(atPath: self.folder.path).filter { !$0.hasSuffix(".db") }
             XCTAssertEqual(left, [], "the copies are removed")
         }
-        for text in [secret, "picnic", "Sam", code] { XCTAssertNil(backup.range(of: Data(text.utf8)), text) }
+        // Nothing shorter: three letters turn up in encrypted bytes by chance.
+        for text in [secret, "picnic", "Robin", code] { XCTAssertNil(backup.range(of: Data(text.utf8)), text) }
         XCTAssertNil(backup.range(of: key))
 
         try await checkOnNewMac(backup, code: code, chatID: chatID, oldSession: oldSession, link: link)
