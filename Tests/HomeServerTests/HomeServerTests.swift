@@ -49,7 +49,10 @@ private actor FakeProvider {
                 if !body.contains("please drop") {
                     try await send(#"{"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}"#)
                     try await send(#"{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":2}}"#)
+                    if body.contains("please break") { throw CancellationError() }
                     try await send("[DONE]")
+                    // Some servers leave the connection open after the reply.
+                    if body.contains("please linger") { await self.wait() }
                 }
                 try await writer.finish(nil)
             })
@@ -162,7 +165,42 @@ final class HomeServerTests: XCTestCase {
             for _ in 0..<5 { try await other.call(.post, "/api/session", ["name": "Sam", "password": "wrong password"], expect: 401) }
             // Even the right password has to wait now.
             try await other.call(.post, "/api/session", ["name": "Sam", "password": "correct horse battery"], expect: 429)
+            // A look-alike spelling finds the same account, so it shares the wait.
+            try await other.call(.post, "/api/session", ["name": "\u{FF33}\u{FF41}\u{FF4D}", "password": "correct horse battery"], expect: 429)
         }
+    }
+
+    func testMadeUpNamesDoNotClearAWait() async throws {
+        let guardian = SignInGuard()
+        let now = Date()
+        for _ in 0..<5 { try await guardian.begin("Sam", now: now) }
+        for number in 0..<2500 { try await guardian.begin("made up \(number)", now: now.addingTimeInterval(60)) }
+        // The first wait has passed, so one more attempt is allowed and the next wait is longer.
+        try await guardian.begin("Sam", now: now.addingTimeInterval(61))
+        do {
+            try await guardian.begin("Sam", now: now.addingTimeInterval(61))
+            XCTFail("The earlier attempts were forgotten.")
+        } catch { XCTAssertEqual(error as? HomeError, .wait(30)) }
+    }
+
+    func testAChangeCannotReviveARemovedProvider() throws {
+        let store = try HomeStore(folder: folder, key: key)
+        let old = Provider(id: UUID(), name: "Fake", kind: .openAI, address: URL(string: "https://example.com/v1")!, key: secret)
+        let renamed = Provider(id: old.id, name: "Renamed", kind: old.kind, address: old.address, key: old.key)
+        try store.add(old)
+        try store.replace(old, with: renamed)
+        XCTAssertThrowsError(try store.replace(old, with: old), "a stale copy must not undo the rename")
+        XCTAssertEqual(try store.providers().map(\.name), ["Renamed"])
+        try store.deleteProvider(old.id)
+        XCTAssertThrowsError(try store.replace(renamed, with: old))
+        XCTAssertTrue(try store.providers().isEmpty)
+    }
+
+    func testRemainingChatsCountAsData() throws {
+        XCTAssertFalse(HomeServer.hasData(in: folder))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent("chats-someone.v1.db"))
+        XCTAssertTrue(HomeServer.hasData(in: folder))
     }
 
     func testOtherWebsitesAreTurnedAway() async throws {
@@ -240,6 +278,17 @@ final class HomeServerTests: XCTestCase {
             XCTAssertTrue(stream.contains(#""state":"done""#), stream)
             let last = try await browser.finishedReply(in: id)
             XCTAssertEqual(last["text"] as? String, "Hello there")
+        }
+    }
+
+    func testACompleteReplyIsKeptHoweverTheConnectionEnds() async throws {
+        try await withHome { browser, _, _, provider in
+            for prompt in ["please break", "please linger"] {
+                let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": prompt])
+                let reply = try await browser.finishedReply(in: try XCTUnwrap(chat["id"] as? String))
+                XCTAssertEqual(reply["state"] as? String, "done", prompt)
+                XCTAssertEqual(reply["text"] as? String, "Hello there", prompt)
+            }
         }
     }
 

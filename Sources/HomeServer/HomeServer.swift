@@ -25,8 +25,10 @@ public final class HomeServer: Sendable {
 
     public static func newKey() -> Data { Data.random(32) }
 
+    /// Any database counts, so a new key is never made while someone's chats remain.
     public static func hasData(in folder: URL) -> Bool {
-        FileManager.default.fileExists(atPath: folder.appendingPathComponent(HomeStore.file).path)
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return files.contains { $0.hasSuffix(".db") }
     }
 
     /// The page to open. Before setup it carries the one-time code after `#`, which browsers do not send or log.
@@ -34,6 +36,9 @@ public final class HomeServer: Sendable {
         let page = "http://127.0.0.1:\(port)/"
         return URL(string: try store.hasOwner() ? page : page + "#setup=" + setupCode)!
     }
+
+    /// Saves what has arrived of every reply in progress. Call it before the app quits.
+    public func endReplies() async { await replies.stopAll() }
 
     /// Serves until the surrounding task is cancelled.
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
@@ -196,7 +201,7 @@ public final class HomeServer: Sendable {
                                     address: address, key: try ProviderRules.key(form.key, address: address))
             // Nothing is saved until the provider has answered.
             let models = try await self.listModels(provider)
-            try self.store.save(provider)
+            try self.store.add(provider)
             try self.store.refresh(models, of: provider.id)
             return try Self.json(try self.view(provider))
         }
@@ -219,10 +224,10 @@ public final class HomeServer: Sendable {
                                     address: address, key: try form.key.map { try ProviderRules.key($0, address: address) } ?? old.key)
             if provider.key != old.key || provider.address != old.address {
                 let models = try await self.listModels(provider)
-                try self.store.save(provider)
+                try self.store.replace(old, with: provider)
                 try self.store.refresh(models, of: provider.id)
             } else {
-                try self.store.save(provider)
+                try self.store.replace(old, with: provider)
             }
             return try Self.json(try self.view(provider))
         }

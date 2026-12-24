@@ -25,4 +25,5 @@ jobs:
           curl --retry 30 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:8470/api/state | grep '"needsSetup":true'
           lsof -nP -iTCP:8470 -sTCP:LISTEN | tee listeners.txt
           grep -q '127.0.0.1:8470' listeners.txt
+          # Keep this last. A failing `!` only fails the step as its final command.
           ! grep -E '(\*|\[::\]|0\.0\.0\.0):8470' listeners.txt

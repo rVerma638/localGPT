@@ -43,16 +43,22 @@ actor ReplyCenter {
         running[chat.id] = Running(person: person, reply: reply, store: store)
         running[chat.id]?.task = Task {
             do {
-                let (status, body) = try await ProviderTransport.open(request)
+                let (status, body, cancel) = try await ProviderTransport.open(request)
+                defer { cancel() }
                 guard status == 200 else { throw ProviderFailure(status: status) }
                 var parser = EventParser()
                 var ending: String?
-                for try await chunk in body {
-                    for event in try parser.feed(chunk) {
-                        for piece in try client.pieces(event) {
-                            if case .end(let note) = piece { ending = note } else { try receive(piece, chat: chat.id, reply: reply) }
+                do {
+                    reading: for try await chunk in body {
+                        for event in try parser.feed(chunk) {
+                            for piece in try client.pieces(event) {
+                                if case .end(let note) = piece { ending = note } else { try receive(piece, chat: chat.id, reply: reply) }
+                            }
+                            if client.isLast(event, ended: ending != nil) { break reading }
                         }
                     }
+                } catch ProviderFailure.interrupted where ending != nil {
+                    // The reply was already complete when the connection dropped.
                 }
                 try Task.checkCancellation()
                 guard let ending else { throw ProviderFailure.interrupted }

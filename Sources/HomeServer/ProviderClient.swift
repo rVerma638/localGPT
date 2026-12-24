@@ -141,6 +141,9 @@ struct ProviderClient: Sendable {
         return request
     }
 
+    /// OpenAI-compatible providers send token counts after the reply ends, then `[DONE]`.
+    func isLast(_ event: String, ended: Bool) -> Bool { event == "[DONE]" || (ended && provider.kind != .compatible) }
+
     private static let cutShort = "The reply reached the length limit and was cut short."
 
     func pieces(_ event: String) throws -> [ReplyPiece] {

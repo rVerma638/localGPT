@@ -5,7 +5,8 @@ import SwiftUI
 
 @main
 struct HomeApp: App {
-    @StateObject private var home = HomeControl()
+    @NSApplicationDelegateAdaptor(HomeDelegate.self) private var delegate
+    @StateObject private var home = HomeControl.shared
 
     var body: some Scene {
         Window("localGPT Home", id: "home") {
@@ -17,6 +18,20 @@ struct HomeApp: App {
     }
 }
 
+/// Keeps the server on when its window closes, and saves unfinished replies before the app quits.
+@MainActor
+final class HomeDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await HomeControl.shared.endReplies()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
 /// Turns the home server on and off. It runs inside this app, so quitting the app stops it.
 @MainActor
 final class HomeControl: ObservableObject {
@@ -24,11 +39,13 @@ final class HomeControl: ObservableObject {
         case off, starting, on, failed(String)
     }
 
+    static let shared = HomeControl()
+
     @Published private(set) var status = Status.off
     private var server: HomeServer?
     private var task: Task<Void, Never>?
 
-    init() { start() }
+    private init() { start() }
 
     func start() {
         guard task == nil else { return }
@@ -53,6 +70,8 @@ final class HomeControl: ObservableObject {
     private func ready() { status = .on }
 
     func stop() { task?.cancel() }
+
+    func endReplies() async { await server?.endReplies() }
 
     func openBrowser() {
         guard let page = try? server?.entrance() else { return }
@@ -139,7 +158,7 @@ private struct HomeWindow: View {
 
     private var detail: String {
         switch home.status {
-        case .on: return "Open it in a browser on this Mac. Other devices can’t connect yet. Quitting this app turns it off."
+        case .on: return "Open it in a browser on this Mac. Other devices can’t connect yet. It stays on when you close this window. Quitting the app turns it off."
         case .off: return "Your chats and settings stay encrypted on this Mac."
         case .starting: return "macOS may ask to use your keychain. Approve it to unlock your saved data."
         case .failed(let reason): return reason

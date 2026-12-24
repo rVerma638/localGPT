@@ -102,7 +102,8 @@ final class HomeStore: @unchecked Sendable {
 
     // MARK: Accounts
 
-    private static func lookup(_ name: String) -> String {
+    /// How names are compared. Look-alike forms such as full-width letters count as the same name.
+    static func lookup(_ name: String) -> String {
         name.precomposedStringWithCompatibilityMapping.lowercased()
     }
 
@@ -198,13 +199,24 @@ final class HomeStore: @unchecked Sendable {
         return provider
     }
 
-    func save(_ provider: Provider) throws {
+    func add(_ provider: Provider) throws {
+        try db.locked {
+            try db.execute("INSERT INTO provider VALUES (?, (SELECT coalesce(max(position), 0) + 1 FROM provider), ?, ?, ?, ?)",
+                           [.text(provider.id.uuidString), .text(provider.name), .text(provider.kind.rawValue),
+                            .text(provider.address.absoluteString), .text(provider.key)])
+        }
+    }
+
+    /// Testing a key takes time. If the provider was changed or removed meanwhile, nothing is saved.
+    func replace(_ old: Provider, with new: Provider) throws {
         try db.locked {
             try db.execute("""
-            INSERT INTO provider VALUES (?, (SELECT coalesce(max(position), 0) + 1 FROM provider), ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET name = excluded.name, address = excluded.address, secret = excluded.secret
-            """, [.text(provider.id.uuidString), .text(provider.name), .text(provider.kind.rawValue),
-                  .text(provider.address.absoluteString), .text(provider.key)])
+            UPDATE provider SET name = ?, address = ?, secret = ? WHERE id = ? AND name = ? AND address = ? AND secret = ?
+            """, [.text(new.name), .text(new.address.absoluteString), .text(new.key), .text(old.id.uuidString),
+                  .text(old.name), .text(old.address.absoluteString), .text(old.key)])
+            guard db.changes == 1 else {
+                throw HomeError.busy("This provider was changed or removed by someone else. Reload the page and try again.")
+            }
         }
     }
 

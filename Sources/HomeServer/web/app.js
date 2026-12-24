@@ -344,7 +344,8 @@ function inline(text) {
 
 const item = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
 
-function markdown(text) {
+function markdown(text, depth = 0) {
+  if (depth > 20) return [h("p", {}, text)];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
   let at = 0;
@@ -369,7 +370,7 @@ function markdown(text) {
     } else if (/^\s*>/.test(line)) {
       const quote = [];
       for (; at < lines.length && /^\s*>/.test(lines[at]); at++) quote.push(lines[at].replace(/^\s*> ?/, ""));
-      blocks.push(h("blockquote", {}, markdown(quote.join("\n"))));
+      blocks.push(h("blockquote", {}, markdown(quote.join("\n"), depth + 1)));
     } else if (item.test(line)) {
       const [, indent, bullet, number] = line.match(item);
       const entries = [];
@@ -388,7 +389,7 @@ function markdown(text) {
         else entries.at(-1).push(lines[at]);
       }
       const contents = entries.map((entry) => {
-        const inside = markdown(entry.join("\n"));
+        const inside = markdown(entry.join("\n"), depth + 1);
         return h("li", {}, inside[0]?.tagName === "P" ? [...inside[0].childNodes, ...inside.slice(1)] : inside);
       });
       blocks.push(bullet ? h("ul", {}, contents) : h("ol", { start: Number(number) }, contents));
@@ -443,7 +444,7 @@ async function openAdmin() {
   const refreshModels = async () => { state.models = await api("GET", "/models"); };
   const sections = h("div", {});
   const draw = () => sections.replaceChildren(...providers.map((provider) => providerSection(provider, async (changed) => {
-    providers = changed ? providers.map((other) => other.id === changed.id ? changed : other) : providers.filter((other) => other !== provider);
+    providers = changed ? providers.map((other) => other.id === changed.id ? changed : other) : providers.filter((other) => other.id !== provider.id);
     await refreshModels();
     if (!changed) draw();
   })));
@@ -500,7 +501,7 @@ function addSection(added, open) {
       await added(provider);
     });
   } }, h("label", {}, "Provider", type), name, address, key,
-  h("p", { className: "quiet" }, "Testing asks the provider for its list of models. It sends no messages."), problem, h("div", { className: "row" }, save));
+  h("p", { className: "quiet" }, "Testing asks the provider for its list of models. It sends no messages. Some providers don’t check the key until the first message."), problem, h("div", { className: "row" }, save));
   const toggle = h("button", { type: "button", hidden: open, onclick: () => { form.hidden = false; toggle.hidden = true; type.focus(); } }, "Add a provider");
   return h("section", { className: "section" }, toggle, form);
 }

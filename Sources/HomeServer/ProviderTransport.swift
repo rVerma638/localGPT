@@ -3,7 +3,8 @@ import Foundation
 /// Sends one request and hands back the reply as it arrives. No cookies, cache, retries or redirects,
 /// so a key only ever reaches the address the admin saved.
 enum ProviderTransport {
-    typealias Reply = (status: Int, body: AsyncThrowingStream<Data, Error>)
+    /// Call `cancel` when done with the body, so a reply that is no longer wanted stops arriving.
+    typealias Reply = (status: Int, body: AsyncThrowingStream<Data, Error>, cancel: @Sendable () -> Void)
 
     static func open(_ request: URLRequest) async throws -> Reply {
         let configuration = URLSessionConfiguration.ephemeral
@@ -24,7 +25,8 @@ enum ProviderTransport {
 
     /// Reads a short reply in full.
     static func fetch(_ request: URLRequest, limit: Int = 8 * 1024 * 1024) async throws -> Data {
-        let (status, body) = try await open(request)
+        let (status, body, cancel) = try await open(request)
+        defer { cancel() }
         guard status == 200 else { throw ProviderFailure(status: status) }
         var data = Data()
         for try await chunk in body {
@@ -67,7 +69,7 @@ enum ProviderTransport {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            takeWaiting()?.resume(returning: (status, body))
+            takeWaiting()?.resume(returning: (status, body, { dataTask.cancel() }))
             completionHandler(.allow)
         }
 
