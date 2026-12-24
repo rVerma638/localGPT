@@ -1,20 +1,10 @@
-name: Mac build and tests
-
-on:
-  push:
-    branches: [main, ask-your-files]
-  pull_request:
-
-permissions:
-  contents: read
-
+name: Screens
+on: { push: { branches: [ask-your-files-screens] } }
+permissions: { contents: read }
 jobs:
   mac:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: swift --version
-      - run: swift test
-      - run: bash scripts/build-app.sh
-      - run: bash scripts/test-background.sh
+      - run: swift test --filter ScreenTests

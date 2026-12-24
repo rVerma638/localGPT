@@ -124,7 +124,6 @@ struct HomeWorkspace: View {
             .onChange(of: chat.filesToAsk) { _, files in
                 guard let files, !files.isEmpty else { return }
                 expandedScope = .library(files)
-                choices[.library(files)] = UUID()
                 expanded = true
                 chat.filesToAsk = nil
             }
