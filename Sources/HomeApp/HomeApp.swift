@@ -161,19 +161,11 @@ final class HomeControl: ObservableObject {
         }
         // One left over from an earlier build, or registered but not answering, is started afresh.
         if found?.build != HomeFiles.build { try await BackgroundService.turnOff() }
-        try BackgroundService.turnOn()
-        if BackgroundService.needsApproval {
+        do { try await BackgroundService.start(key: key) } catch ServiceProblem.approval {
             needsApproval = true
             throw ServiceProblem.approval
         }
-        for _ in 0..<60 {
-            if await HomePresence.find(key: key)?.build == HomeFiles.build {
-                status = .on
-                return
-            }
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        throw ServiceProblem.silent
+        status = .on
     }
 
     func endReplies() async { await server?.endReplies() }
