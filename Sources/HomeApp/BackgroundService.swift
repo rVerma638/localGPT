@@ -1,6 +1,7 @@
 import ChatCore
 import Foundation
 import HomeServer
+import os
 import ServiceManagement
 
 enum ServiceProblem: LocalizedError {
@@ -47,8 +48,9 @@ enum BackgroundService {
             } catch is CancellationError {
                 exit(0)
             } catch {
-                // Only the kind of problem is logged, never private content.
-                FileHandle.standardError.write(Data("localGPT Home could not start: \(type(of: error))\n".utf8))
+                // Only the kind of problem goes to the Mac's log, never private content.
+                let kind = "\(type(of: error)) \((error as NSError).code)"
+                Logger(subsystem: "com.localgpt.home", category: "service").error("Could not start: \(kind, privacy: .public)")
                 // macOS starts it again only after a failure that trying again could fix. The app explains the others.
                 exit(canPass(error) ? 1 : 0)
             }

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Checks the background service on a test Mac: it answers with the app closed, comes back after a crash, and turns off.
 # It registers a login item and opens localGPT Home's real data folder, so run it only on a Mac without personal data.
-set -euo pipefail
+# -E: a failure inside a function is explained too.
+set -Eeuo pipefail
 [[ "${CI:-}" == true ]] || { echo "This test is for a disposable Mac. Set CI=true to run it anyway."; exit 1; }
 cd "$(dirname "$0")/.."
 home="$PWD/.build/localGPT Home.app/Contents/MacOS/localGPT Home"
@@ -10,9 +11,17 @@ serving() { lsof -tnP -iTCP:8470 -sTCP:LISTEN || true; }
 answers() { curl --retry 40 --retry-delay 1 --retry-connrefused -fsS "$page" | grep -q needsSetup; }
 silent() { for _ in $(seq 30); do [[ -z "$(serving)" ]] && return; sleep 1; done; echo "Still running"; return 1; }
 
+explain() {
+    trap - ERR
+    launchctl print "gui/$(id -u)/com.localgpt.home.server" || true
+    pgrep -lf "localGPT Home" || true
+    sudo -n log show --last 3m --style compact --predicate 'subsystem == "com.localgpt.home" OR eventMessage CONTAINS "com.localgpt.home" OR process == "localGPT Home"' | tail -n 80 || true
+    "$home" --background off || true
+}
+
 osascript -e 'quit app "localGPT Home"' || pkill -f "localGPT Home" || true
 silent
-trap '"$home" --background off || true; log show --last 5m --predicate "eventMessage CONTAINS \"com.localgpt.home\"" --style compact | tail -n 30 || true' ERR
+trap explain ERR
 "$home" --background on
 answers
 first="$(serving)"
@@ -32,3 +41,11 @@ silent
 sleep 12
 [[ -z "$(serving)" ]]
 echo "Off, and it stays off."
+
+for round in 1 2 3; do
+    "$home" --background on
+    answers
+    "$home" --background off
+    silent
+done
+echo "On and off again three times."
