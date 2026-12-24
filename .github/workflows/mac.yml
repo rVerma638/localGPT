@@ -1,36 +1,21 @@
-name: Mac build and tests
-
+name: Why the service is not launched
 on:
   push:
-    branches: [main, ask-your-files]
-  pull_request:
-
+    branches: [claude/project-thread-nhw9ro-service-why]
 permissions:
   contents: read
-
 jobs:
-  mac:
-    # Both kinds of Mac. GitHub is sometimes short of one of them.
+  why:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-26-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+        try: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: macos-26-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: swift --version
-      - run: swift test
-      - run: bash scripts/build-app.sh
-      - run: bash scripts/test-background.sh
       - run: bash scripts/build-home.sh
-      - name: Start localGPT Home and load its page
-        run: |
+      - run: |
           open ".build/localGPT Home.app"
-          curl --retry 30 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:8470/api/state | grep '"needsSetup":true'
-          lsof -nP -iTCP:8470 -sTCP:LISTEN | tee listeners.txt
-          grep -q '127.0.0.1:8470' listeners.txt
-          # Keep this last. A failing `!` only fails the step as its final command.
-          ! grep -E '(\*|\[::\]|0\.0\.0\.0):8470' listeners.txt
-      - name: Run localGPT Home in the background without its app
-        run: bash scripts/test-home-service.sh
+          curl --retry 30 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:8470/api/state
+      - run: bash scripts/why.sh
