@@ -17,7 +17,8 @@ trap '"$home" --background off || true; log show --last 5m --predicate "eventMes
 answers
 first="$(serving)"
 ps -o args= -p "$first" | grep -- --serve
-echo "Answering with the app closed."
+"$home" --background check
+echo "Answering with the app closed, and the app recognizes it."
 
 kill -9 "$first"
 sleep 2

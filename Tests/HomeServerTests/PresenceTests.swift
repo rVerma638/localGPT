@@ -9,17 +9,18 @@ final class PresenceTests: HomeTestCase {
         let folder = self.folder, key = self.key
         try await server.application().test(.live) { client in
             let port = try XCTUnwrap(client.port)
-            let answer = await HomePresence.find(key: key, port: port)
+            // The test server listens on localhost, which a Mac may take to mean ::1. The real one uses 127.0.0.1.
+            let answer = await HomePresence.find(key: key, host: "localhost", port: port)
             let found = try XCTUnwrap(answer)
             XCTAssertEqual(found.build, "7")
             XCTAssertTrue(found.needsSetup)
             XCTAssertEqual(found.page(key: key).fragment, "setup=" + server.setupCode)
             // Another home's key, or another program on the port, is not mistaken for this one.
-            let stranger = await HomePresence.find(key: Data(repeating: 5, count: 32), port: port)
+            let stranger = await HomePresence.find(key: Data(repeating: 5, count: 32), host: "localhost", port: port)
             XCTAssertNil(stranger)
 
             _ = try server.store.createOwner(name: "Sam", password: PasswordHash("correct horse battery"))
-            let later = await HomePresence.find(key: key, port: port)
+            let later = await HomePresence.find(key: key, host: "localhost", port: port)
             XCTAssertEqual(later?.needsSetup, false)
             XCTAssertNil(later?.page(key: key).fragment)
         }
