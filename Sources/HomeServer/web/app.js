@@ -246,6 +246,7 @@ async function openChat(id) {
   const remove = async (control) => {
     if (control.textContent === "Delete") {
       control.textContent = "Delete for good?";
+      control.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
       control.addEventListener("blur", () => { control.textContent = "Delete"; }, { once: true });
       return;
     }
@@ -643,6 +644,7 @@ function providerSection(provider, changed) {
   const remove = h("button", { type: "button", className: "danger", onclick: () => {
     if (remove.textContent === "Remove") {
       remove.textContent = "Remove it and its key?";
+      remove.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
       remove.addEventListener("blur", () => { remove.textContent = "Remove"; }, { once: true });
       return;
     }
