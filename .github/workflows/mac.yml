@@ -5,14 +5,25 @@ on:
 permissions:
   contents: read
 jobs:
-  why:
-    strategy:
-      fail-fast: false
-      matrix:
-        try: [1, 2, 3, 4, 5, 6]
-        os: [macos-26-intel, macos-latest]
-    runs-on: ${{ matrix.os }}
+  build:
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: bash scripts/why.sh
+      - run: bash scripts/build-home.sh
+      - run: ditto -c -k --keepParent ".build/localGPT Home.app" home.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: home, path: home.zip, retention-days: 1 }
+  why:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: home }
+      - run: mkdir -p .build && ditto -x -k home.zip .build && bash scripts/why.sh ${{ matrix.try }}
