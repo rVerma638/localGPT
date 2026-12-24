@@ -215,20 +215,13 @@ extension HomeStore {
 
     // MARK: The owner's recovery code
 
-    /// Letters and digits that are hard to confuse on paper. 32 of them, so each carries five bits.
-    private static let codeAlphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-
-    /// Forgives spaces, dashes, small letters and the usual misreadings.
     private static func recoveryDigest(_ code: String) -> String {
-        let plain = code.uppercased().filter { $0.isLetter || $0.isNumber }
-            .replacingOccurrences(of: "O", with: "0").replacingOccurrences(of: "I", with: "1").replacingOccurrences(of: "L", with: "1")
-        return Data(SHA256.hash(data: Data(("recovery 1 " + plain).utf8))).token
+        Data(SHA256.hash(data: Data(("recovery 1 " + PrintedCode.plain(code)).utf8))).token
     }
 
     /// Replaces any earlier code. Only a digest is kept. 25 characters carry 125 bits, too many to guess.
     func makeRecoveryCode(by owner: UUID, password: PasswordHash) throws -> String {
-        let characters = Data.random(25).map { Self.codeAlphabet[Int($0) % 32] }
-        let code = stride(from: 0, to: 25, by: 5).map { String(characters[$0..<$0 + 5]) }.joined(separator: "-")
+        let code = PrintedCode.random()
         try db.locked {
             try db.transaction {
                 guard try active(owner).role == .owner else { throw HomeError.notYours }
@@ -263,7 +256,7 @@ extension HomeStore {
 
     // MARK: Your own account
 
-    private func hasPassword(_ password: PasswordHash, id: UUID) throws -> Bool {
+    func hasPassword(_ password: PasswordHash, id: UUID) throws -> Bool {
         try !db.rows("SELECT 1 FROM account WHERE id = ? AND digest = ? AND status = 'active'",
                      [.text(id.uuidString), .data(password.digest)], read: { _ in true }).isEmpty
     }

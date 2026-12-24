@@ -74,9 +74,15 @@ localGPT Home is a separate app for a household. It runs a small server on this 
 - **Turn off access.** This signs the person out at once and stops their replies. Their chats are kept.
 - **If the owner can't be reached.** The owner makes a **Recovery code** in **Your account** and prints it. An admin who enters it in their own account becomes the owner. Without another admin, a forgotten owner password can't be replaced.
 
+### Limits and backup
+
+- **Usage and activity.** Admins see how much each person has used this month and who changed what, but not what anyone wrote. Set a monthly limit there. A message that would go over it isn't sent.
+- **Backup.** The owner makes a backup code, prints it, and downloads a backup file. Keep them apart, and off this Mac. Backups are made only when you ask.
+- **Move to another Mac.** Turn Home off on the old Mac. On the new one, open localGPT Home, choose **Open in Browser**, then **Restore a backup instead**. Everyone signs in again with the password they had.
+
 Child accounts are planned and not available yet.
 
-Each message sends the chat so far, the shared instructions, and the date, time and time zone to the provider of the model you chose, and can incur charges. There is no spending limit in the app yet, so set one in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off, unless **Keep Home on in the background** is on in the app window. Then Home starts when you log in to the Mac and stays on without the app. It can't run while the Mac is asleep. Keep the app in one place while this is on, such as the Applications folder.
+Each message sends the chat so far, the shared instructions, and the date, time and time zone to the provider of the model you chose, and can incur charges. The app's limits count tokens, not money, so also set a spending limit in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off, unless **Keep Home on in the background** is on in the app window. Then Home starts when you log in to the Mac and stays on without the app. It can't run while the Mac is asleep. Keep the app in one place while this is on, such as the Applications folder.
 
 ## Developer commands
 

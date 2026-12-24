@@ -10,7 +10,8 @@ import Logging
 public final class HomeServer: Sendable {
     public static let defaultPort = 8470
 
-    let store: HomeStore
+    private let current: CurrentStore
+    var store: HomeStore { current.store }
     let replies = ReplyCenter()
     let signIns = SignInGuard()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
@@ -20,13 +21,15 @@ public final class HomeServer: Sendable {
     /// It is worth nothing once there is an owner.
     let setupCode: String
     private let presenceKey: SymmetricKey
-    private let folder: URL
+    let folder: URL
+    private let mainKey: Data
     private let build: String
     private let port: Int
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
     public init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) throws {
-        store = try HomeStore(folder: folder, key: key)
+        current = CurrentStore(try HomeStore(folder: folder, key: key))
+        mainKey = key
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
         self.folder = folder
@@ -62,6 +65,7 @@ public final class HomeServer: Sendable {
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
         let lock = try await FolderLock(folder)
         defer { withExtendedLifetime(lock) {} }
+        HomeStore.clearScratch(in: folder)
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
         } catch {
@@ -88,8 +92,21 @@ public final class HomeServer: Sendable {
         addPeople(to: router)
         addLedger(to: router)
         addProviders(to: router)
+        addBackup(to: router)
         addChats(to: router)
         return router
+    }
+
+    func checkSetupCode(_ code: String) throws {
+        guard SymmetricKey(data: Data(code.utf8)) == SymmetricKey(data: Data(setupCode.utf8)) else { throw HomeError.setupCode }
+    }
+
+    /// Takes the backup's data in place of an empty home. Fails if someone has set it up meanwhile.
+    func replaceStore(with backup: URL, code: String) throws {
+        try current.replace { old in
+            guard try !old.hasOwner() else { throw HomeError.setupDone }
+            return try HomeStore.restore(backup, code: code, to: folder, key: mainKey)
+        }
     }
 
     // MARK: Pages
@@ -174,9 +191,7 @@ public final class HomeServer: Sendable {
         router.post("/api/setup") { request, _ in
             let form = try await Self.body(Setup.self, request)
             guard try !self.store.hasOwner() else { throw HomeError.setupDone }
-            guard SymmetricKey(data: Data(form.code.utf8)) == SymmetricKey(data: Data(self.setupCode.utf8)) else {
-                throw HomeError.setupCode
-            }
+            try self.checkSetupCode(form.code)
             let name = try ProviderRules.name(form.name)
             let password = try Self.newPassword(form.password)
             return try self.signedIn(try self.store.createOwner(name: name, password: password), password: password)
@@ -491,6 +506,25 @@ public final class HomeServer: Sendable {
     }
 }
 
+private final class CurrentStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: HomeStore
+
+    init(_ store: HomeStore) { held = store }
+
+    var store: HomeStore {
+        lock.lock()
+        defer { lock.unlock() }
+        return held
+    }
+
+    func replace(_ make: (HomeStore) throws -> HomeStore) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        held = try make(held)
+    }
+}
+
 /// Turns away other websites that try to reach this server through the browser, sets the page's security
 /// rules, and keeps internal error details out of replies.
 struct LocalOnly: RouterMiddleware {
@@ -512,7 +546,9 @@ struct LocalOnly: RouterMiddleware {
         guard request.method != .get, request.method != .head else { return }
         guard request.headers[.origin] == "http://" + authority else { throw HomeError.notAllowed }
         if request.method != .delete {
-            guard request.headers[.contentType]?.hasPrefix("application/json") == true else { throw HomeError.notAllowed }
+            // Neither type can be sent by another site's plain form.
+            let type = request.headers[.contentType] ?? ""
+            guard type.hasPrefix("application/json") || type == "application/octet-stream" else { throw HomeError.notAllowed }
         }
     }
 

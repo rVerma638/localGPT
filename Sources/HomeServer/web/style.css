@@ -41,6 +41,7 @@ form { display: grid; gap: 16px; }
 .gate { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; background: var(--side); }
 .gate > div { width: min(420px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
 .gate form { margin-top: 20px; }
+.alternative { margin: 12px 0 0; text-align: center; }
 
 /* Frame */
 .frame { height: 100%; display: grid; grid-template-columns: 272px minmax(0, 1fr); }

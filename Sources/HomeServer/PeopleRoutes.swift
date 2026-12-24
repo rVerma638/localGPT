@@ -38,7 +38,7 @@ extension HomeServer {
     }
 
     /// Checks the password of someone who is already signed in, with the same waits as signing in.
-    private func confirm(_ password: String, of account: Account) async throws -> PasswordHash {
+    func confirm(_ password: String, of account: Account) async throws -> PasswordHash {
         guard let saved = try store.account(named: account.name)?.password else { throw HomeError.signIn }
         try await confirmations.begin(account.id.uuidString)
         guard password.count <= PasswordHash.lengths.upperBound, try saved.matches(password) else {

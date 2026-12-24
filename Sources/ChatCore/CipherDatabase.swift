@@ -15,8 +15,7 @@ package final class CipherDatabase: @unchecked Sendable {
         do {
             guard status == SQLITE_OK else { throw Self.error(status) }
             sqlite3_busy_timeout(handle, 2000)
-            let hex = key.map { String(format: "%02x", $0) }.joined()
-            try execute("PRAGMA key = \"x'\(hex)'\"")
+            try execute("PRAGMA key = \"x'\(Self.hex(key))'\"")
             // A plain SQLite library would ignore the key and write readable text.
             guard let cipher = try rows("PRAGMA cipher_version", read: { $0.text(0) }).first, !cipher.isEmpty else {
                 throw LibraryError.cipher
@@ -29,6 +28,16 @@ package final class CipherDatabase: @unchecked Sendable {
             handle = nil
             throw error
         }
+    }
+
+    private static func hex(_ key: Data) -> String { key.map { String(format: "%02x", $0) }.joined() }
+
+    /// Encrypts the whole file again with another key, in one transaction of its own.
+    package func rekey(_ key: Data) throws {
+        guard key.count == 32 else { throw LibraryError.unreadable }
+        try execute("PRAGMA rekey = \"x'\(Self.hex(key))'\"")
+        // Still readable with the new key.
+        _ = try rows("SELECT count(*) FROM sqlite_master") { $0.int(0) }
     }
 
     deinit { sqlite3_close_v2(handle) }
