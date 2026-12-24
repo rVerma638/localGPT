@@ -119,7 +119,7 @@ final class HomeServerTests: XCTestCase {
         let fake = FakeProvider()
         let server = try server()
         try await Application(router: fake.router()).test(.live) { provider in
-            let address = "http://127.0.0.1:\(try XCTUnwrap(provider.port))/v1"
+            let address = "http://localhost:\(try XCTUnwrap(provider.port))/v1"
             try await server.application().test(.router) { client in
                 let browser = Browser(client)
                 try await self.setUp(browser, server)
@@ -217,7 +217,7 @@ final class HomeServerTests: XCTestCase {
         }
         // A real connection, so the request can carry a hostile host name.
         try await server.application().test(.live) { client in
-            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(try XCTUnwrap(client.port))/api/state")!)
+            var request = URLRequest(url: URL(string: "http://localhost:\(try XCTUnwrap(client.port))/api/state")!)
             let (_, fine) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((fine as? HTTPURLResponse)?.statusCode, 200)
             request.setValue("evil.example", forHTTPHeaderField: "Host")
@@ -327,7 +327,7 @@ final class HomeServerTests: XCTestCase {
                 let browser = Browser(client)
                 try await self.setUp(browser, server)
                 try await browser.call(.post, "/api/admin/providers",
-                                       ["name": "Moved", "kind": "compatible", "address": "http://127.0.0.1:\(port)/moved", "key": secret], expect: 400)
+                                       ["name": "Moved", "kind": "compatible", "address": "http://localhost:\(port)/moved", "key": secret], expect: 400)
                 let saved = try await browser.call(.get, "/api/admin/providers") as? [Any]
                 XCTAssertEqual(saved?.count, 0)
             }
