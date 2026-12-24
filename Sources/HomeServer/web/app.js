@@ -154,10 +154,11 @@ async function openHome() {
       h("div", { className: "foot" },
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
+        h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
         h("button", { type: "button", id: "you", className: "plain", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
-  for (const id of ["admin", "people"]) frame.querySelector("#" + id).hidden = !managesHome();
+  for (const id of ["admin", "people", "usage"]) frame.querySelector("#" + id).hidden = !managesHome();
   main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
   [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
@@ -197,8 +198,8 @@ function drawList(current) {
     type: "button", title: chat.title, "aria-current": String(chat.id === current),
     onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
   }, chat.title)));
-  for (const page of ["admin", "people", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
-  for (const page of ["admin", "people"]) document.getElementById(page).hidden = !managesHome();
+  for (const page of ["admin", "people", "usage", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  for (const page of ["admin", "people", "usage"]) document.getElementById(page).hidden = !managesHome();
 }
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
@@ -848,6 +849,57 @@ function inviteSection(canInviteAdmins, take) {
   return h("section", { className: "section" }, h("h2", {}, "Invite someone"), form);
 }
 
+// Usage
+
+/// Providers count in tokens. A thousand is about 750 English words.
+const amount = (tokens) => tokens.toLocaleString(undefined, { notation: tokens >= 10000 ? "compact" : "standard", maximumFractionDigits: 1 }) + " tokens";
+const messages = (count) => count.toLocaleString() + (count === 1 ? " message" : " messages");
+
+function meter({ used, limit }) {
+  const total = used.input + used.output;
+  return [h("p", {}, `${amount(total)} in ${messages(used.messages)}` + (limit === undefined ? "" : `, of ${amount(limit)} allowed`)),
+    limit !== undefined && h("progress", { max: Math.max(limit, 1), value: limit ? Math.min(total, limit) : 1, "aria-label": "Share of the monthly limit" })];
+}
+
+const openUsage = () => openPage("usage", "Usage and activity", async () => {
+  let [view, events] = await Promise.all([api("GET", "/admin/usage"), api("GET", "/admin/activity")]);
+  const people = h("div", {});
+  const draw = () => people.replaceChildren(...view.people.map((person) => usageSection(person, (next) => { view = next; draw(); })));
+  draw();
+  return [h("p", { className: "quiet" }, `Since ${new Date(view.month).toLocaleDateString(undefined, { day: "numeric", month: "long" })}. Providers charge by the token, and 1,000 tokens are about 750 English words. This page shows amounts, never messages.`),
+    people, h("section", { className: "section" }, h("h2", {}, "Activity"),
+      h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
+        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))))))];
+});
+
+function usageSection(person, take) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const input = h("input", { type: "number", min: 0, step: "any", inputMode: "decimal", value: person.limit === undefined ? "" : person.limit / 1000, placeholder: "No limit" });
+  const save = h("button", { type: "submit" }, "Save limit");
+  const form = h("form", { className: "limit", onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => take(await api("PUT", `/admin/people/${person.id}/limit`,
+      { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })));
+  } }, h("label", {}, "Monthly limit, in thousands of tokens", input), save);
+  return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean),
+    person.models.length > 0 && h("details", {}, h("summary", {}, "By model"), h("ul", {}, person.models.map((entry) =>
+      h("li", {}, `${friendly(entry.model)} · ${entry.provider}: ${amount(entry.usage.input + entry.usage.output)} in ${messages(entry.usage.messages)}`)))),
+    problem, person.canLimit && form);
+}
+
+const sentences = {
+  setUp: () => "set up this home", signedIn: () => "signed in", joined: () => "joined",
+  invited: (who, role) => `invited ${who} as ${role === "admin" ? "an admin" : "a member"}`, linkMade: (who) => `made a new link for ${who}`,
+  invitationCancelled: (who) => `cancelled ${who}’s invitation`, passwordReplaced: () => "set a new password with a link", passwordChanged: () => "changed their password",
+  accessOff: (who) => `turned off ${who}’s access`, accessOn: (who) => `turned on ${who}’s access`, roleChanged: (who, role) => `made ${who} ${role === "admin" ? "an admin" : "a member"}`,
+  limitChanged: (who, tokens) => tokens === "" ? `removed ${who}’s monthly limit` : `set ${who}’s monthly limit to ${amount(Number(tokens))}`,
+  recoveryCodeMade: () => "made a recovery code", tookOver: () => "became the owner with the recovery code",
+  providerAdded: (name) => `added ${name}`, providerRemoved: (name) => `removed ${name}`, providerRenamed: (name, old) => `renamed ${old} to ${name}`,
+  keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
+  modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
+};
+const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;
+
 const openYou = () => openPage("you", "Your account", async () => {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const done = h("span", { className: "quiet", role: "status" });
@@ -871,6 +923,8 @@ const openYou = () => openPage("you", "Your account", async () => {
     ended.textContent = "Done. Only this browser is signed in.";
   }) }, "Sign out other browsers");
   return [h("section", { className: "section" }, h("h2", {}, state.account.name), h("p", { className: "quiet" }, roleNames[state.account.role]), form),
+    h("section", { className: "section" }, h("h2", {}, "This month"), meter(await api("GET", "/usage")).filter(Boolean),
+      h("p", { className: "quiet" }, "Admins can see how much you use and when you sign in. They have no page that shows what you write.")),
     h("section", { className: "section" }, trouble, h("div", { className: "row" }, others, ended)),
     state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
     state.account.role === "admin" && takeOverSection()].filter(Boolean);

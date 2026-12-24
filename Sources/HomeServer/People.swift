@@ -55,14 +55,14 @@ extension HomeStore {
         }
     }
 
-    private func active(_ id: UUID) throws -> Account {
+    func active(_ id: UUID) throws -> Account {
         guard let account = try db.rows("SELECT id, name, role FROM account WHERE id = ? AND status = 'active'",
                                         [.text(id.uuidString)], read: Self.account).first else { throw HomeError.signIn }
         return account
     }
 
     /// The person to change, once the caller is known to be allowed to change them.
-    private func managed(_ id: UUID, by actor: UUID) throws -> (Account, Person.Status) {
+    func managed(_ id: UUID, by actor: UUID) throws -> (Account, Person.Status) {
         let actor = try active(actor)
         guard actor.role.managesHome else { throw HomeError.notAllowed }
         guard let (person, status) = try db.rows("SELECT id, name, role, status FROM account WHERE id = ?", [.text(id.uuidString)],
@@ -78,13 +78,15 @@ extension HomeStore {
     func invite(name: String, role: Role, by actor: UUID, now: Date = Date()) throws -> (id: UUID, link: String) {
         try db.locked {
             try db.transaction {
-                guard PeopleRules.grants(try active(actor), role) else { throw HomeError.notYours }
+                let caller = try active(actor)
+                guard PeopleRules.grants(caller, role) else { throw HomeError.notYours }
                 guard try db.rows("SELECT 1 FROM account WHERE lookup = ?", [.text(Self.lookup(name))], read: { _ in true }).isEmpty else {
                     throw HomeError.busy("Someone here already uses this name. Choose another one, such as a nickname.")
                 }
                 // Random bytes in place of a password hash, so no password can match until the link is used.
                 let person = try insert(name: name, role: role, status: .invited,
                                         password: PasswordHash(salt: Data.random(16), digest: Data.random(32), rounds: PasswordHash.rounds))
+                try note(.invited, by: caller, name, role.rawValue)
                 return (person.id, try insertLink(for: person.id, by: actor, now: now))
             }
         }
@@ -94,9 +96,9 @@ extension HomeStore {
     func newLink(for id: UUID, by actor: UUID, now: Date = Date()) throws -> String {
         try db.locked {
             try db.transaction {
-                guard try managed(id, by: actor).1 != .off else {
-                    throw HomeError.busy("Turn this person’s access on first.")
-                }
+                let (person, status) = try managed(id, by: actor)
+                guard status != .off else { throw HomeError.busy("Turn this person’s access on first.") }
+                try note(.linkMade, by: try active(actor), person.name)
                 return try insertLink(for: id, by: actor, now: now)
             }
         }
@@ -146,7 +148,8 @@ extension HomeStore {
     func useLink(_ token: String, password: PasswordHash, now: Date = Date()) throws -> Account {
         try db.locked {
             try db.transaction {
-                let account = try linkHolder(token, now).account
+                let (account, isNew) = try linkHolder(token, now)
+                try note(isNew ? .joined : .passwordReplaced, by: account)
                 try setPassword(password, of: account.id)
                 try db.execute("UPDATE account SET status = 'active' WHERE id = ?", [.text(account.id.uuidString)])
                 try db.execute("DELETE FROM session WHERE account_id = ?", [.text(account.id.uuidString)])
@@ -167,9 +170,10 @@ extension HomeStore {
     func setRole(_ role: Role, of id: UUID, by actor: UUID) throws {
         try db.locked {
             try db.transaction {
-                _ = try managed(id, by: actor)
+                let person = try managed(id, by: actor).0
                 // An admin may not turn a member into an admin, and only the owner reaches an admin at all.
                 guard try active(actor).role == .owner, PeopleRules.grants(try active(actor), role) else { throw HomeError.notYours }
+                try note(.roleChanged, by: try active(actor), person.name, role.rawValue)
                 try db.execute("UPDATE account SET role = ? WHERE id = ?", [.text(role.rawValue), .text(id.uuidString)])
                 try endStrayLinks()
             }
@@ -180,9 +184,11 @@ extension HomeStore {
     func setAccess(_ on: Bool, of id: UUID, by actor: UUID) throws {
         try db.locked {
             try db.transaction {
-                guard try managed(id, by: actor).1 != .invited else {
+                let (person, status) = try managed(id, by: actor)
+                guard status != .invited else {
                     throw HomeError.busy("This person hasn’t joined yet. Cancel the invitation instead.")
                 }
+                try note(on ? .accessOn : .accessOff, by: try active(actor), person.name)
                 try db.execute("UPDATE account SET status = ? WHERE id = ?",
                                [.text((on ? Person.Status.active : .off).rawValue), .text(id.uuidString)])
                 guard !on else { return }
@@ -197,9 +203,11 @@ extension HomeStore {
     func cancelInvitation(_ id: UUID, by actor: UUID) throws {
         try db.locked {
             try db.transaction {
-                guard try managed(id, by: actor).1 == .invited else {
+                let (person, status) = try managed(id, by: actor)
+                guard status == .invited else {
                     throw HomeError.busy("This person has already joined. Turn off their access instead.")
                 }
+                try note(.invitationCancelled, by: try active(actor), person.name)
                 try db.execute("DELETE FROM account WHERE id = ?", [.text(id.uuidString)])
             }
         }
@@ -226,6 +234,7 @@ extension HomeStore {
                 guard try active(owner).role == .owner else { throw HomeError.notYours }
                 guard try hasPassword(password, id: owner) else { throw HomeError.signIn }
                 try set("recovery", to: Self.recoveryDigest(code))
+                try note(.recoveryCodeMade, by: try active(owner))
             }
         }
         return code
@@ -245,7 +254,9 @@ extension HomeStore {
                 try db.execute("UPDATE account SET role = 'owner' WHERE id = ?", [.text(admin.uuidString)])
                 try set("recovery", to: "")
                 try endStrayLinks()
-                return try active(admin)
+                let owner = try active(admin)
+                try note(.tookOver, by: owner)
+                return owner
             }
         }
     }
@@ -264,6 +275,7 @@ extension HomeStore {
                 guard try hasPassword(old, id: id) else { throw HomeError.signIn }
                 try setPassword(new, of: id)
                 try endSessions(of: id, except: session)
+                try note(.passwordChanged, by: try active(id))
             }
         }
     }

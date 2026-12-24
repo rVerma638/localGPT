@@ -86,6 +86,7 @@ public final class HomeServer: Sendable {
         addPages(to: router)
         addAccounts(to: router)
         addPeople(to: router)
+        addLedger(to: router)
         addProviders(to: router)
         addChats(to: router)
         return router
@@ -196,7 +197,9 @@ public final class HomeServer: Sendable {
             guard try hash.matches(form.password), let found else { throw HomeError.credentials }
             await self.signIns.succeeded(name)
             guard found.status == .active else { throw HomeError.accessOff }
-            return try self.signedIn(found.account, password: hash)
+            let response = try self.signedIn(found.account, password: hash)
+            try self.store.record(.signedIn, by: found.account)
+            return response
         }
         router.delete("/api/session") { request, _ in
             if let token = Self.session(request) { try self.store.endSession(token) }
@@ -245,8 +248,9 @@ public final class HomeServer: Sendable {
                                     address: address, key: try ProviderRules.key(form.key, address: address))
             // Nothing is saved until the provider has answered.
             let models = try await self.listModels(provider)
-            _ = try self.admin(request)
+            let actor = try self.admin(request)
             try self.store.add(provider)
+            try self.store.record(.providerAdded, by: actor, provider.name)
             try self.store.refresh(models, of: provider.id)
             return try Self.json(try self.view(provider))
         }
@@ -269,17 +273,21 @@ public final class HomeServer: Sendable {
                                     key: try form.key.map { try ProviderRules.key($0, address: old.address) } ?? old.key)
             if provider.key != old.key {
                 let models = try await self.listModels(provider)
-                _ = try self.admin(request)
+                let actor = try self.admin(request)
                 try self.store.replace(old, with: provider)
+                try self.store.record(.keyReplaced, by: actor, provider.name)
                 try self.store.refresh(models, of: provider.id)
             } else {
                 try self.store.replace(old, with: provider)
+                try self.store.record(.providerRenamed, by: try self.admin(request), provider.name, old.name)
             }
             return try Self.json(try self.view(provider))
         }
         router.delete("/api/admin/providers/:id") { request, context in
-            _ = try self.admin(request)
-            try self.store.deleteProvider(try Self.id(context))
+            let actor = try self.admin(request)
+            let provider = try self.store.provider(try Self.id(context))
+            try self.store.deleteProvider(provider.id)
+            try self.store.record(.providerRemoved, by: actor, provider.name)
             return Response(status: .noContent)
         }
         router.post("/api/admin/providers/:id/refresh") { request, context in
@@ -302,6 +310,7 @@ public final class HomeServer: Sendable {
                 throw HomeError.invalid("This model isn’t made for chat, so it can’t be turned on.")
             }
             try self.store.setModel(form.model, enabled: form.enabled, of: provider.id)
+            try self.store.record(form.enabled ? .modelOn : .modelOff, by: try self.admin(request), form.model, provider.name)
             return try Self.json(try self.view(provider))
         }
 
@@ -319,6 +328,7 @@ public final class HomeServer: Sendable {
                 throw HomeError.invalid("Keep the instructions under \(ChatInstructions.byteLimit) characters.")
             }
             try self.store.setInstructions(form.text)
+            try self.store.record(.instructionsChanged, by: try self.admin(request))
             return try Self.json(form)
         }
     }
@@ -416,8 +426,7 @@ public final class HomeServer: Sendable {
                 return try Self.json(try await self.replies.start(
                     person: account.id, store: chats, chat: chat?.id, prompt: text,
                     client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    // The form may have taken a while to arrive, and access can end in the meantime.
-                    permitted: { guard try self.account(request).role.canChat else { throw HomeError.childChat } },
+                    bill: self.bill(request, account, provider: chosen, model: choice.id),
                     onTrial: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
