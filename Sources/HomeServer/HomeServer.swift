@@ -305,8 +305,7 @@ public final class HomeServer: Sendable {
         let provider: String
         let model: String
         let label: String
-        /// The provider had no such model when a chat last used it.
-        let notFound: Bool
+        let trial: ProviderModel.Trial
     }
 
     private struct ChatView: Encodable {
@@ -329,7 +328,7 @@ public final class HomeServer: Sendable {
             return try Self.json(try self.store.providers().flatMap { provider in
                 try self.store.models(of: provider.id).filter(\.enabled).map {
                     Choice(providerID: provider.id, provider: provider.name, model: $0.id, label: $0.label,
-                           notFound: $0.trial == .notFound)
+                           trial: $0.trial)
                 }
             })
         }
@@ -379,7 +378,7 @@ public final class HomeServer: Sendable {
                 return try Self.json(try await self.replies.start(
                     person: account.id, store: chats, chat: chat?.id, prompt: text,
                     client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    onTrial: { try? self.store.record($0, for: choice.id, of: chosen.id) }))
+                    onTrial: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
             }

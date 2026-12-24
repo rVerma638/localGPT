@@ -202,6 +202,24 @@ final class HomeServerTests: XCTestCase {
         XCTAssertTrue(try store.providers().isEmpty)
     }
 
+    func testANewKeyForgetsWhatModelsDid() throws {
+        let store = try HomeStore(folder: folder, key: key)
+        let old = Provider(id: UUID(), name: "Fake", kind: .openAI, address: URL(string: "https://example.com/v1")!, key: secret)
+        try store.add(old)
+        try store.setModel("small", enabled: true, of: old.id)
+        try store.record(.answered, for: "small", of: old)
+        let renamed = Provider(id: old.id, name: "Renamed", kind: old.kind, address: old.address, key: old.key)
+        try store.replace(old, with: renamed)
+        XCTAssertEqual(try store.models(of: old.id).map(\.trial), [.answered])
+        let changed = Provider(id: old.id, name: "Renamed", kind: old.kind, address: old.address, key: "another-synthetic-key")
+        try store.replace(renamed, with: changed)
+        XCTAssertEqual(try store.models(of: old.id).map(\.trial), [.untried])
+        // A reply that began with the old key finishes later.
+        try store.record(.answered, for: "small", of: old)
+        XCTAssertEqual(try store.models(of: old.id).map(\.trial), [.untried])
+        XCTAssertEqual(try store.models(of: old.id).map(\.enabled), [true])
+    }
+
     func testRemainingChatsCountAsData() throws {
         XCTAssertFalse(HomeServer.hasData(in: folder))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -378,7 +396,7 @@ final class HomeServerTests: XCTestCase {
             XCTAssertEqual(saved["notFound"] as? Bool, true)
             XCTAssertEqual((saved["chat"] as? [String: Any])?["model"] as? String, "small")
             let choices = try await browser.call(.get, "/api/models") as? [[String: Any]]
-            XCTAssertEqual(choices?.map { $0["notFound"] as? Bool }, [true])
+            XCTAssertEqual(choices?.map { $0["trial"] as? Int }, [2])
             let sent = await fake.requests.count
             XCTAssertEqual(sent, 1, "a failed question must not be sent again")
 
@@ -386,7 +404,7 @@ final class HomeServerTests: XCTestCase {
             let next = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Hi"])
             _ = try await browser.finishedReply(in: try XCTUnwrap(next["id"] as? String))
             let after = try await browser.call(.get, "/api/models") as? [[String: Any]]
-            XCTAssertEqual(after?.map { $0["notFound"] as? Bool }, [false])
+            XCTAssertEqual(after?.map { $0["trial"] as? Int }, [1])
         }
     }
 

@@ -164,6 +164,24 @@ function show(title, detail, actions, ...content) {
 
 // Chat
 
+/// "nvidia/nemotron-3.5-lightning-30b-a3b" reads as "Nemotron 3.5 Lightning 30B A3B". A name from the provider is kept.
+function friendly(id, label = id) {
+  if (label !== id) return label;
+  return id.split("/").pop().split(/[-_:]+/).map((word) =>
+    /^(gpt|glm|oss|vl)$/.test(word) || /^[a-z]?\d+[bm]$/.test(word) || /^a\d+b$/.test(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+}
+
+/// Two models that would read the same show their full IDs instead.
+function modelName(model) {
+  const name = friendly(model.model, model.label);
+  return state.models.some((other) => other !== model && other.providerID === model.providerID && friendly(other.model, other.label) === name) ? model.model : name;
+}
+
+function chatModelName(chat) {
+  const model = state.models.find((model) => model.providerID === chat.providerID && model.model === chat.model);
+  return model ? modelName(model) : friendly(chat.model);
+}
+
 let opening = 0;
 
 async function openChat(id) {
@@ -195,13 +213,18 @@ async function openChat(id) {
   });
   const fit = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + 2 + "px"; };
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
-    h("option", { value: index }, model.label + " · " + model.provider + (model.notFound ? " (not found last time)" : ""))));
+    h("option", { value: index }, modelName(model) + " · " + model.provider + (model.trial === 2 ? " (not found last time)" : ""))));
+  const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
   const remembered = state.models.findIndex((model) => model.providerID + model.model === localStorage.getItem("model"));
-  const first = state.models[remembered]?.notFound === false ? remembered : state.models.findIndex((model) => !model.notFound);
-  if (first >= 0) picker.value = first;
+  // The person's own choice comes first, then a model known to answer, then one that hasn't failed.
+  const best = [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
+    state.models.findIndex((model) => model.trial !== 2)].find((index) => index >= 0);
+  if (best !== undefined) picker.value = best;
+  details();
   picker.addEventListener("change", () => {
     const model = state.models[picker.value];
     localStorage.setItem("model", model.providerID + model.model);
+    details();
   });
   const button = h("button", { type: "button", className: "main", onclick: () => state.reply ? stop() : send() }, "Send");
   const update = () => {
@@ -209,7 +232,7 @@ async function openChat(id) {
     button.disabled = !state.reply && !input.value.trim();
   };
 
-  const heading = () => show(state.chat?.title ?? "New chat", state.chat && state.chat.model + " · " + state.chat.providerName,
+  const heading = () => show(state.chat?.title ?? "New chat", state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName),
     state.chat && h("button", { type: "button", className: "plain danger", onclick: (event) => remove(event.currentTarget) }, "Delete"),
     scroll, compose);
   // A second press confirms, so nothing is deleted by accident.
@@ -559,7 +582,7 @@ function providerSection(provider, changed) {
   const draw = () => {
     const wanted = search.value.trim().toLowerCase();
     const likely = (model) => model.enabled || (provider.documented?.length ? provider.documented.includes(model.id) : model.canChat);
-    const matching = provider.models.filter((model) => (model.label + " " + model.id).toLowerCase().includes(wanted));
+    const matching = provider.models.filter((model) => (friendly(model.id, model.label) + " " + model.id).toLowerCase().includes(wanted));
     const found = wanted || all ? matching : matching.filter(likely);
     const hidden = matching.length - found.length;
     more.hidden = !hidden;
@@ -570,7 +593,7 @@ function providerSection(provider, changed) {
     count.textContent = `${provider.models.filter((model) => model.enabled).length} of ${provider.models.length} models on`;
     models.replaceChildren(...found.slice(0, 200).map((model) => h("li", {}, h("label", {},
       h("input", { type: "checkbox", checked: model.enabled, disabled: !model.canChat, onchange: (event) => choose(model.id, event.currentTarget) }),
-      h("span", {}, model.label, model.label !== model.id && h("small", {}, model.id), about(model) && h("small", {}, about(model)))))));
+      h("span", {}, friendly(model.id, model.label), h("small", {}, model.id), about(model) && h("small", {}, about(model)))))));
     if (!found.length) {
       const exact = search.value.trim();
       models.append(h("li", {}, h("label", {}, exact

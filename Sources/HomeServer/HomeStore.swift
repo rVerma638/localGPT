@@ -237,11 +237,17 @@ final class HomeStore: @unchecked Sendable {
     /// Testing a key takes time. If the provider was changed or removed meanwhile, nothing is saved.
     func replace(_ old: Provider, with new: Provider) throws {
         try db.locked {
-            try db.execute("""
-            UPDATE provider SET name = ?, secret = ? WHERE id = ? AND name = ? AND secret = ?
-            """, [.text(new.name), .text(new.key), .text(old.id.uuidString), .text(old.name), .text(old.key)])
-            guard db.changes == 1 else {
-                throw HomeError.busy("This provider was changed or removed by someone else. Reload the page and try again.")
+            try db.transaction {
+                try db.execute("""
+                UPDATE provider SET name = ?, secret = ? WHERE id = ? AND name = ? AND secret = ?
+                """, [.text(new.name), .text(new.key), .text(old.id.uuidString), .text(old.name), .text(old.key)])
+                guard db.changes == 1 else {
+                    throw HomeError.busy("This provider was changed or removed by someone else. Reload the page and try again.")
+                }
+                // What a model did with the old key says nothing about the new one.
+                if new.key != old.key {
+                    try db.execute("UPDATE model SET answered = 0 WHERE provider_id = ?", [.text(old.id.uuidString)])
+                }
             }
         }
     }
@@ -288,10 +294,13 @@ final class HomeStore: @unchecked Sendable {
     }
 
     /// The `answered` column holds the trial's number.
-    func record(_ trial: ProviderModel.Trial, for id: String, of provider: UUID) throws {
+    /// Ignored when the key has changed since the message was sent.
+    func record(_ trial: ProviderModel.Trial, for id: String, of provider: Provider) throws {
         try db.locked {
-            try db.execute("UPDATE model SET answered = ? WHERE provider_id = ? AND id = ?",
-                           [.int(trial.rawValue), .text(provider.uuidString), .text(id)])
+            try db.execute("""
+            UPDATE model SET answered = ? WHERE provider_id = ? AND id = ?
+                AND EXISTS (SELECT 1 FROM provider WHERE id = provider_id AND secret = ?)
+            """, [.int(trial.rawValue), .text(provider.id.uuidString), .text(id), .text(provider.key)])
         }
     }
 
