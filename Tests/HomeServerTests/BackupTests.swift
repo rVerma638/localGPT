@@ -120,10 +120,10 @@ final class BackupTests: HomeTestCase {
         XCTAssertNotEqual(first, second)
         let target = elsewhere.appendingPathComponent("home")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        XCTAssertThrowsError(try HomeStore.restore(late, code: first, to: target, key: newKey))
-        XCTAssertThrowsError(try HomeStore.restore(early, code: second, to: target, key: newKey))
+        XCTAssertThrowsError(try HomeStore.prepareRestore(late, code: first, in: target, key: newKey))
+        XCTAssertThrowsError(try HomeStore.prepareRestore(early, code: second, in: target, key: newKey))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [])
-        XCTAssertEqual(try HomeStore.restore(early, code: first, to: target, key: newKey).people().map(\.name), ["Sam"])
+        XCTAssertEqual(try HomeStore.prepareRestore(early, code: first, in: target, key: newKey).install().people().map(\.name), ["Sam"])
     }
 
     func testOnlyKnownFileNamesAreUnpacked() {

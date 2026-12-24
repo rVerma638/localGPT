@@ -106,7 +106,6 @@ final class HomeControl: ObservableObject {
         background = on
         UserDefaults.standard.set(on, forKey: Self.choice)
         change {
-            if !on { try await BackgroundService.turnOff() }
             try await self.serve()
         }
     }
@@ -144,9 +143,9 @@ final class HomeControl: ObservableObject {
     }
 
     private func serveHere(_ key: Data) async throws {
-        let server = try await Task.detached {
-            try HomeServer(folder: try HomeFiles.folder(), key: key, build: HomeFiles.build)
-        }.value
+        // Also after a failed attempt to turn the service off, or it would keep the data to itself.
+        try await BackgroundService.turnOff()
+        let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: key, build: HomeFiles.build)
         self.server = server
         try await server.run { await self.ready() }
     }
@@ -154,8 +153,14 @@ final class HomeControl: ObservableObject {
     private func ready() { if server != nil, task?.isCancelled == false { status = .on } }
 
     private func useService(_ key: Data) async throws {
+        // It may be starting or busy, so one missed answer proves nothing.
+        var found = await HomePresence.find(key: key)
+        for _ in 0..<20 where found == nil && BackgroundService.isOn {
+            try await Task.sleep(for: .milliseconds(500))
+            found = await HomePresence.find(key: key)
+        }
         // One left over from an earlier build, or registered but not answering, is started afresh.
-        if await HomePresence.find(key: key)?.build != HomeFiles.build { try await BackgroundService.turnOff() }
+        if found?.build != HomeFiles.build { try await BackgroundService.turnOff() }
         try BackgroundService.turnOn()
         if BackgroundService.needsApproval {
             needsApproval = true

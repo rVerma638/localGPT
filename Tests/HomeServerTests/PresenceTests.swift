@@ -53,4 +53,24 @@ final class PresenceTests: HomeTestCase {
         first = nil
         _ = try await next
     }
+
+    /// As when the owner turns Home off and on again, or moves it to the background.
+    func testTheNextServerStartsOnceTheFirstHasStopped() async throws {
+        for _ in 0..<2 {
+            let ready = expectation(description: "ready")
+            let folder = self.folder, key = self.key
+            let serving = Task {
+                let server = try await HomeServer.open(folder: folder, key: key, port: 0)
+                try await server.run { ready.fulfill() }
+            }
+            await fulfillment(of: [ready], timeout: 5)
+            do {
+                _ = try await FolderLock(folder, patience: .milliseconds(100))
+                XCTFail("The lock is not held while serving.")
+            } catch { XCTAssertTrue(error is HomeError) }
+            serving.cancel()
+            _ = await serving.result
+        }
+        _ = try await FolderLock(folder, patience: .milliseconds(500))
+    }
 }

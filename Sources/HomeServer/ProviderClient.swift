@@ -103,6 +103,9 @@ struct ProviderClient: Sendable {
         request("/models", query: provider.kind == .anthropic ? "limit=1000" : nil)
     }
 
+    /// Far above any real reply, and small enough that no sum of these can overflow.
+    private static func count(_ value: Any?) -> Int { min(max(value as? Int ?? 0, 0), 100_000_000) }
+
     static func models(_ body: Data) throws -> [ProviderModel] {
         struct List: Decodable {
             struct Entry: Decodable {
@@ -168,7 +171,7 @@ struct ProviderClient: Sendable {
 
     private static func usage(_ object: Any?, _ input: String, _ output: String) -> [ReplyPiece] {
         guard let usage = object as? [String: Any] else { return [] }
-        return [.usage(TokenUsage(input: usage[input] as? Int ?? 0, output: usage[output] as? Int ?? 0))]
+        return [.usage(TokenUsage(input: Self.count(usage[input]), output: Self.count(usage[output])))]
     }
 
     private static func responses(_ object: [String: Any]) throws -> [ReplyPiece] {

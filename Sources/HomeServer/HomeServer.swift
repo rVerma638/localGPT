@@ -25,14 +25,25 @@ public final class HomeServer: Sendable {
     private let mainKey: Data
     private let build: String
     private let port: Int
+    /// Held for as long as this object lives.
+    private let lock: FolderLock?
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
-    public init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) throws {
+    /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
+    public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) async throws -> HomeServer {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let lock = try await FolderLock(folder)
+        HomeStore.clearScratch(in: folder)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock)
+    }
+
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil) throws {
+        self.lock = lock
+        self.folder = folder
         current = CurrentStore(try HomeStore(folder: folder, key: key))
         mainKey = key
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
-        self.folder = folder
         self.build = build
         self.port = port
     }
@@ -63,9 +74,6 @@ public final class HomeServer: Sendable {
 
     /// Serves until the surrounding task is cancelled.
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
-        let lock = try await FolderLock(folder)
-        defer { withExtendedLifetime(lock) {} }
-        HomeStore.clearScratch(in: folder)
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
         } catch {
@@ -103,10 +111,7 @@ public final class HomeServer: Sendable {
 
     /// Takes the backup's data in place of an empty home. Fails if someone has set it up meanwhile.
     func replaceStore(with backup: URL, code: String) throws {
-        try current.replace { old in
-            guard try !old.hasOwner() else { throw HomeError.setupDone }
-            return try HomeStore.restore(backup, code: code, to: folder, key: mainKey)
-        }
+        try current.replace { try HomeStore.prepareRestore(backup, code: code, in: folder, key: mainKey) }
     }
 
     // MARK: Pages
@@ -194,7 +199,7 @@ public final class HomeServer: Sendable {
             try self.checkSetupCode(form.code)
             let name = try ProviderRules.name(form.name)
             let password = try Self.newPassword(form.password)
-            return try self.signedIn(try self.store.createOwner(name: name, password: password), password: password)
+            return try self.signedIn(try self.current.createOwner(name: name, password: password), password: password)
         }
 
         struct SignIn: Decodable {
@@ -356,6 +361,8 @@ public final class HomeServer: Sendable {
             throw HomeError.invalid("The provider didn’t accept this key. Check that you copied all of it.")
         } catch ProviderFailure.model {
             throw HomeError.invalid("The provider has no model list at this address. Check the web address.")
+        } catch ProviderFailure.interrupted {
+            throw HomeError.invalid("The provider didn’t finish answering. Try again in a moment.")
         } catch let failure as ProviderFailure {
             throw HomeError.invalid(failure.localizedDescription)
         }
@@ -509,6 +516,7 @@ public final class HomeServer: Sendable {
 private final class CurrentStore: @unchecked Sendable {
     private let lock = NSLock()
     private var held: HomeStore
+    private var restoring = false
 
     init(_ store: HomeStore) { held = store }
 
@@ -518,11 +526,27 @@ private final class CurrentStore: @unchecked Sendable {
         return held
     }
 
-    func replace(_ make: (HomeStore) throws -> HomeStore) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        held = try make(held)
+    /// Refused while a backup is being restored, so neither can undo the other.
+    func createOwner(name: String, password: PasswordHash) throws -> Account {
+        try lock.withLock {
+            guard !restoring else { throw Self.busy }
+            return try held.createOwner(name: name, password: password)
+        }
     }
+
+    /// The slow part runs without the lock, so the server goes on answering meanwhile.
+    func replace(_ prepare: () throws -> PreparedRestore) throws {
+        try lock.withLock {
+            guard !restoring else { throw Self.busy }
+            guard try !held.hasOwner() else { throw HomeError.setupDone }
+            restoring = true
+        }
+        defer { lock.withLock { restoring = false } }
+        let prepared = try prepare()
+        try lock.withLock { held = try prepared.install() }
+    }
+
+    private static let busy = HomeError.busy("A backup is being restored. Wait for it to finish.")
 }
 
 /// Turns away other websites that try to reach this server through the browser, sets the page's security

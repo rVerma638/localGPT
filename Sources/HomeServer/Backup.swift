@@ -216,11 +216,11 @@ extension HomeStore {
 
     // MARK: Restoring one
 
-    /// Puts a backup in place of a home that has no owner yet, encrypted with this Mac's own key. Nothing in `folder`
-    /// changes until every part has been checked, converted and opened. The accounts file goes last, in one step.
-    static func restore(_ backup: URL, code: String, to folder: URL, key: Data) throws -> HomeStore {
-        let scratch = try scratchFolder(in: folder)
-        defer { try? FileManager.default.removeItem(at: scratch) }
+    /// Gets a backup ready to take the place of a home that has no owner yet: every part is checked, encrypted again
+    /// with this Mac's own key, and opened. The home's own files are not touched.
+    static func prepareRestore(_ backup: URL, code: String, in folder: URL, key: Data) throws -> PreparedRestore {
+        let prepared = PreparedRestore(scratch: try scratchFolder(in: folder), folder: folder, key: key)
+        let scratch = prepared.scratch
         let contents = try BackupFormat.unpack(backup, code: code, into: scratch)
         for file in contents.files {
             guard let purpose = purpose(ofFile: file.name) else { throw BackupFormat.damaged }
@@ -240,8 +240,25 @@ extension HomeStore {
                 }
             }
         }
-        let names = try FileManager.default.contentsOfDirectory(atPath: scratch.path).filter { $0 != file && purpose(ofFile: $0) != nil }
-        for name in names + [file] {
+        return prepared
+    }
+}
+
+/// A checked and converted backup beside the home's own files. The folder it waits in goes away with this object.
+final class PreparedRestore {
+    fileprivate let scratch: URL
+    private let folder: URL
+    private let key: Data
+
+    fileprivate init(scratch: URL, folder: URL, key: Data) { (self.scratch, self.folder, self.key) = (scratch, folder, key) }
+
+    deinit { try? FileManager.default.removeItem(at: scratch) }
+
+    /// Quick: it only renames files. The accounts file goes last, so until then the home still counts as empty.
+    func install() throws -> HomeStore {
+        let names = try FileManager.default.contentsOfDirectory(atPath: scratch.path)
+            .filter { $0 != HomeStore.file && HomeStore.purpose(ofFile: $0) != nil }
+        for name in names + [HomeStore.file] {
             guard rename(scratch.appendingPathComponent(name).path, folder.appendingPathComponent(name).path) == 0 else {
                 throw HomeError.storage
             }
