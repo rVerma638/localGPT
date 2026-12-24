@@ -151,7 +151,8 @@ final class HomeStore: @unchecked Sendable {
     // MARK: Sessions
 
     /// Only a digest is stored, so the file cannot be used to sign in.
-    private static func digest(_ token: String) -> Data { Data(SHA256.hash(data: Data(token.utf8))) }
+    /// The prefix retires sessions from early builds, which kept them in a cookie.
+    private static func digest(_ token: String) -> Data { Data(SHA256.hash(data: Data(("session 2 " + token).utf8))) }
 
     func createSession(for account: Account, now: Date = Date()) throws -> String {
         let token = Data.random(32).token
@@ -207,13 +208,13 @@ final class HomeStore: @unchecked Sendable {
         }
     }
 
+    /// Changes a provider's name and key. Its address is fixed, because its chats must not reach another one.
     /// Testing a key takes time. If the provider was changed or removed meanwhile, nothing is saved.
     func replace(_ old: Provider, with new: Provider) throws {
         try db.locked {
             try db.execute("""
-            UPDATE provider SET name = ?, address = ?, secret = ? WHERE id = ? AND name = ? AND address = ? AND secret = ?
-            """, [.text(new.name), .text(new.address.absoluteString), .text(new.key), .text(old.id.uuidString),
-                  .text(old.name), .text(old.address.absoluteString), .text(old.key)])
+            UPDATE provider SET name = ?, secret = ? WHERE id = ? AND name = ? AND secret = ?
+            """, [.text(new.name), .text(new.key), .text(old.id.uuidString), .text(old.name), .text(old.key)])
             guard db.changes == 1 else {
                 throw HomeError.busy("This provider was changed or removed by someone else. Reload the page and try again.")
             }

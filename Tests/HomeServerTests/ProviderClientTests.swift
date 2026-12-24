@@ -28,6 +28,19 @@ final class ProviderClientTests: XCTestCase {
         }
     }
 
+    func testOversizedEventsAreRefused() throws {
+        // Many short lines and no blank line to end the event.
+        var parser = EventParser()
+        XCTAssertThrowsError(try parser.feed(Data(String(repeating: "data: x\n", count: EventParser.lineLimit + 1).utf8)))
+        parser = EventParser()
+        let line = Data(("data: " + String(repeating: "x", count: 1024 * 1024) + "\n").utf8)
+        XCTAssertThrowsError(try (0..<5).forEach { _ in _ = try parser.feed(line) })
+        // The limits are per event, so a long reply is fine.
+        parser = EventParser()
+        let events = try parser.feed(Data(String(repeating: "data: x\n\n", count: EventParser.lineLimit + 1).utf8))
+        XCTAssertEqual(events.count, EventParser.lineLimit + 1)
+    }
+
     func testEachProviderGetsItsOwnRequest() throws {
         let messages = [Message(role: "user", text: "Hi"), Message(role: "assistant", text: "Hello"), Message(role: "user", text: "Bye")]
         let openAI = try client(.openAI).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: nil), messages: messages, instructions: "Be kind.")

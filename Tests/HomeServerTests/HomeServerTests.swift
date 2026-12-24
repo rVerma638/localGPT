@@ -61,10 +61,10 @@ private actor FakeProvider {
     }
 }
 
-/// A browser-like caller that keeps the session cookie and remembers every byte it was sent.
+/// A browser-like caller that keeps the session and remembers every byte it was sent.
 private final class Browser {
     let client: any TestClientProtocol
-    var cookie: String?
+    var session: String?
     var received = ""
 
     init(_ client: any TestClientProtocol) { self.client = client }
@@ -73,15 +73,17 @@ private final class Browser {
     func call(_ method: HTTPRequest.Method, _ path: String, _ body: [String: Any]? = nil, origin: String? = "http://localhost",
               expect status: Int = 200) async throws -> Any? {
         var headers = HTTPFields()
-        if let cookie { headers[.cookie] = cookie }
+        if let session { headers[.authorization] = "Bearer " + session }
         if method != .get, let origin { headers[.origin] = origin }
         if body != nil { headers[.contentType] = "application/json" }
         let data = try body.map { ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: $0)) }
         let response = try await client.execute(uri: path, method: method, headers: headers, body: data) { $0 }
         received += String(buffer: response.body) + response.headers.map(\.description).joined()
         XCTAssertEqual(Int(response.status.code), status, "\(method) \(path): \(String(buffer: response.body))")
-        if let set = response.headers[.setCookie] { cookie = String(set.prefix { $0 != ";" }) }
-        return try? JSONSerialization.jsonObject(with: Data(response.body.readableBytesView))
+        XCTAssertNil(response.headers[.setCookie], "browsers send cookies to every port of a host")
+        let object = try? JSONSerialization.jsonObject(with: Data(response.body.readableBytesView))
+        if let started = (object as? [String: Any])?["session"] as? String { session = started }
+        return object
     }
 
     func object(_ method: HTTPRequest.Method, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
@@ -153,10 +155,10 @@ final class HomeServerTests: XCTestCase {
         try await server.application().test(.router) { client in
             let owner = Browser(client)
             try await self.setUp(owner, server)
-            let cookie = owner.cookie
+            let session = owner.session
             try await owner.call(.get, "/api/chats")
-            try await owner.call(.delete, "/api/session")
-            owner.cookie = cookie
+            try await owner.call(.delete, "/api/session", expect: 204)
+            owner.session = session
             try await owner.call(.get, "/api/chats", expect: 401)
 
             let other = Browser(client)
@@ -270,7 +272,7 @@ final class HomeServerTests: XCTestCase {
 
             // Two pages can follow the same reply, and one that joins late still gets all of it.
             try await browser.call(.post, "/api/messages", ["chat": id, "text": "please wait again"])
-            async let follower = browser.client.execute(uri: "/api/chats/\(id)/reply", method: .get, headers: [.cookie: browser.cookie ?? ""]) { $0 }
+            async let follower = browser.client.execute(uri: "/api/chats/\(id)/reply", method: .get, headers: [.authorization: "Bearer " + (browser.session ?? "")]) { $0 }
             try await Task.sleep(for: .milliseconds(200))
             await fake.release()
             let stream = String(buffer: try await follower.body)
@@ -292,6 +294,44 @@ final class HomeServerTests: XCTestCase {
         }
     }
 
+    func testAChatNeverMovesToAnotherAddress() async throws {
+        let second = FakeProvider()
+        try await Application(router: second.router()).test(.live) { other in
+            let address = "http://localhost:\(try XCTUnwrap(other.port))/v1"
+            try await self.withHome { browser, _, first, provider in
+                let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Private history"])
+                let id = try XCTUnwrap(chat["id"] as? String)
+                _ = try await browser.finishedReply(in: id)
+                try await browser.call(.patch, "/api/admin/providers/\(provider)", ["address": address, "key": secret], expect: 400)
+                try await browser.call(.post, "/api/messages", ["chat": id, "text": "Second"])
+                _ = try await browser.finishedReply(in: id)
+                let atFirst = await first.requests.count
+                XCTAssertEqual(atFirst, 2)
+
+                // Moving means adding the address as a new provider. The old chat does not follow.
+                let added = try await browser.object(.post, "/api/admin/providers",
+                                                     ["name": "Fake", "kind": "compatible", "address": address, "key": secret])
+                try await browser.call(.put, "/api/admin/providers/\(try XCTUnwrap(added["id"] as? String))/models", ["model": "small", "enabled": true])
+                try await browser.call(.delete, "/api/admin/providers/\(provider)", expect: 204)
+                try await browser.call(.post, "/api/messages", ["chat": id, "text": "Third"], expect: 404)
+                let atSecond = await second.requests
+                XCTAssertEqual(atSecond, [])
+            }
+        }
+    }
+
+    func testACookieCannotSignIn() async throws {
+        try await withHome { browser, _, _, _ in
+            let session = try XCTUnwrap(browser.session)
+            for path in ["/api/chats", "/api/models", "/api/admin/providers"] {
+                for name in ["localgpt_home", "session"] {
+                    let status = try await browser.client.execute(uri: path, method: .get, headers: [.cookie: "\(name)=\(session)"]) { $0.status }
+                    XCTAssertEqual(status, .unauthorized, path)
+                }
+            }
+        }
+    }
+
     func testTheKeyNeverLeavesTheServer() async throws {
         try await withHome { browser, _, fake, provider in
             let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please fail"])
@@ -301,8 +341,6 @@ final class HomeServerTests: XCTestCase {
             try await browser.call(.post, "/api/admin/providers/\(provider)/refresh", [:])
             // A wrong key is refused, and the saved one stays.
             try await browser.call(.patch, "/api/admin/providers/\(provider)", ["key": "another-wrong-key"], expect: 400)
-            // A new address needs the key again, so it cannot be used to collect the saved one.
-            try await browser.call(.patch, "/api/admin/providers/\(provider)", ["address": "https://evil.example/v1"], expect: 400)
             XCTAssertFalse(browser.received.contains(secret))
             XCTAssertTrue(browser.received.contains(#""keyEnding":"-7Q2""#))
             let bodies = await fake.requests.joined()
@@ -359,7 +397,7 @@ final class HomeServerTests: XCTestCase {
             _ = try await browser.finishedReply(in: id)
             let member = try server.store.addAccount(name: "Kim", role: .member)
             let other = Browser(browser.client)
-            other.cookie = HomeServer.cookie + "=" + (try server.store.createSession(for: member))
+            other.session = try server.store.createSession(for: member)
             try await other.call(.get, "/api/models")
             try await other.call(.get, "/api/admin/providers", expect: 403)
             try await other.call(.delete, "/api/admin/providers/\(provider)", expect: 403)

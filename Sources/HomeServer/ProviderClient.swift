@@ -46,22 +46,30 @@ enum ProviderFailure: LocalizedError, Equatable {
 
 /// Splits a byte stream into server-sent event payloads. Chunks can end anywhere, even inside a character.
 struct EventParser {
-    private static let limit = 4 * 1024 * 1024
+    /// Limits for one event, counting every line of it.
+    static let byteLimit = 4 * 1024 * 1024
+    static let lineLimit = 10_000
     private var line: [UInt8] = []
     private var data: [String] = []
+    private var bytesSeen = 0
+    private var linesSeen = 0
 
     mutating func feed(_ bytes: Data) throws -> [String] {
         var events: [String] = []
         for byte in bytes {
+            bytesSeen += 1
+            guard bytesSeen <= Self.byteLimit else { throw ProviderFailure.format }
             guard byte == 0x0A else {
                 line.append(byte)
-                guard line.count <= Self.limit else { throw ProviderFailure.format }
                 continue
             }
+            linesSeen += 1
+            guard linesSeen <= Self.lineLimit else { throw ProviderFailure.format }
             if line.last == 0x0D { line.removeLast() }
             if line.isEmpty {
                 if !data.isEmpty { events.append(data.joined(separator: "\n")) }
                 data = []
+                (bytesSeen, linesSeen) = (0, 0)
             } else if line.starts(with: Array("data:".utf8)) {
                 let value = line.dropFirst(5)
                 data.append(String(decoding: value.first == 0x20 ? value.dropFirst() : value, as: UTF8.self))

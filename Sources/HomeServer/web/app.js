@@ -12,19 +12,26 @@ function h(tag, props = {}, ...children) {
   return node;
 }
 
-async function api(method, path, body) {
+// The session lives in this page's own storage and is sent by hand. Other servers on this Mac can't read it.
+const session = {
+  headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
+  start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
+  end() { localStorage.removeItem("session"); state.account = null; },
+};
+
+async function api(method, path, body, headers = session.headers()) {
   let response;
   try {
     response = await fetch("/api" + path, {
       method,
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac.");
   }
   if (response.status === 401 && path !== "/session" && state.account) {
-    state.account = null;
+    session.end();
     signIn("You’ve been signed out. Sign in to continue.");
   }
   const data = response.status === 204 ? null : await response.json().catch(() => null);
@@ -53,7 +60,6 @@ function gate(title, intro, fields, action, submit) {
       }
     },
   }, fields, problem, button);
-  document.title = title + " · localGPT Home";
   root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), h("p", { className: "quiet" }, intro), form)));
   form.querySelector("input")?.focus();
 }
@@ -72,7 +78,7 @@ function setUp(code) {
     field("Password again", { name: "again", type: "password", autocomplete: "new-password" }),
   ], "Create account", async ({ name, password, again }) => {
     if (password !== again) throw new Error("The two passwords don’t match.");
-    state.account = (await api("POST", "/setup", { code, name, password })).account;
+    session.start(await api("POST", "/setup", { code, name, password }));
     history.replaceState(null, "", "/");
     await openHome();
   });
@@ -83,7 +89,7 @@ function signIn(intro = "Use the name and password for this home.") {
     field("Name", { name: "name", autocomplete: "username", maxLength: 60 }),
     field("Password", { name: "password", type: "password", autocomplete: "current-password" }),
   ], "Sign in", async (form) => {
-    state.account = (await api("POST", "/session", form)).account;
+    session.start(await api("POST", "/session", form));
     await openHome();
   });
 }
@@ -114,10 +120,30 @@ async function openHome() {
   else await openChat(null);
 }
 
-async function leave() {
+function leave() {
+  opening++;
   state.reply?.abort();
-  await api("DELETE", "/session").catch(() => {});
-  state.account = null;
+  // Kept until the server confirms, so a sign-out that fails can be finished later, even after a restart.
+  localStorage.setItem("signingOut", localStorage.getItem("session") ?? "");
+  session.end();
+  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map() });
+  finishLeaving();
+}
+
+/// Shows no private content. Signing in is offered only once the server has ended the old session.
+async function finishLeaving() {
+  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), ...content)));
+  page("Signing out…");
+  try {
+    await api("DELETE", "/session", undefined, { Authorization: "Bearer " + localStorage.getItem("signingOut") });
+  } catch (error) {
+    const again = h("button", { type: "button", className: "main", onclick: finishLeaving }, "Try again");
+    page("Sign-out isn’t finished", h("p", { role: "alert" }, error.message),
+      h("p", { className: "quiet" }, "Your chats are hidden in this browser, but the home server hasn’t confirmed that your session has ended."), again);
+    again.focus();
+    return;
+  }
+  localStorage.removeItem("signingOut");
   signIn();
 }
 
@@ -129,8 +155,8 @@ function drawList(current) {
   document.getElementById("admin")?.setAttribute("aria-current", String(current === "admin"));
 }
 
+/// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
-  document.title = title + " · localGPT Home";
   main.replaceChildren(h("header", {},
     h("button", { type: "button", className: "menu", onclick: () => frame.classList.add("open") }, "Menu"),
     h("h2", {}, title), detail && h("span", { className: "quiet" }, detail), actions), ...content);
@@ -260,7 +286,7 @@ async function openChat(id) {
       if (stay) toEnd();
     };
     try {
-      const response = await fetch(`/api/chats/${chat}/reply`, { signal: connection.signal });
+      const response = await fetch(`/api/chats/${chat}/reply`, { signal: connection.signal, headers: session.headers() });
       if (response.status === 200) {
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         let buffer = "";
@@ -594,9 +620,13 @@ function instructionsSection(text) {
 
 // Start
 
-try {
+// Another tab signed in or out.
+addEventListener("storage", (event) => { if (event.key === "session" || event.key === null) location.reload(); });
+
+if (localStorage.getItem("signingOut") !== null) await finishLeaving();
+else try {
   const { needsSetup, account } = await api("GET", "/state");
-  state.account = account;
+  if (account) state.account = account; else session.end();
   if (needsSetup) setUp(new URLSearchParams(location.hash.slice(1)).get("setup"));
   else {
     if (location.hash) history.replaceState(null, "", "/");

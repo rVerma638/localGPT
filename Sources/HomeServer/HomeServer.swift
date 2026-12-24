@@ -87,10 +87,15 @@ public final class HomeServer: Sendable {
 
     // MARK: Accounts
 
-    static let cookie = "localgpt_home"
+    /// The page keeps the session and sends it itself. A cookie would also go to other servers on this Mac,
+    /// because browsers share cookies between ports.
+    private static func session(_ request: Request) -> String? {
+        guard let value = request.headers[.authorization], value.hasPrefix("Bearer ") else { return nil }
+        return String(value.dropFirst(7))
+    }
 
     private func account(_ request: Request) throws -> Account {
-        guard let token = request.cookies[Self.cookie]?.value, let account = try store.account(session: token) else {
+        guard let token = Self.session(request), let account = try store.account(session: token) else {
             throw HomeError.signIn
         }
         return account
@@ -103,11 +108,12 @@ public final class HomeServer: Sendable {
     }
 
     private func signedIn(_ account: Account) throws -> Response {
-        var response = try Self.json(State(needsSetup: false, account: account))
-        response.setCookie(Cookie(name: Self.cookie, value: try store.createSession(for: account),
-                                  maxAge: Int(HomeStore.sessionLifetime), path: "/", secure: false, httpOnly: true,
-                                  sameSite: .strict))
-        return response
+        try Self.json(SignedIn(account: account, session: try store.createSession(for: account)))
+    }
+
+    private struct SignedIn: Encodable {
+        let account: Account
+        let session: String
     }
 
     private struct State: Encodable {
@@ -156,11 +162,8 @@ public final class HomeServer: Sendable {
             return try self.signedIn(account)
         }
         router.delete("/api/session") { request, _ in
-            if let token = request.cookies[Self.cookie]?.value { try self.store.endSession(token) }
-            var response = try Self.json(State(needsSetup: false, account: nil))
-            response.setCookie(Cookie(name: Self.cookie, value: "", maxAge: 0, path: "/", secure: false, httpOnly: true,
-                                      sameSite: .strict))
-            return response
+            if let token = Self.session(request) { try self.store.endSession(token) }
+            return Response(status: .noContent)
         }
     }
 
@@ -215,14 +218,14 @@ public final class HomeServer: Sendable {
             _ = try self.admin(request)
             let old = try self.store.provider(try Self.id(context))
             let form = try await Self.body(Change.self, request)
-            let address = try form.address.map { try ProviderRules.address($0, kind: old.kind) } ?? old.address
-            // Otherwise a changed address could be used to read a saved key.
-            guard address == old.address || form.key != nil else {
-                throw HomeError.invalid("Enter the key again when you change the address.")
+            // Chats belong to a provider, so a new address would receive their history. It has to be a new provider.
+            guard form.address == nil else {
+                throw HomeError.invalid("A provider’s address can’t be changed. Add the new address as another provider.")
             }
             let provider = Provider(id: old.id, name: try form.name.map(ProviderRules.name) ?? old.name, kind: old.kind,
-                                    address: address, key: try form.key.map { try ProviderRules.key($0, address: address) } ?? old.key)
-            if provider.key != old.key || provider.address != old.address {
+                                    address: old.address,
+                                    key: try form.key.map { try ProviderRules.key($0, address: old.address) } ?? old.key)
+            if provider.key != old.key {
                 let models = try await self.listModels(provider)
                 try self.store.replace(old, with: provider)
                 try self.store.refresh(models, of: provider.id)

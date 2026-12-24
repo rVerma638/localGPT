@@ -49,7 +49,7 @@ extension Data {
         SymmetricKey(size: SymmetricKeySize(bitCount: count * 8)).withUnsafeBytes { Data($0) }
     }
 
-    /// Text that is safe in a link or a cookie.
+    /// Text that is safe in a link or a header.
     var token: String {
         base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
