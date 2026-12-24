@@ -195,9 +195,10 @@ async function openChat(id) {
   });
   const fit = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + 2 + "px"; };
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
-    h("option", { value: index }, model.label + " · " + model.provider)));
+    h("option", { value: index }, model.label + " · " + model.provider + (model.notFound ? " (not found last time)" : ""))));
   const remembered = state.models.findIndex((model) => model.providerID + model.model === localStorage.getItem("model"));
-  if (remembered >= 0) picker.value = remembered;
+  const first = state.models[remembered]?.notFound === false ? remembered : state.models.findIndex((model) => !model.notFound);
+  if (first >= 0) picker.value = first;
   picker.addEventListener("change", () => {
     const model = state.models[picker.value];
     localStorage.setItem("model", model.providerID + model.model);
@@ -319,14 +320,27 @@ async function openChat(id) {
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note }));
+    if (ending.state === "failed") await offerAnother(chat);
+    if (turn !== opening) return;
     if (stay) toEnd();
     state.reply = null;
     update();
   };
 
+  /// After the provider couldn't find the model. This chat keeps its model, and nothing is sent again.
+  const showAnother = () => column.append(h("p", {}, h("button", { type: "button", onclick: async () => {
+    state.models = await api("GET", "/models").catch(() => state.models);
+    openChat(null);
+  } }, "New chat with another model")));
+  const offerAnother = async (chat) => {
+    const latest = await api("GET", "/chats/" + chat).catch(() => null);
+    if (latest?.notFound && turn === opening) showAnother();
+  };
+
   if (saved) {
     const pending = saved.messages.at(-1)?.state === "pending";
     column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map(bubble));
+    if (saved.notFound && !pending && saved.messages.at(-1)?.state === "failed") showAnother();
     heading();
     toEnd();
     if (pending) follow(id, new AbortController());
@@ -536,12 +550,22 @@ function providerSection(provider, changed) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const count = h("span", { className: "quiet" });
   const models = h("ul", { className: "models" });
+  let all = false;
+  const more = h("button", { type: "button", className: "plain", onclick: () => { all = true; draw(); } });
+  const hint = h("span", { className: "quiet" });
   const search = h("input", { type: "search", placeholder: "Find a model", "aria-label": "Find a model from " + provider.name, oninput: () => draw() });
   const path = "/admin/providers/" + provider.id;
   const take = async (next) => { provider = next; draw(); await changed(next); };
   const draw = () => {
     const wanted = search.value.trim().toLowerCase();
-    const found = provider.models.filter((model) => (model.label + " " + model.id).toLowerCase().includes(wanted));
+    const likely = (model) => model.enabled || (provider.documented?.length ? provider.documented.includes(model.id) : model.canChat);
+    const matching = provider.models.filter((model) => (model.label + " " + model.id).toLowerCase().includes(wanted));
+    const found = wanted || all ? matching : matching.filter(likely);
+    const hidden = matching.length - found.length;
+    more.hidden = !hidden;
+    more.textContent = `Show ${hidden} more`;
+    hint.hidden = !hidden;
+    hint.textContent = provider.documented?.length ? "Showing models that NVIDIA documents for chat." : "Models that aren’t for chat are hidden.";
     found.sort((a, b) => b.enabled - a.enabled || b.canChat - a.canChat);
     count.textContent = `${provider.models.filter((model) => model.enabled).length} of ${provider.models.length} models on`;
     models.replaceChildren(...found.slice(0, 200).map((model) => h("li", {}, h("label", {},
@@ -599,7 +623,7 @@ function providerSection(provider, changed) {
     h("div", { className: "head" }, h("h2", {}, provider.name), h("div", { className: "row" }, refresh,
       h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key"), remove)),
     ending, keyForm, problem,
-    h("div", { className: "row" }, count), search, models);
+    h("div", { className: "row" }, count), search, models, h("div", { className: "row" }, hint, more));
 }
 
 /// What the family should know before turning a model on. A model that has answered here needs no note.
@@ -608,7 +632,7 @@ function about(model) {
   return [
     model.source === "manual" && "Added by hand",
     model.source === "dropped" && "No longer in the provider’s list",
-    !model.answered && "Not tried yet",
+    ["Not tried yet", null, "Not found when last used"][model.trial],
   ].filter(Boolean).join(" · ");
 }
 

@@ -32,7 +32,7 @@ enum ProviderFailure: LocalizedError, Equatable {
         switch self {
         case .key: return "The provider didn’t accept the key, or the key can’t use this model. An admin can check it in Providers and models."
         case .limit: return "The provider’s rate or spending limit was reached. Wait a moment, or check the account’s billing."
-        case .model: return "The provider doesn’t offer this at the saved address. An admin can check the model and address in Providers and models."
+        case .model: return "The provider couldn’t find this model. A model can be listed without being available to your account. Nothing was retried."
         case .rejected: return "The provider rejected the request. The chat may be too long for this model, or the model may not support chat."
         case .tooLong: return "This chat is too long to send. Start a new chat."
         case .refused: return "The model declined to answer. Try rephrasing, or start a new chat."

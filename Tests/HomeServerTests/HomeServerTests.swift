@@ -42,6 +42,7 @@ private actor FakeProvider {
             var request = request
             let body = String(buffer: try await request.collectBody(upTo: 1_000_000))
             await self.record(body)
+            if body.contains("please miss") { return Response(status: .notFound) }
             if body.contains("please fail") {
                 return Response(status: .tooManyRequests, body: .init(byteBuffer: ByteBuffer(string: "quota for " + secret)))
             }
@@ -342,7 +343,8 @@ final class HomeServerTests: XCTestCase {
                 let view = try await browser.object(method, path, body)
                 let list = try XCTUnwrap(view["models"] as? [[String: Any]])
                 return Dictionary(uniqueKeysWithValues: list.map { model in
-                    let marks = ["enabled", "canChat", "answered"].filter { model[$0] as? Bool == true }
+                    let marks = ["enabled", "canChat"].filter { model[$0] as? Bool == true }
+                        + (model["trial"] as? Int == 1 ? ["answered"] : [])
                     return (model["id"] as? String ?? "", ([model["source"] as? String ?? ""] + marks).joined(separator: " "))
                 })
             }
@@ -363,6 +365,28 @@ final class HomeServerTests: XCTestCase {
             found = try await models(.post, path + "/refresh", [:])
             XCTAssertEqual(found["small"], "listed enabled canChat answered")
             XCTAssertEqual(found["typed-in"], "listed enabled canChat")
+        }
+    }
+
+    func testAModelThatIsNotFound() async throws {
+        try await withHome { browser, _, fake, provider in
+            let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please miss"])
+            let id = try XCTUnwrap(chat["id"] as? String)
+            let reply = try await browser.finishedReply(in: id)
+            XCTAssertEqual(reply["state"] as? String, "failed")
+            let saved = try await browser.object(.get, "/api/chats/\(id)")
+            XCTAssertEqual(saved["notFound"] as? Bool, true)
+            XCTAssertEqual((saved["chat"] as? [String: Any])?["model"] as? String, "small")
+            let choices = try await browser.call(.get, "/api/models") as? [[String: Any]]
+            XCTAssertEqual(choices?.map { $0["notFound"] as? Bool }, [true])
+            let sent = await fake.requests.count
+            XCTAssertEqual(sent, 1, "a failed question must not be sent again")
+
+            // A later reply clears the mark.
+            let next = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Hi"])
+            _ = try await browser.finishedReply(in: try XCTUnwrap(next["id"] as? String))
+            let after = try await browser.call(.get, "/api/models") as? [[String: Any]]
+            XCTAssertEqual(after?.map { $0["notFound"] as? Bool }, [false])
         }
     }
 

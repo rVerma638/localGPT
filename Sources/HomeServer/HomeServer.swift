@@ -177,11 +177,16 @@ public final class HomeServer: Sendable {
         let address: String
         let keyEnding: String
         let models: [ProviderModel]
+        /// IDs to show first, when the provider documents which of its models chat.
+        let documented: [String]?
     }
 
     private func view(_ provider: Provider) throws -> ProviderView {
-        ProviderView(id: provider.id, name: provider.name, kind: provider.kind, address: provider.address.absoluteString,
-                     keyEnding: String(provider.key.suffix(4)), models: try store.models(of: provider.id))
+        let models = try store.models(of: provider.id)
+        let documented = NvidiaCatalog.covers(provider.address)
+            ? models.map(\.id).filter(NvidiaCatalog.chatModels.contains) : nil
+        return ProviderView(id: provider.id, name: provider.name, kind: provider.kind, address: provider.address.absoluteString,
+                     keyEnding: String(provider.key.suffix(4)), models: models, documented: documented)
     }
 
     private func addProviders(to router: Router<BasicRequestContext>) {
@@ -300,6 +305,8 @@ public final class HomeServer: Sendable {
         let provider: String
         let model: String
         let label: String
+        /// The provider had no such model when a chat last used it.
+        let notFound: Bool
     }
 
     private struct ChatView: Encodable {
@@ -307,6 +314,7 @@ public final class HomeServer: Sendable {
         let messages: [ChatMessage]
         /// False when the chat's provider or model is no longer offered.
         let available: Bool
+        let notFound: Bool
     }
 
     private func usable(_ provider: UUID, _ model: String) throws -> (Provider, ProviderModel)? {
@@ -320,7 +328,8 @@ public final class HomeServer: Sendable {
             _ = try self.account(request)
             return try Self.json(try self.store.providers().flatMap { provider in
                 try self.store.models(of: provider.id).filter(\.enabled).map {
-                    Choice(providerID: provider.id, provider: provider.name, model: $0.id, label: $0.label)
+                    Choice(providerID: provider.id, provider: provider.name, model: $0.id, label: $0.label,
+                           notFound: $0.trial == .notFound)
                 }
             })
         }
@@ -330,8 +339,9 @@ public final class HomeServer: Sendable {
         router.get("/api/chats/:id") { request, context in
             let chats = try self.store.chats(of: try self.account(request))
             let chat = try chats.chat(try Self.id(context))
+            let model = try self.usable(chat.providerID, chat.model)?.1
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
-                                          available: try self.usable(chat.providerID, chat.model) != nil))
+                                          available: model != nil, notFound: model?.trial == .notFound))
         }
         router.delete("/api/chats/:id") { request, context in
             let chats = try self.store.chats(of: try self.account(request))
@@ -369,7 +379,7 @@ public final class HomeServer: Sendable {
                 return try Self.json(try await self.replies.start(
                     person: account.id, store: chats, chat: chat?.id, prompt: text,
                     client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    onDone: { try? self.store.markAnswered(choice.id, of: chosen.id) }))
+                    onTrial: { try? self.store.record($0, for: choice.id, of: chosen.id) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
             }

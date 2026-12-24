@@ -118,6 +118,13 @@ final class ProviderClientTests: XCTestCase {
         }
     }
 
+    func testNvidiaChatModels() {
+        XCTAssertTrue(NvidiaCatalog.chatModels.allSatisfy { ProviderRules.canChat($0) && ProviderRules.validModel($0) })
+        XCTAssertFalse(NvidiaCatalog.chatModels.contains("nvidia/embed-qa-4"))
+        XCTAssertTrue(NvidiaCatalog.covers(URL(string: "https://integrate.api.nvidia.com/v1")!))
+        XCTAssertFalse(NvidiaCatalog.covers(URL(string: "https://integrate.api.nvidia.com.evil.example/v1")!))
+    }
+
     func testModelList() throws {
         let models = try ProviderClient.models(Data(#"{"data":[{"id":"a","display_name":"Model A","max_tokens":64000},{"id":"b"},{"id":"b"},{"id":"bad id"}]}"#.utf8))
         XCTAssertEqual(models, [ProviderModel(id: "a", label: "Model A", maxOutput: 64000), ProviderModel(id: "b", label: "b", maxOutput: nil)])

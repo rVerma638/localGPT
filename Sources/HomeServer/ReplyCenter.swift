@@ -28,7 +28,7 @@ actor ReplyCenter {
 
     /// Saves the question, then sends it once. `chat` is created by the caller only after the limits pass.
     func start(person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
-               model: ProviderModel, instructions: String, onDone: @escaping @Sendable () -> Void = {}) throws -> ChatSummary {
+               model: ProviderModel, instructions: String, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
         if let existing, running[existing] != nil {
             throw HomeError.busy("Wait for the current reply to finish, or stop it.")
         }
@@ -63,10 +63,11 @@ actor ReplyCenter {
                 try Task.checkCancellation()
                 guard let ending else { throw ProviderFailure.interrupted }
                 let empty = running[chat.id]?.text.isEmpty != false
-                if !empty { onDone() }
+                if !empty { onTrial(.answered) }
                 finish(chat.id, reply, empty ? .failed : .done, note: empty ? "The model sent an empty reply." : ending)
             } catch {
                 let failure = error as? ProviderFailure ?? .interrupted
+                if failure == .model { onTrial(.notFound) }
                 finish(chat.id, reply, .failed, note: failure.localizedDescription)
             }
         }

@@ -32,6 +32,12 @@ struct ProviderModel: Encodable, Equatable {
         case listed, manual, dropped
     }
 
+    /// What happened when a chat last used the model. Being listed does not show that a model can chat or that
+    /// the account may use it.
+    enum Trial: Int, Encodable {
+        case untried, answered, notFound
+    }
+
     let id: String
     let label: String
     let maxOutput: Int?
@@ -39,8 +45,7 @@ struct ProviderModel: Encodable, Equatable {
     var source = Source.listed
     /// False for kinds that are known not to chat, such as embedding models.
     var canChat = true
-    /// It has completed a reply here. Being listed does not show that a model can chat or that the account may use it.
-    var answered = false
+    var trial = Trial.untried
 }
 
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
@@ -255,7 +260,7 @@ final class HomeStore: @unchecked Sendable {
                 let canChat = ProviderRules.canChat($0.text(0))
                 return ProviderModel(id: $0.text(0), label: $0.text(1), maxOutput: $0.int(2) > 0 ? $0.int(2) : nil,
                                      enabled: $0.int(3) == 1 && canChat, source: .init(rawValue: $0.text(4)) ?? .listed,
-                                     canChat: canChat, answered: $0.int(5) == 1)
+                                     canChat: canChat, trial: .init(rawValue: $0.int(5)) ?? .untried)
             }
         }
     }
@@ -282,11 +287,11 @@ final class HomeStore: @unchecked Sendable {
         }
     }
 
-    /// Notes that a model has completed a reply.
-    func markAnswered(_ id: String, of provider: UUID) throws {
+    /// The `answered` column holds the trial's number.
+    func record(_ trial: ProviderModel.Trial, for id: String, of provider: UUID) throws {
         try db.locked {
-            try db.execute("UPDATE model SET answered = 1 WHERE provider_id = ? AND id = ?",
-                           [.text(provider.uuidString), .text(id)])
+            try db.execute("UPDATE model SET answered = ? WHERE provider_id = ? AND id = ?",
+                           [.int(trial.rawValue), .text(provider.uuidString), .text(id)])
         }
     }
 
