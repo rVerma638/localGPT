@@ -46,7 +46,7 @@ extension HomeServer {
     static let lost = HomeError.missing("A file or fact in this chat was removed, so nothing was sent. Start a new chat to continue.")
 
     /// Child accounts wait for parental controls, here as in chat.
-    private func reader(_ request: Request) throws -> Account {
+    func reader(_ request: Request) throws -> Account {
         let account = try account(request)
         guard account.role.canChat else { throw HomeError.childChat }
         return account

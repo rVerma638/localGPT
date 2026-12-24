@@ -225,7 +225,7 @@ final class PeopleTests: HomeTestCase {
             try store.db.locked {
                 try store.db.execute("""
                 PRAGMA foreign_keys = OFF;
-                DROP TABLE link; DROP TABLE usage; DROP TABLE allowance; DROP TABLE event;
+                DROP TABLE run; DROP TABLE schedule; DROP TABLE digest; DROP TABLE link; DROP TABLE usage; DROP TABLE allowance; DROP TABLE event;
                 DROP INDEX one_owner;
                 CREATE TABLE newer AS SELECT * FROM account;
                 DROP TABLE account;

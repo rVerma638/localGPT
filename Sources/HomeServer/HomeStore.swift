@@ -55,7 +55,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 5
+    private static let version = 6
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -150,6 +150,29 @@ final class HomeStore: @unchecked Sendable {
             }
             // Nothing changes in this file. Chats and files do, so an earlier build has to stop here.
             if current < 5 { try db.execute("PRAGMA user_version = 5") }
+            if current < 6 {
+                try db.transaction {
+                    try db.execute("""
+                    CREATE TABLE digest(
+                        id TEXT PRIMARY KEY NOT NULL, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL, files TEXT NOT NULL
+                    );
+                    CREATE TABLE schedule(
+                        id TEXT PRIMARY KEY NOT NULL, digest_id TEXT NOT NULL REFERENCES digest(id) ON DELETE CASCADE,
+                        timing TEXT NOT NULL, first INTEGER NOT NULL, processed INTEGER,
+                        state TEXT NOT NULL CHECK(state IN ('active', 'paused', 'stopped', 'done', 'missed', 'failed'))
+                    );
+                    CREATE TABLE run(
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                        schedule_id TEXT REFERENCES schedule(id) ON DELETE SET NULL, name TEXT NOT NULL,
+                        due INTEGER NOT NULL, finished INTEGER NOT NULL, files TEXT NOT NULL, citations TEXT NOT NULL,
+                        problem TEXT NOT NULL, UNIQUE(schedule_id, due)
+                    );
+                    CREATE INDEX run_person ON run(account_id, id);
+                    PRAGMA user_version = 6;
+                    """)
+                }
+            }
         }
     }
 

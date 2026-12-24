@@ -152,6 +152,12 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
 .reading .cited { background: var(--mine); }
 .reading img { width: 100%; border: 1px solid var(--line); }
 
+/* Digests */
+fieldset { border: 0; margin: 0; padding: 0; }
+legend { font-weight: 600; font-size: 14px; padding: 0; }
+.lines { margin: 8px 0 0; padding-left: 20px; }
+.files form.panel { margin-top: 12px; }
+
 /* Only the recovery page is ever printed. */
 @media print {
   html, body, #app, .frame, main, .scroll { display: block; height: auto; overflow: visible; }

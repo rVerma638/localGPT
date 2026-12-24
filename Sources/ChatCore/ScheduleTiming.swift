@@ -32,8 +32,14 @@ public enum ScheduleTiming: Codable, Equatable, Sendable {
               let minute = components.minute, (0...59).contains(minute) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
-        return calendar.nextDate(after: date, matching: components, matchingPolicy: .nextTime,
-                                 repeatedTimePolicy: .first)
+        func slot(after date: Date) -> Date? {
+            calendar.nextDate(after: date, matching: components, matchingPolicy: .nextTime, repeatedTimePolicy: .first)
+        }
+        guard let found = slot(after: date) else { return nil }
+        // When clocks go back an hour repeats, and some versions of Foundation return its second pass
+        // once the first is over. Only the first pass is a slot.
+        let earlier = slot(after: calendar.startOfDay(for: found).addingTimeInterval(-1))
+        return earlier.map { $0 < found } == true ? slot(after: found) : found
     }
 
     /// Use the same cursor for the next-run display and worker. Older missed

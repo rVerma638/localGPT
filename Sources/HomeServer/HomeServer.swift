@@ -75,6 +75,9 @@ public final class HomeServer: Sendable {
 
     /// Serves until the surrounding task is cancelled.
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
+        // Digests run here, so no browser or window needs to be open.
+        let schedules = Task(priority: .utility) { await self.runSchedules() }
+        defer { schedules.cancel() }
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
         } catch {
@@ -104,6 +107,7 @@ public final class HomeServer: Sendable {
         addBackup(to: router)
         addChats(to: router)
         addKnowledge(to: router)
+        addDigests(to: router)
         return router
     }
 

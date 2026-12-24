@@ -294,6 +294,14 @@ public final class Library: Sendable {
         }
     }
 
+    /// The passage that holds a line of a text.
+    package func ordinal(of id: UUID, line: Int) throws -> Int? {
+        try db.locked {
+            try db.rows("SELECT ordinal FROM passage WHERE source_id = ? AND first <= ? AND last >= ? ORDER BY ordinal LIMIT 1",
+                     [.text(id.uuidString), .int(line), .int(line)]) { $0.int(0) }.first
+        }
+    }
+
     public func passage(of id: UUID, ordinal: Int) throws -> Passage? {
         try db.locked {
             try db.rows("SELECT \(Self.columns) FROM passage p WHERE p.source_id = ? AND p.ordinal = ?",

@@ -2,6 +2,19 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 019 · Digests and schedules in Home
+
+**24 December 2026 · Step 6, on a branch, pending checks on the owner's Mac.**
+
+- **The same digests.** A digest covers up to four texts and picks out open checklist items, or first lines, with the rules from localGPT.app. The server makes it and sends nothing to a provider. Each person sees only their own.
+- **Several schedules.** localGPT.app allows one active schedule. In Home each person can have up to 20, once, daily or weekly, in the time zone of the browser that made them.
+- **One run per slot.** The result and the schedule's place are saved in one transaction, and only if the schedule hasn't moved meanwhile. A stop or crash at any point leaves a run either finished once or still to do. The lock from ADR 016 allows one server per data folder.
+- **Late runs.** After sleep or a restart, only the latest missed slot runs, and only within an hour. A single run missed by more is marked as missed.
+- **Clock changes.** A time that happens twice in one night runs once. This corrects `ScheduleTiming`, which localGPT.app shares.
+- **Results hold places, not words.** They store which lines were found, and the words are read from the file each time. Removing a file therefore removes its lines from earlier results. A schedule whose file is gone stops and says why.
+- **Restoring pauses schedules,** so two Macs with one backup don't both run them. Their owner starts them again.
+- **Not covered.** Digests written by a model, notifications, waking the Mac, and importing schedules from localGPT.app, which is step 7. home.v1.db moves to version 6, one way.
+
 ## ADR 018 · Knowledge in Home
 
 **24 December 2026 · Step 5, on a branch, pending checks on the owner's Mac.**
