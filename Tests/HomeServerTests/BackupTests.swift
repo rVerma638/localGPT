@@ -39,6 +39,8 @@ final class BackupTests: HomeTestCase {
             chatID = try XCTUnwrap(chat["id"] as? String)
             _ = try await kim.finishedReply(in: chatID)
             link = try await owner.invite("Robin")
+            try await kim.add("Diary.txt", Data("The heron came back.".utf8))
+            try await owner.add("House.txt", Data("The heron pond needs a net.".utf8), shared: true)
             _ = try await self.download(owner, expect: 409)
             _ = try await self.download(kim, expect: 403)
             try await kim.call(.post, "/api/backup/code", ["current": "a family password"], expect: 403)
@@ -55,7 +57,7 @@ final class BackupTests: HomeTestCase {
             let left = try FileManager.default.contentsOfDirectory(atPath: self.folder.path).filter { !$0.hasSuffix(".db") }
             XCTAssertEqual(left, [], "the copies are removed")
         }
-        for text in [secret, "picnic", "Sam", code] { XCTAssertNil(backup.range(of: Data(text.utf8)), text) }
+        for text in [secret, "picnic", "Sam", "heron", code] { XCTAssertNil(backup.range(of: Data(text.utf8)), text) }
         XCTAssertNil(backup.range(of: key))
 
         try await checkOnNewMac(backup, code: code, chatID: chatID, oldSession: oldSession, link: link)
@@ -88,7 +90,11 @@ final class BackupTests: HomeTestCase {
             try await kim.call(.post, "/api/session", ["name": "Kim", "password": "a family password"])
             let chat = try await kim.object(.get, "/api/chats/\(chatID)")
             XCTAssertEqual((chat["messages"] as? [[String: Any]])?.map { $0["text"] as? String }, ["Remember the picnic", "Hello there"])
+            let found = try await kim.call(.post, "/api/files/search", ["text": "heron"]) as? [[String: Any]]
+            XCTAssertEqual(Set((found ?? []).compactMap { $0["title"] as? String }), ["Diary.txt", "House.txt"])
             try await owner.call(.post, "/api/session", ["name": "Sam", "password": "correct horse battery"])
+            let ownersFiles = try await owner.files()
+            XCTAssertEqual(Array(ownersFiles.keys), ["House.txt"])
             XCTAssertEqual(try server.store.providers().map(\.key), [secret])
             // A home with an owner is never replaced.
             let second = try await self.restore(client, backup, code: code, setup: server.setupCode)

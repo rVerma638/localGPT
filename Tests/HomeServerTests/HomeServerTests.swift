@@ -50,6 +50,7 @@ actor FakeProvider {
                 func send(_ text: String) async throws { try await writer.write(ByteBuffer(string: "data: " + text + "\n\n")) }
                 try await send(#"{"choices":[{"delta":{"content":"Hello "}}]}"#)
                 if body.contains("please wait") { await self.wait() }
+                if body.contains("please cite") { try await send(#"{"choices":[{"delta":{"content":"[S1] and [S9] "}}]}"#) }
                 if !body.contains("please drop") {
                     try await send(#"{"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}"#)
                     try await send(#"{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":2}}"#)
@@ -116,6 +117,24 @@ final class Browser {
         let view = try await object(.get, "/api/admin/people")
         let people = try XCTUnwrap(view["people"] as? [[String: Any]]).compactMap { $0["person"] as? [String: Any] }
         return Dictionary(uniqueKeysWithValues: people.map { ($0["name"] as? String ?? "", $0) })
+    }
+
+    /// Adds a file the way the page does and returns the list that follows.
+    @discardableResult
+    func add(_ name: String, _ content: Data, shared: Bool = false, expect status: Int = 200) async throws -> [String: Any] {
+        let response = try await client.execute(uri: "/api/files" + (shared ? "?shared=true" : ""), method: .post, headers: [
+            .authorization: "Bearer " + (session ?? ""), .origin: "http://localhost", .contentType: "application/octet-stream",
+            .init("X-File-Name")!: name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        ], body: ByteBuffer(bytes: content)) { $0 }
+        XCTAssertEqual(Int(response.status.code), status, String(buffer: response.body))
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: Any])
+    }
+
+    /// The IDs of the files and facts this person sees, by title.
+    func files() async throws -> [String: String] {
+        let view = try await object(.get, "/api/files")
+        let entries = try XCTUnwrap(view["files"] as? [[String: Any]]).compactMap { $0["entry"] as? [String: Any] }
+        return Dictionary(uniqueKeysWithValues: entries.map { ($0["title"] as? String ?? "", $0["id"] as? String ?? "") })
     }
 
     /// Waits for the saved reply, as a page does after its stream ends.

@@ -123,6 +123,35 @@ progress { width: 100%; height: 8px; accent-color: var(--tint); margin-bottom: 1
 .events { list-style: none; margin: 12px 0; padding: 0; }
 .events li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 9px 0; border-top: 1px solid var(--line); }
 
+/* Files and facts */
+button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--tint); text-align: left; text-decoration: underline; overflow-wrap: anywhere; }
+button.marker { min-height: 0; padding: 0 6px; margin: 0 2px; border-radius: 6px; font-size: 12px; line-height: 1.6; color: var(--tint); }
+.sources { list-style: none; font-size: 14px; }
+.message .sources { padding: 0; margin: 0 0 8px; }
+.files, .results { list-style: none; margin: 12px 0 0; padding: 0; }
+.files > li { padding: 10px 0; border-top: 1px solid var(--line); }
+.files small { display: block; color: var(--quiet); }
+.head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.head > :first-child { flex: 1 1 240px; }
+.check { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 400; }
+label.check > input { margin: 0; }
+.search { gap: 8px; margin-bottom: 24px; }
+.search .row { flex-wrap: nowrap; }
+.search button[type=submit], .compose .choices button, .compose .main { flex: none; }
+.picker { padding: 0 8px 8px; }
+.picker .models { max-height: 220px; }
+.picker .row { flex-wrap: wrap; }
+.picker p { margin: 0; }
+.compose .choices { justify-content: start; flex: 1; }
+.compose .choices button { font-size: 14px; white-space: nowrap; }
+dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--ink); }
+dialog::backdrop { background: rgb(0 0 0 / .4); }
+.reading { margin-top: 14px; }
+.reading section { padding: 10px 12px; border-radius: 10px; }
+.reading section p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading .cited { background: var(--mine); }
+.reading img { width: 100%; border: 1px solid var(--line); }
+
 /* Only the recovery page is ever printed. */
 @media print {
   html, body, #app, .frame, main, .scroll { display: block; height: auto; overflow: visible; }

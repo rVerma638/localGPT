@@ -2,6 +2,19 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 018 · Knowledge in Home
+
+**24 December 2026 · Step 5, on a branch, pending checks on the owner's Mac.**
+
+- **One library per person, and one shared.** Each is a separate encrypted file with a key of its own, using the library from localGPT.app. A search opens only the person's own library and the shared one, so it can't return, count or rank anyone else's text. Results from the two take turns, because scores from separate indexes can't be compared.
+- **Who changes what.** Everyone manages their own files and facts. Admins manage the shared ones. No page shows an admin another person's files.
+- **A chat keeps its files,** as it keeps its model. The server checks them again for every question. If one was removed, the chat can be read but not continued, because its earlier answers rest on a file someone took away.
+- **Only matching passages are sent,** up to 32 KB with each question, marked as untrusted text. When nothing matches, nothing is sent. A question about a single file uses its opening passages instead. They count toward the monthly limit like any message.
+- **Citations are checked.** A marker that matches no passage, or a reply without one, shows a warning. A citation opens the passage, and for a PDF a picture of the page, drawn by the server because browsers differ in opening a PDF at a page.
+- **Facts are chosen like files.** They are never sent unasked and never written by a model. A corrected fact keeps its place in chats, and the next question uses the new words. An old citation says that the fact has changed since.
+- **Backups include every library.** home.v1.db moves to version 5 and each chat file to version 2, one way.
+- **Not covered.** Scans, other file types, search by meaning, and importing from localGPT.app, which is step 7. The proposed "dream" process that would tidy knowledge in the background stays a proposal.
+
 ## ADR 017 · Limits, activity and backup
 
 **24 December 2026 · Step 3 except the demo model, on a branch, pending checks on the owner's Mac.**

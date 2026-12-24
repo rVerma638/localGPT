@@ -39,6 +39,11 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
         self.fingerprint = fingerprint
     }
 
+    /// The same source with new words, so chats that use it follow the correction.
+    package func keeping(_ id: UUID) -> KnowledgeSource {
+        KnowledgeSource(id: id, kind: kind, title: title, text: text, fingerprint: fingerprint)
+    }
+
     public enum InputError: LocalizedError {
         case size, title, text
 
