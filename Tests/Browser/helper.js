@@ -162,7 +162,9 @@ class Person {
 
   /// Fills in a provider that isn't on the list of known ones, and tests its key.
   async tryProvider(key) {
-    await this.page.getByRole("combobox", { name: /^Provider/ }).selectOption({ label: "Other (OpenAI-compatible)" });
+    const kinds = this.page.getByRole("combobox", { name: /^Provider/ });
+    const other = await kinds.getByRole("option", { name: /other/i }).textContent();
+    await kinds.selectOption({ label: other });
     await this.page.getByLabel("Name", { exact: true }).fill("Stand-in");
     await this.page.getByLabel("Web address").fill(this.home.provider.address);
     await this.page.getByLabel("API key", { exact: true }).fill(key);

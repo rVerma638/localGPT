@@ -24,7 +24,7 @@ workflow("A new owner adds a provider after a wrong key", async (home) => {
 });
 
 test("The test server refuses folders outside the temporary directory", () => {
-  for (const folder of [__dirname, "/", require("node:os").tmpdir(), "/tmp/../etc", "no-such-folder"]) {
+  for (const folder of ["/usr", "/", require("node:os").tmpdir(), "/tmp/../etc", "no-such-folder"]) {
     assert.equal(spawnSync(SERVER, [folder, "45871"], { timeout: 10_000 }).status, 64, folder);
   }
 });
