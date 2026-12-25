@@ -173,7 +173,16 @@ extension HomeStore {
         }
     }
 
-    func prepareBackup() throws -> PreparedBackup {
+    /// The largest file that a restore accepts.
+    static let backupLimit = 8 * 1024 * 1024 * 1024
+
+    /// Refuses to make a file that couldn't be restored.
+    func prepareBackup(limit: Int = backupLimit) throws -> PreparedBackup {
+        func check(_ size: Int) throws {
+            guard size <= limit else {
+                throw HomeError.busy("This home is larger than the \(limit >> 30) GB that a backup can hold, so no backup was made. Remove what is no longer needed, then try again.")
+            }
+        }
         guard let code = try db.locked({ try setting("backupCode") }) else {
             throw HomeError.busy("Make a backup code first.")
         }
@@ -190,6 +199,7 @@ extension HomeStore {
                 urls.append(copy)
                 files.append(.init(name: name, size: found.size, digest: found.digest))
                 size += found.size
+                try check(size)
             }
             // Accounts last, so a person who joins meanwhile is not listed without their chats.
             for person in try people() where FileManager.default.fileExists(atPath: folder.appendingPathComponent(Self.chatFile(person.id)).path) {
@@ -198,6 +208,7 @@ extension HomeStore {
             try add(db, Self.file)
             let contents = BackupFormat.Contents(key: mainKey.withUnsafeBytes { Data($0) }, made: Date(), files: files)
             let header = try BackupFormat.header(contents, code: code)
+            try check(header.count + size)
             return PreparedBackup(header: header, files: urls, size: header.count + size, folder: scratch)
         } catch {
             try? FileManager.default.removeItem(at: scratch)

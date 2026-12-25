@@ -25,13 +25,17 @@ actor ReplyCenter {
     }
 
     private var running: [UUID: Running] = [:]
+    /// Questions that were accepted lately, so one that a page sends again isn't sent to the provider again.
+    private var accepted: [(person: UUID, id: String, chat: UUID)] = []
+    private static let acceptedLimit = 500
 
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
 
-    /// Saves the question, then sends it once. `chat` is created by the caller only after the limits pass.
-    func start(person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
+    /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
+    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
                model: ProviderModel, instructions: String,
                bill: ReplyBill, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
+        if let id, let earlier = accepted.last(where: { $0.person == person && $0.id == id }) { return try store.chat(earlier.chat) }
         if let existing, running[existing] != nil {
             throw HomeError.busy("Wait for the current reply to finish, or stop it.")
         }
@@ -51,6 +55,7 @@ actor ReplyCenter {
             bill.settle(entry, .notServed)
             throw error
         }
+        if let id { accepted = accepted.suffix(Self.acceptedLimit - 1) + [(person, id, chat.id)] }
         running[chat.id] = Running(person: person, reply: reply, store: store, entry: entry, bill: bill)
         running[chat.id]?.task = Task {
             var served = false

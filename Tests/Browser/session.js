@@ -1,5 +1,6 @@
 // Checks that an answer which arrives after its person signed out never reaches the next person in the same tab,
-// and that a model which was turned off is never swapped for another one.
+// that a model which was turned off is never swapped for another one, and that slow or lost answers don't lose, hide
+// or repeat what someone did.
 //
 // It needs an empty localGPT Home with made-up data and Playwright:
 //   node Tests/Browser/session.js '<setup link from the app>'
@@ -10,10 +11,12 @@ const http = require('http');
 const url = process.argv[2],
   home = new URL('/', url).href;
 
-// A stand-in provider that answers at once.
+// A stand-in provider that answers at once and counts the questions.
+let sent = 0;
 const fake = http.createServer((request, response) => {
   request.resume().on('end', () => {
     if (request.url === '/v1/models') return response.end('{"data":[{"id":"family-large"},{"id":"family-small"}]}');
+    sent++;
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(
       'data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
@@ -173,6 +176,86 @@ async function api(session, method, path, body) {
   await held.release();
   check('a page opened during a slow start stays open', await button(page, 'Sign out other browsers').isVisible());
   check('and the chats are listed', (await listed(secret)) === 1);
+
+  page = await open();
+  await enter(page, 'Sam');
+  await ready(page);
+  held = await hold(page, 'POST', '/messages');
+  await page.getByLabel('Message', { exact: true }).fill('A question from before');
+  await page.keyboard.press('Enter');
+  await held.waiting;
+  await button(page, 'People').click();
+  await page.getByLabel('Name they').waitFor();
+  await held.release();
+  check('a late answer leaves the open page marked in the menu', ['true', 'page'].includes(await page.locator('#people').getAttribute('aria-current')));
+
+  await button(page, 'New chat').click();
+  await ready(page);
+  held = await hold(page, 'POST', '/messages');
+  await page.getByLabel('Message', { exact: true }).fill('A first question');
+  await page.keyboard.press('Enter');
+  await held.waiting;
+  await button(page, 'New chat').click();
+  await ready(page);
+  await page.getByLabel('Message', { exact: true }).fill('A second question');
+  await held.release();
+  await button(page, 'Your account').click();
+  await button(page, 'Sign out other browsers').waitFor();
+  await button(page, 'New chat').click();
+  await ready(page);
+  check('text typed in another new chat is kept', (await page.getByLabel('Message', { exact: true }).inputValue()) === 'A second question');
+
+  // The question arrives, but its answer is lost on the way back.
+  const before = sent;
+  let lost = false;
+  await page.route(home + 'api/messages', async (route) => {
+    if (lost) return route.fallback();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+  await page.getByLabel('Message', { exact: true }).fill('A second question');
+  await page.getByLabel('Message', { exact: true }).press('Enter');
+  await page.getByText('isn’t answering').waitFor();
+  await page.getByLabel('Message', { exact: true }).press('Enter');
+  await page.locator('main').getByText('Hello').waitFor();
+  check('a question sent again after a lost answer reaches the provider once', sent === before + 1);
+  check('and is in one chat', (await listed('A second question')) === 1);
+
+  held = await hold(page, 'DELETE', '/chats/*');
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete for good?', exact: true }).click();
+  await held.waiting;
+  await page.locator('nav .list').getByRole('button', { name: 'A first question', exact: true }).click();
+  await page.getByRole('heading', { name: 'A first question' }).waitFor();
+  await held.release();
+  check('a slow delete removes the right chat', (await listed('A second question')) === 0 && (await listed('A first question')) === 1);
+  check('and leaves the open one in view', await page.getByRole('heading', { name: 'A first question' }).isVisible());
+
+  // A backup is being prepared when its owner signs out.
+  await api(owner, 'POST', '/backup/code', { current: passwords.Sam });
+  page = await open();
+  await enter(page, 'Sam');
+  await ready(page);
+  let saved = 0;
+  page.on('download', () => saved++);
+  await button(page, 'Backup').click();
+  held = await hold(page, 'POST', '/backup');
+  await button(page, 'Download a backup').click();
+  await held.waiting;
+  await swap(page);
+  await held.release();
+  check('a backup is not saved after its owner signed out', !saved);
+
+  page = await open();
+  await page.route(home + 'api/chats', (route) => route.abort());
+  await enter(page, 'Sam');
+  await page.getByText('isn’t answering').waitFor({ timeout: 3000 }).catch(() => {});
+  check('a failed start says so', await page.getByText('isn’t answering').isVisible());
+  await page.unroute(home + 'api/chats');
+  await button(page, 'Try again').click({ timeout: 3000 }).catch(() => {});
+  await ready(page).catch(() => {});
+  check('and can be tried again', (await listed(secret)) === 1);
 
   // The chosen model is turned off while another one is on.
   await turn('family-small', true);
