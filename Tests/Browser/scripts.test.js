@@ -14,5 +14,6 @@ for (const script of scripts) {
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => { output += data; });
     const code = await new Promise((done) => child.on("close", done));
     assert.equal(code, 0, output);
+    for (const line of output.split("\n")) if (line.startsWith("note ")) console.log(`${script}: ${line}`);
   });
 }
