@@ -167,8 +167,9 @@ class Person {
     await kinds.selectOption({ label: other });
     await this.page.getByLabel("Name", { exact: true }).fill("Stand-in");
     await this.page.getByLabel("Web address").fill(this.home.provider.address);
-    await this.page.getByLabel("API key", { exact: true }).fill(key);
-    await this.button("Test and save").click();
+    const field = this.page.getByLabel("API key", { exact: true });
+    await field.fill(key);
+    await field.press("Enter");
   }
 
   async turnOnModel(name = /family[- ]large/i) {
