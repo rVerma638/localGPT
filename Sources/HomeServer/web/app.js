@@ -134,7 +134,8 @@ function gate(title, intro, fields, action, submit) {
         problem.hidden = false;
         button.disabled = false;
         button.textContent = action;
-        button.focus();
+        // A disabled button loses the keyboard's place. Someone still in a field keeps typing there.
+        if (document.activeElement === document.body) button.focus();
       }
     },
   }, fields, problem, button);
