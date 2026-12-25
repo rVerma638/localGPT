@@ -15,6 +15,7 @@ public final class HomeServer: Sendable {
     let replies = ReplyCenter()
     let signIns = SignInGuard()
     let imports = ImportDesk()
+    let modelTests = ModelTestDesk()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
@@ -239,7 +240,7 @@ public final class HomeServer: Sendable {
     // MARK: Providers
 
     /// What a browser may know about a provider. The key itself never leaves the server.
-    private struct ProviderView: Encodable {
+    struct ProviderView: Encodable {
         let id: UUID
         let name: String
         let kind: Provider.Kind
@@ -248,14 +249,19 @@ public final class HomeServer: Sendable {
         let models: [ProviderModel]
         /// IDs to show first, when the provider documents which of its models chat.
         let documented: [String]?
+        let health: ProviderHealth
+        /// Whether something has shown that the provider accepts the key. Many list their models to anyone.
+        let keyProven: Bool
     }
 
-    private func view(_ provider: Provider) throws -> ProviderView {
+    func view(_ provider: Provider) throws -> ProviderView {
         let models = try store.models(of: provider.id)
         let documented = NvidiaCatalog.covers(provider.address)
             ? models.map(\.id).filter(NvidiaCatalog.chatModels.contains) : nil
+        let health = try store.health(of: provider.id)
         return ProviderView(id: provider.id, name: provider.name, kind: provider.kind, address: provider.address.absoluteString,
-                     keyEnding: String(provider.key.suffix(4)), models: models, documented: documented)
+                     keyEnding: String(provider.key.suffix(4)), models: models, documented: documented,
+                     health: health, keyProven: health.provesKey(of: provider.kind))
     }
 
     private func addProviders(to router: Router<BasicRequestContext>) {
@@ -281,8 +287,10 @@ public final class HomeServer: Sendable {
             try self.store.add(provider)
             try self.store.record(.providerAdded, by: actor, provider.name)
             try self.store.refresh(models, of: provider.id)
+            try self.store.record(.listed, of: provider)
             return try Self.json(try self.view(provider))
         }
+        addModelTest(to: router)
 
         struct Change: Decodable {
             let name: String?
@@ -306,6 +314,7 @@ public final class HomeServer: Sendable {
                 try self.store.replace(old, with: provider)
                 try self.store.record(.keyReplaced, by: actor, provider.name)
                 try self.store.refresh(models, of: provider.id)
+                try self.store.record(.listed, of: provider)
             } else {
                 try self.store.replace(old, with: provider)
                 try self.store.record(.providerRenamed, by: try self.admin(request), provider.name, old.name)
@@ -322,18 +331,19 @@ public final class HomeServer: Sendable {
         router.post("/api/admin/providers/:id/refresh") { request, context in
             _ = try self.admin(request)
             let provider = try self.store.provider(try Self.id(context))
-            try self.store.refresh(try await self.listModels(provider), of: provider.id)
+            try self.store.refresh(try await self.listModels(provider, saved: true), of: provider.id)
+            try self.store.record(.listed, of: provider)
             return try Self.json(try self.view(provider))
         }
 
-        struct ModelChoice: Decodable {
+        struct ModelSwitch: Decodable {
             let model: String
             let enabled: Bool
         }
         router.put("/api/admin/providers/:id/models") { request, context in
             _ = try self.admin(request)
             let provider = try self.store.provider(try Self.id(context))
-            let form = try await self.adminForm(ModelChoice.self, request)
+            let form = try await self.adminForm(ModelSwitch.self, request)
             guard ProviderRules.validModel(form.model) else { throw HomeError.invalid("Enter the model’s exact ID.") }
             guard !form.enabled || ProviderRules.canChat(form.model) else {
                 throw HomeError.invalid("This model isn’t made for chat, so it can’t be turned on.")
@@ -362,10 +372,18 @@ public final class HomeServer: Sendable {
         }
     }
 
-    private func listModels(_ provider: Provider) async throws -> [ProviderModel] {
+    /// A failure is remembered only for a provider and key that are already saved.
+    private func listModels(_ provider: Provider, saved: Bool = false) async throws -> [ProviderModel] {
         let client = ProviderClient(provider: provider)
         do {
-            return try ProviderClient.models(try await ProviderTransport.fetch(client.modelsRequest()))
+            do {
+                return try ProviderClient.models(try await ProviderTransport.fetch(client.modelsRequest()))
+            } catch let error as ProviderFailure {
+                // No model is involved here, so a refusal is about the key.
+                let failure = error == .denied ? .key : error
+                if saved { try store.record(.failed(failure), of: provider) }
+                throw failure
+            }
         } catch ProviderFailure.key {
             throw HomeError.invalid("The provider didn’t accept this key. Check that you copied all of it.")
         } catch ProviderFailure.model {
@@ -385,6 +403,10 @@ public final class HomeServer: Sendable {
         let model: String
         let label: String
         let trial: ProviderModel.Trial
+        /// The one this person picked last.
+        let preferred: Bool
+        /// False only for that one, when it was turned off or removed. The page says so instead of choosing another.
+        let available: Bool
     }
 
     private struct ChatView: Encodable {
@@ -397,7 +419,7 @@ public final class HomeServer: Sendable {
         let files: [FileView]
     }
 
-    private func usable(_ provider: UUID, _ model: String) throws -> (Provider, ProviderModel)? {
+    func usable(_ provider: UUID, _ model: String) throws -> (Provider, ProviderModel)? {
         guard let found = try store.providers().first(where: { $0.id == provider }),
               let choice = try store.models(of: provider).first(where: { $0.id == model && $0.enabled }) else { return nil }
         return (found, choice)
@@ -405,13 +427,34 @@ public final class HomeServer: Sendable {
 
     private func addChats(to router: Router<BasicRequestContext>) {
         router.get("/api/models") { request, _ in
-            guard try self.account(request).role.canChat else { return try Self.json([Choice]()) }
-            return try Self.json(try self.store.providers().flatMap { provider in
-                try self.store.models(of: provider.id).filter(\.enabled).map {
-                    Choice(providerID: provider.id, provider: provider.name, model: $0.id, label: $0.label,
-                           trial: $0.trial)
+            let account = try self.account(request)
+            guard account.role.canChat else { return try Self.json([Choice]()) }
+            let preferred = try self.store.preferredModel(of: account.id)
+            var choices: [Choice] = [], gone: Choice?
+            for provider in try self.store.providers() {
+                for model in try self.store.models(of: provider.id) {
+                    let isPreferred = preferred == ModelChoice(provider: provider.id, model: model.id)
+                    let choice = Choice(providerID: provider.id, provider: provider.name, model: model.id, label: model.label,
+                                        trial: model.trial, preferred: isPreferred, available: model.enabled)
+                    if model.enabled { choices.append(choice) } else if isPreferred { gone = choice }
                 }
-            })
+            }
+            if let preferred, !choices.contains(where: \.preferred) {
+                // Its provider may be gone too, and then only its ID is left.
+                choices.append(gone ?? Choice(providerID: preferred.provider, provider: "", model: preferred.model, label: preferred.model,
+                                              trial: .untried, preferred: true, available: false))
+            }
+            return try Self.json(choices)
+        }
+        router.put("/api/models/preferred") { request, _ in
+            let form = try await Self.body(ModelChoice.self, request)
+            let account = try self.account(request)
+            guard account.role.canChat else { throw HomeError.childChat }
+            guard try self.usable(form.provider, form.model) != nil else {
+                throw HomeError.missing("This model is no longer available. Choose another one.")
+            }
+            try self.store.setPreferredModel(form, of: account.id)
+            return Response(status: .noContent)
         }
         router.get("/api/chats") { request, _ in
             try Self.json(try self.store.chats(of: try self.account(request)).chats())
@@ -465,7 +508,7 @@ public final class HomeServer: Sendable {
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     about: files.isEmpty ? nil : try self.question(about: files, for: account), client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id),
-                    onTrial: { try? self.store.record($0, for: choice.id, of: chosen) }))
+                    onSign: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
             }
@@ -494,11 +537,12 @@ public final class HomeServer: Sendable {
         var text: String?
         var state: ChatMessage.State?
         var note: String?
+        var usage: TokenUsage?
 
         init(_ event: ReplyEvent) {
             switch event {
             case .text(let text): self.text = text
-            case .finished(let state, let note): (self.state, self.note) = (state, note)
+            case .finished(let state, let note, let usage): (self.state, self.note, self.usage) = (state, note, usage)
             }
         }
     }

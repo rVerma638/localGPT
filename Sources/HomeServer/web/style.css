@@ -160,6 +160,20 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .models li + li { border-top: 1px solid var(--line); }
 .models small { color: var(--quiet); display: block; }
 .section input[type=search] { margin-top: 10px; }
+.models li { display: flex; flex-wrap: wrap; align-items: start; }
+.models li > label { flex: 1 1 260px; }
+.models label > span:not(.badge) { flex: 1; overflow-wrap: anywhere; }
+.models details { padding: 9px 14px; font-size: 14px; }
+.models details[open] { flex: 1 1 100%; padding-top: 0; }
+summary { cursor: pointer; color: var(--tint); }
+.fields { display: grid; gap: 12px; margin-top: 12px; }
+.fields p { margin: 0; overflow-wrap: anywhere; }
+.badge { flex: none; display: inline-block; padding: 1px 9px; border: 1px solid var(--line); border-radius: 99px; font-size: 13px; color: var(--quiet); white-space: nowrap; }
+.badge.good { color: var(--ink); border-color: var(--tint); }
+.badge.bad { color: var(--bad); border-color: currentColor; }
+.health { margin: 10px 0; }
+.health p { margin: 0 0 6px; }
+.swapped { margin: 0 8px 8px; }
 .panel { background: var(--side); border-radius: 14px; padding: 18px; margin-top: 14px; }
 
 @media (max-width: 760px) {

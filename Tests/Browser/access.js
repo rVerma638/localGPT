@@ -64,12 +64,12 @@ const fake = http.createServer((request, response) => {
   await p.getByLabel('Password, at least').fill(pw);
   await p.getByLabel('Password again').fill(pw);
   await btn(p, 'Create account').click();
-  await p.locator('select[name=type]').selectOption({ label: 'Other (OpenAI-compatible)' });
+  await p.locator('select[name=type]').selectOption({ label: 'Another provider' });
   await p.getByLabel('Name', { exact: true }).fill('Home test');
   await p.getByLabel('Web address').fill(provider);
   await p.getByLabel('API key', { exact: true }).fill('good-key-123456');
-  await btn(p, 'Test and save').click();
-  await p.getByRole('checkbox', { name: 'family-large' }).check();
+  await btn(p, 'Connect').click();
+  await p.getByRole('checkbox', { name: 'Family Large' }).check();
   await p.getByText('1 of 1 models on').waitFor();
   await btn(p, 'People').click();
   await p.getByLabel('Name they').fill('Kim');
