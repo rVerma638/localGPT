@@ -31,3 +31,39 @@ workflow("A stopped reply stays stopped", async (home) => {
   assert.equal(await owner.text("last part").count(), 0);
   assert.equal(home.provider.requests.length, 1, "nothing is sent again by itself");
 });
+
+/// Loads the page again with its first list of chats held back, as on a slow Mac.
+async function slowStart(owner) {
+  let arrive;
+  const held = new Promise((done) => { arrive = done; });
+  let first = true;
+  await owner.page.route("**/api/chats", async (route) => {
+    if (first) { first = false; await held; }
+    await route.continue();
+  });
+  await owner.reload();
+  return async () => {
+    const loaded = owner.page.waitForResponse("**/api/chats");
+    arrive();
+    await loaded;
+    await sleep(500);
+  };
+}
+
+workflow("A question sent while the page is still loading stays in view", async (home) => {
+  const owner = await home.furnish();
+  const finish = await slowStart(owner);
+  await owner.ask("Tell me [hold]");
+  await owner.text("The first part").waitFor();
+  await finish();
+  assert.equal(await owner.questions.filter({ hasText: "Tell me [hold]" }).count(), 1);
+  assert.equal(home.provider.requests.length, 1);
+});
+
+workflow("A page opened while the home is still loading stays open", async (home) => {
+  const owner = await home.furnish();
+  const finish = await slowStart(owner);
+  await owner.goTo("People");
+  await finish();
+  assert.equal(await owner.page.getByRole("main").getByRole("heading", { name: "People", exact: true }).isVisible(), true);
+});
