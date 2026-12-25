@@ -535,6 +535,9 @@ async function openChat(id, message) {
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
+  // The answer to this question was lost, but the server has it, as the chat shows. Asking it again is a new message.
+  const unsure = saved && state.unanswered && JSON.parse(state.unanswered.content);
+  if (unsure?.chat === id && unsure.text === saved.messages.findLast((message) => message.role === "user")?.text) state.unanswered = null;
   kept.set("open", id);
   drawList(id);
 
@@ -767,10 +770,6 @@ async function openChat(id, message) {
   /// What someone can do about a question without a full answer. Nothing is sent until they choose to.
   const showRetry = (question, notFound) => {
     if (!question || saved.chat.archived) return;
-    // The server has this question and its outcome is on screen, so sending it again is a new message, even if an earlier
-    // answer was lost.
-    const unsure = state.unanswered && JSON.parse(state.unanswered.content);
-    if (unsure?.chat === id && unsure.text === question) state.unanswered = null;
     const place = (chat, text) => { // Never replaces other unsent text.
       const draft = state.drafts.get(chat)?.trim();
       if (draft && draft !== text) throw new Error(chat ? "Send or clear what you’ve written first." : "Your new chat already has unsent text. Send or clear it first.");
