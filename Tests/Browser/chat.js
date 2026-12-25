@@ -162,6 +162,10 @@ const fake = http.createServer((q, r) => {
   await menu();
   await p.locator('main .scroll').click({ position: { x: 5, y: 5 } });
   ok('menu closes on click away', await p.locator('.options').isHidden());
+  await menu();
+  await p.evaluate(() => document.activeElement.blur()); // As in Safari, where a click may leave no focus.
+  await p.keyboard.press('Escape');
+  ok('menu closes with Escape', await p.locator('.options').isHidden());
   // drafts
   await box().fill('Half a thought');
   await row('Tell me about').click();
