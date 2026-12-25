@@ -3,7 +3,7 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 
 // Scripts that also run by themselves. Each gets the setup link of an empty home and fails with an exit code.
-for (const script of ["access.js"]) {
+for (const script of ["access.js", "session.js"]) {
   workflow(`${script} passes`, async (home) => {
     const child = spawn(process.execPath, [path.join(__dirname, script), home.server.entrance],
                         { env: { ...process.env, BROWSER: ENGINE }, stdio: ["ignore", "pipe", "pipe"] });
