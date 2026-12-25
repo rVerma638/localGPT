@@ -1,20 +1,35 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#ffffff, #17171c);
-  --side: light-dark(#f3f2f9, #1f1f27);
-  --ink: light-dark(#1d1b26, #eceaf4);
-  --quiet: light-dark(#625f70, #a7a3b8);
-  --line: light-dark(#dddae8, #373543);
-  --tint: light-dark(#4b3fc4, #a59dff);
-  --on-tint: light-dark(#ffffff, #17151f);
-  --mine: light-dark(#e9e6fb, #302c4a);
-  --code: light-dark(#f5f4f9, #22212b);
-  --bad: light-dark(#a8231d, #ff9b92);
+  --bg: #ffffff;
+  --side: #f3f2f9;
+  --ink: #1d1b26;
+  --quiet: #625f70;
+  --line: #dddae8;
+  --tint: #4b3fc4;
+  --on-tint: #ffffff;
+  --mine: #e9e6fb;
+  --code: #f5f4f9;
+  --bad: #a8231d;
+}
+/* Follows the device. light-dark() would be shorter, but Safari before 17.5 ignores it. Paper always gets the light colors. */
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17171c;
+    --side: #1f1f27;
+    --ink: #eceaf4;
+    --quiet: #a7a3b8;
+    --line: #373543;
+    --tint: #a59dff;
+    --on-tint: #17151f;
+    --mine: #302c4a;
+    --code: #22212b;
+    --bad: #ff9b92;
+  }
 }
 * { box-sizing: border-box; min-width: 0; }
 html, body, #app { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, sans-serif; }
-h1 { font-size: 26px; line-height: 1.2; margin: 0 0 8px; }
+h1, .empty h2 { font-size: 26px; line-height: 1.2; margin: 0 0 8px; }
 h2 { font-size: 19px; margin: 0; }
 p { margin: 0 0 12px; }
 a { color: var(--tint); }
@@ -29,6 +44,7 @@ button:disabled { opacity: .5; cursor: default; }
 button.main { background: var(--tint); border-color: var(--tint); color: var(--on-tint); font-weight: 600; }
 button.plain { border-color: transparent; background: none; }
 button.danger { color: var(--bad); }
+h1:focus { outline: none; }
 :focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
 input:not([type=checkbox]), select, textarea { width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--tint); flex: none; }
@@ -38,23 +54,36 @@ form { display: grid; gap: 16px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 /* Setup and sign-in */
-.gate { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; background: var(--side); }
+.gate { min-height: 100%; overflow-wrap: anywhere; display: grid; place-items: center; padding: 24px 16px; background: var(--side); }
 .gate > div { width: min(420px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
 .gate form { margin-top: 20px; }
 .alternative { margin: 12px 0 0; text-align: center; }
 
+/* Shared by every page */
+.trouble p { margin-bottom: 16px; }
+.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.notice { position: fixed; z-index: 3; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px);
+  padding: 10px 18px; border-radius: 12px; background: var(--ink); color: var(--bg); overflow-wrap: anywhere; pointer-events: none; }
+.notice:empty { padding: 0; }
+.skip { position: fixed; z-index: 3; top: 8px; left: 8px; }
+.skip:not(:focus) { clip-path: inset(50%); pointer-events: none; }
+
 /* Frame */
-.frame { height: 100%; display: grid; grid-template-columns: 272px minmax(0, 1fr); }
-nav { background: var(--side); display: flex; flex-direction: column; padding: 14px; gap: 10px; overflow: hidden; }
+.frame { height: 100vh; height: 100dvh; display: grid; grid-template-columns: 272px minmax(0, 1fr); }
+nav { background: var(--side); display: flex; flex-direction: column; padding: 14px; gap: 10px; overflow-y: auto; }
+nav > * { flex: none; }
 nav strong { font-size: 17px; padding: 4px 8px; }
-nav .list { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 2px; }
+/* In a low window the whole menu scrolls, so its last entries stay in reach. */
+nav .list { flex: 1 0 130px; height: 0; overflow-y: auto; display: grid; align-content: start; gap: 2px; }
 nav .list button { display: block; width: 100%; text-align: left; border: 0; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
-nav button[aria-current=true] { background: var(--mine); font-weight: 600; }
+nav button[aria-current] { background: var(--mine); font-weight: 600; }
 nav .foot { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 2px; }
 nav .foot button { text-align: left; }
+nav .foot p { margin: 8px 8px 2px; }
+nav .foot .apart { margin-top: 8px; }
 main { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
 header { display: flex; align-items: center; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--line); min-height: 61px; }
-header h2 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+header h1 { flex: 1; margin: 0; line-height: 1.55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
 header .quiet { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu { display: none; }
 
@@ -106,8 +135,27 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
   .scroll { padding-inline: 16px; }
   .compose { padding-inline: 12px; }
   header { padding-inline: 12px; }
-  header .quiet { display: none; }
+  main { padding-left: env(safe-area-inset-left); }
+  .panel { padding: 14px; }
 }
+
+/* Between a phone and a full window, the page needs the room more than the menu does. */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .frame { grid-template-columns: 224px minmax(0, 1fr); }
+}
+
+/* Fingers need larger targets, and Safari zooms in on a field with smaller text. */
+@media (pointer: coarse) {
+  button { min-height: 44px; }
+  button.link { padding-block: 6px; }
+  button.marker { padding: 4px 9px; }
+  .compose select, .compose .choices button { min-height: 44px; font-size: 16px; }
+  .models label { min-height: 48px; }
+}
+
+/* Keeps clear of a phone's rounded corners, camera and home bar. */
+nav { padding: calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
+main { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) 0; }
 
 /* People */
 .section > .panel { margin-block: 14px; }
@@ -160,7 +208,8 @@ legend { font-weight: 600; font-size: 14px; padding: 0; }
 
 /* Only the recovery page is ever printed. */
 @media print {
+  :root { color-scheme: light; }
   html, body, #app, .frame, main, .scroll { display: block; height: auto; overflow: visible; }
-  nav, header, .paper button, .paper .quiet, .section > :not(div), .column > :not(:has(.paper)) { display: none !important; }
+  nav, header, .notice, .spoken, .skip, .paper button, .paper .quiet, .section > :not(div), .column > :not(:has(.paper)) { display: none !important; }
   .paper { background: none; padding: 0; }
 }
