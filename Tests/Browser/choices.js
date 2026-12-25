@@ -27,12 +27,15 @@ const check = (name, passed) => { console.log(`${passed ? "ok  " : "FAIL"} ${nam
   await page.getByLabel("Password again").fill("correct horse battery");
   await button("Create account").click();
 
-  await page.locator("select[name=type]").selectOption({ label: "Other (OpenAI-compatible)" });
+  // The provider form has two sets of words: the later one came with the clearer provider setup.
+  const type = page.locator("select[name=type]");
+  await type.waitFor();
+  await type.selectOption({ label: (await type.locator("option").allTextContents()).find((label) => /^(Other \(|Another provider)/.test(label)) });
   await page.getByLabel("Name", { exact: true }).fill("Home test");
   await page.getByLabel("Web address").fill(`http://127.0.0.1:${provider.address().port}/v1`);
   await page.getByLabel("API key", { exact: true }).fill("made-up-key");
-  await button("Test and save").click();
-  await page.getByRole("checkbox", { name: "family-large" }).check();
+  await page.getByRole("button", { name: /^(Test and save|Connect)$/ }).click();
+  await page.getByRole("checkbox", { name: /family.large/i }).check();
   await page.getByText("1 of 1 models on").waitFor();
 
   await button("Files and facts").click();
