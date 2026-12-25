@@ -137,9 +137,10 @@ final class BackupTests: HomeTestCase {
         let store = try HomeStore(folder: folder, key: key)
         let owner = try store.createOwner(name: "Sam", password: try PasswordHash("correct horse battery"))
         _ = try store.backupCode(for: owner.id, password: try XCTUnwrap(try store.account(named: "Sam")).password, replace: false)
+        // The time inside a backup varies in length, so two backups can differ by a few bytes.
         let size = try store.prepareBackup().size
-        XCTAssertNoThrow(try store.prepareBackup(limit: size))
-        XCTAssertThrowsError(try store.prepareBackup(limit: size - 1)) {
+        XCTAssertNoThrow(try store.prepareBackup(limit: size + 100))
+        XCTAssertThrowsError(try store.prepareBackup(limit: size - 100)) {
             XCTAssertTrue(($0 as? HomeError)?.localizedDescription.contains("no backup was made") == true, "\($0)")
         }
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasSuffix(".db") }
