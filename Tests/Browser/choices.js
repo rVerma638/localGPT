@@ -3,7 +3,7 @@
 // It needs an empty localGPT Home with made-up data and Playwright:
 //   node Tests/Browser/choices.js "<setup link from the app>"
 // Never point it at a home in use: it creates an account. It sends nothing outside this Mac.
-const { chromium } = require("playwright");
+const { [process.env.BROWSER || "chromium"]: chromium } = require("playwright");
 const http = require("http");
 
 // A stand-in provider that only lists a model. No question is sent.

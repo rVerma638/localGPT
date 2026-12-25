@@ -4,7 +4,7 @@
 // It needs an empty localGPT Home with made-up data and Playwright:
 //   node Tests/Browser/chat.js '<setup link from the app>'
 // Never point it at a home in use: it creates accounts. It sends nothing outside this Mac.
-const { chromium } = require('playwright');
+const { [process.env.BROWSER || 'chromium']: chromium } = require('playwright');
 const http = require('http');
 const url = process.argv[2];
 

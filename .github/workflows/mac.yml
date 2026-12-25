@@ -21,6 +21,22 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift --version
       - run: swift test
+      - name: Use localGPT Home in Chromium and WebKit
+        env:
+          SCREENSHOTS: ${{ runner.temp }}/screenshots
+        run: |
+          npm ci --prefix Tests/Browser
+          (cd Tests/Browser && npx playwright install chromium webkit)
+          BROWSER=chromium bash scripts/test-browser.sh
+          BROWSER=webkit bash scripts/test-browser.sh
+      - name: Keep pictures of failed browser tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-${{ matrix.os }}
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+          retention-days: 7
       - run: bash scripts/build-app.sh
       - run: bash scripts/test-background.sh
       - run: bash scripts/build-home.sh
