@@ -16,8 +16,17 @@ function h(tag, props = {}, ...children) {
 const session = {
   headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
   start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
+  // Counts the sessions that ended in this tab.
+  ended: 0,
+  /// Call it before waiting for an answer. What it returns throws if the session ended meanwhile, so nothing of one
+  /// person reaches the next.
+  same() {
+    const { ended } = session;
+    return () => { if (ended !== session.ended) throw new Error("You were signed out before this finished."); };
+  },
   /// Forgets everything of this person, so nothing of theirs stays on the page or arrives late.
   end() {
+    session.ended++;
     opening++;
     state.reply?.abort();
     localStorage.removeItem("session");
@@ -97,7 +106,9 @@ async function checkAccount() {
   if (account) state.account = account; else if (state.account) signedOut();
 }
 
+/// Throws rather than return an answer to a session that has ended.
 async function api(method, path, body, headers = session.headers()) {
+  const same = session.same();
   let response;
   try {
     response = await fetch("/api" + path, {
@@ -108,8 +119,9 @@ async function api(method, path, body, headers = session.headers()) {
   } catch {
     throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac.");
   }
-  if (response.status === 401 && path !== "/session" && state.account) signedOut();
   const data = response.status === 204 ? null : await response.json().catch(() => null);
+  same();
+  if (response.status === 401 && path !== "/session" && state.account) signedOut();
   if (!response.ok) throw Object.assign(new Error(data?.error ?? "Something went wrong on the home Mac. Try again in a moment."), { status: response.status });
   return data;
 }
@@ -486,17 +498,21 @@ async function openChat(id, message) {
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
     h("option", { value: index }, modelName(model) + " · " + model.provider + (model.trial === 2 ? " (not found last time)" : ""))));
   const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
-  const remembered = state.models.findIndex((model) => model.providerID + model.model === localStorage.getItem("model"));
+  const chosen = localStorage.getItem("model");
+  const remembered = state.models.findIndex((model) => model.providerID + model.model === chosen);
+  // The chosen model was turned off or removed. Another one, perhaps from another provider, is never put in its place.
+  const gone = Boolean(chosen) && remembered < 0 && state.models.length > 0;
   // The person's own choice comes first, then a model known to answer, then one that hasn't failed.
-  const best = [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
+  const best = gone ? undefined : [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
     state.models.findIndex((model) => model.trial !== 2)].find((index) => index >= 0);
-  // When every model has failed, sending waits for a deliberate choice.
+  // When the choice is gone or every model has failed, sending waits for a deliberate choice.
   if (best === undefined && state.models.length) picker.prepend(h("option", { value: "", disabled: true }, "Choose a model"));
   picker.value = best ?? "";
   details();
   picker.addEventListener("change", () => {
     const model = state.models[picker.value];
     localStorage.setItem("model", model.providerID + model.model);
+    if (gone) problem.hidden = true;
     details();
     update();
   });
@@ -716,14 +732,16 @@ async function openChat(id, message) {
     if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
     if (pending) follow(id, new AbortController());
   } else {
-    if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
+    // The ID of the provider is 36 characters long.
+    if (gone) problem.textContent = `${friendly(chosen.slice(36))}, the model last chosen here, is no longer available. Choose another one.`;
+    else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
     problem.hidden = !problem.textContent;
     column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
       h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
-      state.models.length > 0 && best === undefined && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
+      state.models.length > 0 && best === undefined && !gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
     column.classList.add("empty");
     show("New chat", null, null, scroll, compose);
   }
@@ -1074,16 +1092,19 @@ function uploadSection(canShare, take) {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
     input.disabled = true;
     results.replaceChildren();
+    const same = session.same();
     // One at a time, so a bad file never holds up the others.
     for (const file of files) {
       const line = h("li", {}, `Adding ${file.name}…`);
       results.append(line);
       try {
+        same(); // The files that are left must not go to whoever signs in next.
         if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
         const response = await fetch("/api/files" + (shared ? "?shared=true" : ""), { method: "POST", body: file,
           headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
           .catch(() => { throw new Error("The home server isn’t answering."); });
         const next = await response.json().catch(() => null);
+        same();
         if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
         line.textContent = `Added ${file.name}.`;
         take(next);
