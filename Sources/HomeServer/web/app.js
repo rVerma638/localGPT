@@ -331,6 +331,8 @@ function chatModelName(chat) {
 }
 
 let opening = 0;
+/// The new chat that is still opening. The page from before it stays in view until then.
+let starting = 0;
 
 /// Sends a question. When its answer was lost, sending the same one again uses the same ID, so the server sends it to
 /// the provider only once.
@@ -346,7 +348,7 @@ async function sendOnce(question) {
 }
 
 async function openChat(id) {
-  const turn = ++opening;
+  let turn = ++opening;
   state.reply?.abort();
   state.reply = null;
   let saved = null;
@@ -359,7 +361,11 @@ async function openChat(id) {
     }
   } else {
     // A failed reply may have changed what is known about a model.
-    state.models = await api("GET", "/models").catch(() => state.models);
+    starting = turn;
+    const models = await api("GET", "/models").catch(() => state.models);
+    if (starting === turn) starting = 0;
+    // A page that stays in view keeps the models its picker was made from.
+    if (turn === opening || !state.models.length) state.models = models;
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
@@ -433,6 +439,8 @@ async function openChat(id) {
     const text = input.value.trim();
     if (!ready() || state.reply) return;
     problem.hidden = true;
+    // A question asked here while another new chat is opening keeps this one in view.
+    if (!id && starting && starting === opening) turn = ++opening;
     const waiting = new AbortController();
     state.reply = waiting;
     button.disabled = true;
@@ -441,21 +449,30 @@ async function openChat(id) {
       chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
+    // Another page opened meanwhile doesn't offer the question again, unless sending it fails.
+    const drafts = state.drafts;
+    drafts.delete(id);
     try {
       const chat = await sendOnce(question);
-      // Something typed meanwhile in another new chat stays.
-      if (state.drafts.get(id)?.trim() === text) state.drafts.delete(id);
+      // Something typed meanwhile stays.
+      if (input.value.trim() === text) input.value = "";
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
       drawList(chat.id);
-      input.value = "";
       fit();
       clearRetry();
       column.append(bubble({ role: "user", text }));
       follow(chat.id, waiting);
     } catch (error) {
-      if (turn !== opening) return;
+      if (drafts !== state.drafts) return;
+      const back = !drafts.get(id);
+      if (back) drafts.set(id, text);
+      if (turn !== opening) {
+        // The same chat was opened again without the question, so it's drawn once more with it.
+        if (back && !starting && (openNow() ?? null) === (id ?? null)) openChat(id);
+        return;
+      }
       state.reply = null;
       fail(error);
       update();
