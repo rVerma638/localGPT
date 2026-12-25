@@ -12,6 +12,7 @@ const url = process.argv[2];
 const md =
   "Here's a **quick plan** for the week.\n\n## Dinners\n\n1. *Monday*: pasta with `basil`\n2. Tuesday: tacos\n   - corn tortillas\n   - black beans\n3. Wednesday: soup\n\n| Day | Cook | Time |\n|---|---|---|\n| Mon | Sam | 30 min |\n| Tue | Kim | 20 min |\n\n```python\nfor day in week:\n    print(day)  # <script>alert(1)</script>\n```\n\n> Shop on Sunday.\n\nSee [a recipe](https://example.com/r) or [bad](javascript:alert(1)). <img src=x onerror=alert(1)>\n\n- [x] shop\n- [ ] cook\n\n~~old~~ snake_case_name \\*literal\\* https://example.com/bare.\n\n| Item | Cost |\n|:--|--:|\n| `a | b` | 1<br>2 |\n| a \\| b | 3 |\n\n````md\n```js\nlet a = 1 // one\n```\n````";
 let failed = false;
+let asked = 0;
 const fake = http.createServer((q, r) => {
   let b = '';
   q.on('data', (d) => (b += d)).on('end', async () => {
@@ -23,6 +24,7 @@ const fake = http.createServer((q, r) => {
       return r.end(
         JSON.stringify({ data: ['family-large', 'family-small', 'embed-1', 'image-2'].map((id) => ({ id })) }),
       );
+    asked++;
     if (JSON.parse(b).model === 'family-small') {
       r.writeHead(404);
       return r.end('{}');
@@ -231,6 +233,63 @@ const fake = http.createServer((q, r) => {
   ok('unsent text stays', (await box().inputValue()) === 'An unsent note');
   ok('retry gone', (await btn('Send again').count()) === 0);
   await box().fill('');
+  // The server gets a question but its answer is lost. The same press again doesn't send it twice.
+  const lose = async (route) => {
+    await route.fetch();
+    await route.abort();
+  };
+  const enter = async () => {
+    await p.keyboard.press('Enter');
+    await p.getByText('isn’t answering').waitFor();
+  };
+  await p.route('**/api/messages', lose);
+  let sent = asked;
+  await box().fill('slowly, with a lost answer');
+  await enter();
+  ok('a question whose answer was lost stays in the box', (await box().inputValue()) === 'slowly, with a lost answer');
+  await p.unroute('**/api/messages', lose);
+  await p.keyboard.press('Enter');
+  await btn('Stop').waitFor();
+  ok('pressing Send once more sends it only once', asked === sent + 1);
+  await btn('Stop').click();
+  await btn('Send again').waitFor();
+  await p.route('**/api/messages', lose);
+  await btn('Send again').click();
+  await p.getByText('isn’t answering').waitFor();
+  await p.unroute('**/api/messages', lose);
+  await btn('Send again').click();
+  await btn('Stop').waitFor();
+  ok('Send again is sent only once too', asked === sent + 2);
+  await btn('Stop').click();
+  await btn('Send again').waitFor();
+  // Once the chat has been opened again, its outcome is known, so Send again is a new message.
+  await p.route('**/api/messages', lose);
+  await btn('Send again').click();
+  await p.getByText('isn’t answering').waitFor();
+  await p.unroute('**/api/messages', lose);
+  await row('Dinner plan').click();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
+  await row('Tell me about').click();
+  await btn('Stop').click();
+  await btn('Send again').waitFor();
+  sent = asked;
+  await btn('Send again').click();
+  await btn('Stop').waitFor();
+  await p.waitForTimeout(300);
+  ok('Send again after seeing the outcome does send', asked === sent + 1);
+  await btn('Stop').click();
+  await btn('Send again').waitFor();
+  // A reload while a question is on its way keeps its text.
+  const stall = () => {};
+  await p.route('**/api/messages', stall);
+  await box().fill('Caught by a reload');
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(200);
+  await p.reload();
+  await p.unroute('**/api/messages', stall);
+  await p.locator('header h1', { hasText: 'Tell me' }).waitFor();
+  ok('a reload while sending keeps the text', (await box().inputValue()) === 'Caught by a reload');
+  await box().fill('');
   await ask('now slowly please');
   await btn('Stop').waitFor();
   await p.waitForTimeout(500);
@@ -247,6 +306,49 @@ const fake = http.createServer((q, r) => {
   await ask('Try the small one');
   await btn('New chat with another model').waitFor();
   ok('missing model offers no resend', (await btn('Send again').count()) === 0);
+  // A change that finishes after someone has moved on leaves the page they are on marked in the menu.
+  await row('Dinner plan').click();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
+  const later = async (method, act) => {
+    let release;
+    const held = new Promise((next) => (release = next));
+    const hold = async (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      await held;
+      await route.continue();
+    };
+    await p.route('**/api/chats/*', hold);
+    const [answer] = await Promise.all([
+      p.waitForResponse((r) => r.request().method() === method && r.url().includes('/api/chats/')),
+      (async () => {
+        await act();
+        await btn('People').click();
+        await p.getByLabel('Name they').waitFor();
+        release();
+      })(),
+    ]);
+    await answer.finished();
+    await p.waitForTimeout(100);
+    await p.unroute('**/api/chats/*', hold);
+    return p.locator('#people[aria-current=page]').count();
+  };
+  ok('a late pin keeps the page marked', (await later('PATCH', () => menu('Unpin'))) === 1);
+  await fresh();
+  await p.getByLabel('Model', { exact: true }).selectOption({ label: 'Family Large · Home test' });
+  await ask('Something to throw away');
+  await done();
+  const thrown = later('DELETE', async () => {
+    await menu();
+    await btn('Delete').click();
+    await btn('Delete for good?').click();
+  });
+  ok('a late delete keeps the page marked', (await thrown) === 1);
+  ok(
+    'and removes the right chat',
+    (await row('Something to throw').count()) === 0 && (await row('Dinner plan').count()) === 1,
+  );
+  await row('Try the small').click();
+  await p.locator('header h1', { hasText: 'Try the small' }).waitFor();
   // delete
   await menu();
   await btn('Delete').click();

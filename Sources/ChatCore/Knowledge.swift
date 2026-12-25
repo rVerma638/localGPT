@@ -56,7 +56,7 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
-    var lines: [Substring] {
+    package var lines: [Substring] {
         text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     }
 }

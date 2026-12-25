@@ -31,7 +31,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -125,7 +125,20 @@ async function api(method, path, body, headers = session.headers()) {
   return data;
 }
 
-const state = { account: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() };
+/// Gets a file to save. Like `api`, it gives nothing to a session that has ended.
+async function download(path, options = {}) {
+  const same = session.same();
+  const response = await fetch("/api" + path, { ...options, headers: { ...session.headers(), ...options.headers } })
+    .catch(() => { throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac."); });
+  const file = response.ok ? await response.blob() : null;
+  const data = response.ok ? null : await response.json().catch(() => null);
+  same();
+  if (response.status === 401 && state.account) signedOut();
+  if (!response.ok) throw new Error(data?.error ?? "This couldn’t be loaded.");
+  return file;
+}
+
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() };
 
 // Setup and sign-in
 
@@ -293,15 +306,25 @@ async function openHome() {
   root.replaceChildren(frame);
   offerPages();
   const turn = opening;
-  const [chats] = await Promise.all([api("GET", "/chats"), loadModels()]);
+  let chats, models;
+  try {
+    [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  } catch (error) {
+    if (turn === opening && state.account) {
+      show("Your chats couldn’t be loaded", null, null, h("div", { className: "scroll" }, trouble(error, openHome)));
+    }
+    return;
+  }
   if (turn !== opening) {
     // Someone already opened a page or sent a question. That stays in view, and a chat they started stays in the list.
     if (!state.account) return;
     state.chats = [...state.chats, ...chats.filter((chat) => !state.chats.some((other) => other.id === chat.id))];
-    drawList(frame.querySelector(".foot [aria-current=page]")?.id ?? state.chat?.id);
+    if (!state.models.length) takeModels(models);
+    drawList(openNow());
     return;
   }
   state.chats = chats;
+  takeModels(models);
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
   else await openChat(chats.some((chat) => chat.id === last) ? last : null);
 }
@@ -339,6 +362,9 @@ async function finishLeaving() {
   localStorage.removeItem("signingOut");
   if (linkCode()) await join(linkCode()); else signIn();
 }
+
+/// The page or chat in view, for drawing the menu again without opening anything.
+const openNow = () => frame.querySelector(".foot [aria-current=page]")?.id ?? state.chat?.id;
 
 function drawList(current) {
   const row = (chat) => h("button", {
@@ -469,8 +495,7 @@ function chatModelName(chat) {
 }
 
 /// Reads the models that can be chosen. This person's own choice is also sent when it no longer can be, and is kept apart.
-async function loadModels() {
-  const models = await api("GET", "/models");
+function takeModels(models) {
   state.models = models.filter((model) => model.available);
   state.gone = models.find((model) => !model.available) ?? null;
 }
@@ -487,9 +512,25 @@ function expect(turn, title) {
   return () => clearTimeout(timer);
 }
 
+/// The new chat that is still opening. The page from before it stays in view until then.
+let starting = 0;
+
+/// Sends a question. When its answer was lost, sending the same one again uses the same ID, so the server sends it to
+/// the provider only once.
+async function sendOnce(question) {
+  const content = JSON.stringify(question);
+  if (state.unanswered?.content !== content) {
+    state.unanswered = { content, id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("") };
+  }
+  const sent = state.unanswered;
+  const chat = await api("POST", "/messages", { ...question, id: sent.id });
+  if (state.unanswered === sent) state.unanswered = null;
+  return chat;
+}
+
 /// `message` is a search result to bring into view.
 async function openChat(id, message) {
-  const turn = ++opening;
+  let turn = ++opening;
   state.reply?.abort();
   state.reply = null;
   reopen = null;
@@ -505,7 +546,11 @@ async function openChat(id, message) {
     } finally { arrived(); }
   } else {
     // A failed reply may have changed what is known about a model.
-    await loadModels().catch(() => {});
+    starting = turn;
+    const models = await api("GET", "/models").catch(() => null);
+    if (starting === turn) starting = 0;
+    // A page that stays in view keeps the models its picker was made from.
+    if (models && (turn === opening || !state.models.length)) takeModels(models);
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
@@ -566,7 +611,7 @@ async function openChat(id, message) {
   const change = async (values) => {
     const chat = await api("PATCH", "/chats/" + id, values);
     state.chats = state.chats.map((other) => other.id === id ? chat : other);
-    if (turn !== opening) { drawList(state.chat?.id); return; }
+    if (turn !== opening) { drawList(openNow()); return; }
     state.chat = chat;
     drawList(id);
     if ("archived" in values) openChat(id); else drawHeading();
@@ -582,7 +627,7 @@ async function openChat(id, message) {
         await api("DELETE", "/chats/" + id);
         setDraft(id, "");
         state.chats = state.chats.filter((chat) => chat.id !== id);
-        if (turn === opening) openChat(null); else drawList(state.chat?.id);
+        if (turn === opening) openChat(null); else drawList(openNow());
       }, "Chat deleted.")));
   };
   const rename = () => {
@@ -627,29 +672,46 @@ async function openChat(id, message) {
     const text = earlier ?? input.value.trim();
     if (state.reply || !(earlier || ready())) return;
     problem.hidden = true;
+    // A question asked here while another new chat is opening keeps this one in view.
+    if (!id && starting && starting === opening) turn = ++opening;
     const waiting = new AbortController();
     state.reply = waiting;
     button.disabled = true;
     input.readOnly = !earlier; // So nothing typed meanwhile is lost with the sent text.
     const model = state.models[picker.value];
+    const question = {
+      chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
+    };
+    // Another page opened meanwhile doesn't offer the question again, unless sending it fails. The tab keeps it until
+    // the server has it, so a reload in between doesn't lose it.
+    const drafts = state.drafts;
+    if (!earlier) drafts.delete(id);
     try {
-      const chat = await api("POST", "/messages", {
-        chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
-      });
-      if (!earlier) setDraft(id, "");
-      if (about) state.asking = new Set();
+      const chat = await sendOnce(question);
+      if (!earlier) {
+        // Something typed meanwhile stays.
+        if (input.value.trim() === text) input.value = "";
+        if (!drafts.has(id)) setDraft(id, "");
+      }
+      if (about && String([...state.asking]) === String(question.files ?? [])) state.asking = new Set();
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
-      if (turn !== opening) { drawList(state.chat?.id); return; }
+      if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
       drawList(chat.id);
-      if (!earlier) input.value = "";
       fit();
       clearRetry();
       column.append(bubble({ role: "user", text }));
       follow(chat.id, waiting);
     } catch (error) {
-      if (turn !== opening) return;
+      if (drafts !== state.drafts) return;
+      const back = !earlier && !drafts.get(id);
+      if (back) setDraft(id, text);
+      if (turn !== opening) {
+        // The same chat was opened again without the question, so it's drawn once more with it.
+        if (back && !starting && (openNow() ?? null) === (id ?? null)) openChat(id);
+        return;
+      }
       state.reply = null;
       fail(error);
       update();
@@ -729,6 +791,10 @@ async function openChat(id, message) {
   /// What someone can do about a question without a full answer. Nothing is sent until they choose to.
   const showRetry = (question, notFound) => {
     if (!question || saved.chat.archived) return;
+    // The server has this question and its outcome is on screen, so sending it again is a new message, even if an earlier
+    // answer was lost.
+    const unsure = state.unanswered && JSON.parse(state.unanswered.content);
+    if (unsure?.chat === id && unsure.text === question) state.unanswered = null;
     const place = (chat, text) => { // Never replaces other unsent text.
       const draft = state.drafts.get(chat)?.trim();
       if (draft && draft !== text) throw new Error(chat ? "Send or clear what you’ve written first." : "Your new chat already has unsent text. Send or clear it first.");
@@ -933,27 +999,36 @@ const openDigests = () => openPage("digests", "Digests", async () => {
   const turn = opening;
   let view = await api("GET", "/digests");
   const results = h("div", {}), schedules = h("div", {}), digests = h("div", {}), adding = h("div", {});
-  const take = (next) => { view = next; draw(); drawForm(); };
+  // Counts what buttons brought in, so a refresh that was asked for earlier doesn't undo it.
+  let changes = 0, asking = false;
+  const take = (next) => { changes++; view = next; draw(); drawForm(); };
   const list = (items, empty) => items.length ? h("ul", { className: "files" }, items) : h("p", { className: "quiet" }, empty);
-  let shown = "";
-  const draw = () => {
-    // Drawn again only when something changed, so a button isn't replaced under someone's finger.
-    const now = JSON.stringify([view.runs, view.schedules, view.digests]);
-    if (now === shown) return;
-    shown = now;
-    results.replaceChildren(list(view.runs.map((run) => runRow(run, take)), "No results yet. They appear here after a digest runs."));
-    schedules.replaceChildren(list(view.schedules.map((schedule) => scheduleRow(schedule, take)), view.digests.length ? "Nothing is scheduled. Choose Schedule beside a digest below." : "Nothing is scheduled."));
-    digests.replaceChildren(list(view.digests.map((digest) => digestRow(digest, take)), view.files.length ? "No digests yet. Make one below." : "Digests are made from your text files, and there are none yet."));
+  // Each part is drawn again only when it changed, so a button isn't replaced under someone's finger and a half-filled
+  // form stays.
+  const shown = new Map();
+  const redraw = (part, data, make) => {
+    const now = JSON.stringify(data);
+    if (shown.get(part) === now) return;
+    shown.set(part, now);
+    part.replaceChildren(...make());
   };
-  const drawForm = () => adding.replaceChildren(view.files.length ? digestForm(view.files, take) : h("div", { className: "row" }, h("button", { type: "button", onclick: openFiles }, "Add a text file")));
+  const draw = () => {
+    redraw(results, view.runs, () => [list(view.runs.map((run) => runRow(run, take)), "No results yet. They appear here after a digest runs.")]);
+    redraw(schedules, [view.schedules, view.digests.length > 0], () => [list(view.schedules.map((schedule) => scheduleRow(schedule, take)), view.digests.length ? "Nothing is scheduled. Choose Schedule beside a digest below." : "Nothing is scheduled.")]);
+    redraw(digests, [view.digests, view.files.length > 0], () => [list(view.digests.map((digest) => digestRow(digest, take)), view.files.length ? "No digests yet. Make one below." : "Digests are made from your text files, and there are none yet.")]);
+  };
+  const drawForm = () => redraw(adding, view.files, () => view.files.length ? [digestForm(view.files, (next) => { shown.delete(adding); take(next); })]
+    : [h("div", { className: "row" }, h("button", { type: "button", onclick: openFiles }, "Add a text file"))]);
   draw();
   drawForm();
   const timer = setInterval(async () => {
     if (turn !== opening) { clearInterval(timer); return; }
     // An open form or a waiting question stays as it is.
-    if (document.hidden || digests.querySelector("form") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
-    const next = await api("GET", "/digests").catch(() => null);
-    if (next && turn === opening && !digests.querySelector("form")) { view = next; draw(); }
+    if (asking || document.hidden || digests.querySelector("form") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
+    asking = true;
+    const before = changes, next = await api("GET", "/digests").catch(() => null);
+    asking = false;
+    if (next && before === changes && turn === opening && !digests.querySelector("form")) { view = next; draw(); }
   }, 5000);
   const part = (title, ...content) => h("section", { className: "section" }, h("h2", {}, title), ...content);
   return [h("p", { className: "quiet" }, "A digest picks out the open checklist items in your texts, or their first lines. It’s made on the home Mac and sends nothing to a provider. Only you see yours."),
@@ -1023,6 +1098,7 @@ function scheduleForm(digest, take) {
       const [hour, minute] = (values.time ?? "0:0").split(":").map(Number);
       take(await api("POST", `/digests/${digest.id}/schedules`, { frequency: values.frequency, zone: zone(), hour, minute, weekday: Number(values.weekday),
         at: values.at ? new Date(values.at).getTime() / 1000 : undefined }));
+      form.remove();
     }, "Schedule saved.");
   } }, h("label", {}, "Run", frequency), day, time, at, h("p", { className: "quiet" }, `Times are in ${zone()}.`), problem,
   h("div", { className: "row" }, save, h("button", { type: "button", onclick: () => form.remove() }, "Cancel")));
@@ -1042,12 +1118,6 @@ function digestForm(files, take) {
   h("fieldset", {}, h("legend", {}, "Texts to cover, up to 4"), h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id }),
     h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))), problem, h("div", { className: "row" }, save));
   return form;
-}
-
-async function download(path) {
-  const response = await fetch("/api" + path, { headers: session.headers() });
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "This couldn’t be loaded.");
-  return response.blob();
 }
 
 /// The cited page as it looks in the PDF.
@@ -1338,7 +1408,7 @@ const presets = [
 
 const openAdmin = () => openPage("admin", "Providers and models", async () => {
   let [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
-  const refreshModels = loadModels;
+  const refreshModels = async () => takeModels(await api("GET", "/models"));
   const sections = h("div", {});
   const draw = () => sections.replaceChildren(...providers.map((provider) => providerSection(provider, async (changed) => {
     providers = changed ? providers.map((other) => other.id === changed.id ? changed : other) : providers.filter((other) => other.id !== provider.id);
@@ -1756,9 +1826,8 @@ const openBackup = () => openPage("backup", "Backup", async () => {
   const drawLast = (date) => { last.textContent = date ? "Last downloaded " + new Date(date).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) + "." : "No backup has been downloaded yet."; };
   drawLast(backup.last);
   const save = h("button", { type: "button", className: "main", disabled: !backup.hasCode, "data-busy": "Preparing…", onclick: () => run(save, problem, async () => {
-    const response = await fetch("/api/backup", { method: "POST", headers: { ...session.headers(), "Content-Type": "application/json" }, body: "{}" });
-    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "The backup couldn’t be made.");
-    const link = h("a", { href: URL.createObjectURL(await response.blob()), download: `localGPT Home ${new Date().toLocaleDateString("sv")}.localgpthome` });
+    const file = await download("/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const link = h("a", { href: URL.createObjectURL(file), download: `localGPT Home ${new Date().toLocaleDateString("sv")}.localgpthome` });
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     drawLast(new Date());

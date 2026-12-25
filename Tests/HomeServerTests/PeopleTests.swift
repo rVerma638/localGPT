@@ -129,6 +129,32 @@ final class PeopleTests: HomeTestCase {
         }
     }
 
+    func testTheSameQuestionTwiceIsSentOnce() async throws {
+        try await withHome { owner, _, fake, provider in
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            let question: [String: Any] = ["id": "one", "provider": provider, "model": "small", "text": "please wait"]
+            let started = try await owner.object(.post, "/api/messages", question)
+            let first = try XCTUnwrap(started["id"] as? String)
+            let again = try await owner.object(.post, "/api/messages", question)
+            XCTAssertEqual(again["id"] as? String, first, "also while the reply is still coming")
+            try await owner.call(.post, "/api/chats/\(first)/stop", [:], expect: 204)
+            let late = try await owner.object(.post, "/api/messages", question)
+            XCTAssertEqual(late["id"] as? String, first)
+            let messages = try await owner.object(.get, "/api/chats/\(first)")["messages"] as? [Any]
+            XCTAssertEqual(messages?.count, 2)
+            let sent = await fake.requests.count
+            XCTAssertEqual(sent, 1)
+            // An ID belongs to one person, and a new one is a new question.
+            let other = try await kim.object(.post, "/api/messages", question)
+            XCTAssertNotEqual(other["id"] as? String, first)
+            var next = question
+            next["id"] = "two"
+            let second = try await owner.object(.post, "/api/messages", next)
+            XCTAssertNotEqual(second["id"] as? String, first)
+        }
+    }
+
     func testNoReplyStartsAfterAccessEnds() async throws {
         try await withHome { owner, server, fake, provider in
             try await Browser(owner.client).join(try await owner.invite("Kim"))
