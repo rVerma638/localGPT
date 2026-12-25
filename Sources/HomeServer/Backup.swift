@@ -251,6 +251,8 @@ extension HomeStore {
                     try restored.note(.restored, by: owner)
                 }
             }
+        } catch LibraryError.newer {
+            throw HomeError.invalid("This backup was made by a newer localGPT Home. Update localGPT Home on this Mac, then restore it again.")
         }
         return prepared
     }
