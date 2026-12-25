@@ -30,7 +30,7 @@ const session = {
     opening++;
     state.reply?.abort();
     localStorage.removeItem("session");
-    Object.assign(state, { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
   },
 };
 
@@ -66,7 +66,20 @@ async function api(method, path, body, headers = session.headers()) {
   return data;
 }
 
-const state = { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() };
+/// Gets a file to save. Like `api`, it gives nothing to a session that has ended.
+async function download(path, options = {}) {
+  const same = session.same();
+  const response = await fetch("/api" + path, { ...options, headers: { ...session.headers(), ...options.headers } })
+    .catch(() => { throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac."); });
+  const file = response.ok ? await response.blob() : null;
+  const data = response.ok ? null : await response.json().catch(() => null);
+  same();
+  if (response.status === 401 && state.account) signedOut();
+  if (!response.ok) throw new Error(data?.error ?? "This couldn’t be loaded.");
+  return file;
+}
+
+const state = { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() };
 
 // Setup and sign-in
 
@@ -222,12 +235,22 @@ async function openHome() {
   root.replaceChildren(frame);
   offerPages();
   const turn = opening;
-  const [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  let chats, models;
+  try {
+    [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  } catch (error) {
+    if (turn === opening && state.account) {
+      show("Your chats couldn’t be loaded", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
+        h("p", { className: "bad", role: "alert" }, error.message), h("button", { type: "button", className: "main", onclick: openHome }, "Try again"))));
+    }
+    return;
+  }
   if (turn !== opening) {
     // Someone already opened a page or sent a question. That stays in view, and a chat they started stays in the list.
     if (!state.account) return;
     state.chats = [...state.chats, ...chats.filter((chat) => !state.chats.some((other) => other.id === chat.id))];
-    drawList(frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id);
+    if (!state.models.length) state.models = models;
+    drawList(openNow());
     return;
   }
   Object.assign(state, { chats, models });
@@ -258,6 +281,9 @@ async function finishLeaving() {
   localStorage.removeItem("signingOut");
   if (linkCode()) await join(linkCode()); else signIn();
 }
+
+/// The page or chat in view, for drawing the menu again without opening anything.
+const openNow = () => frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id;
 
 function drawList(current) {
   list.replaceChildren(...state.chats.map((chat) => h("button", {
@@ -314,6 +340,19 @@ function chatModelName(chat) {
 }
 
 let opening = 0;
+
+/// Sends a question. When its answer was lost, sending the same one again uses the same ID, so the server sends it to
+/// the provider only once.
+async function sendOnce(question) {
+  const content = JSON.stringify(question);
+  if (state.unanswered?.content !== content) {
+    state.unanswered = { content, id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("") };
+  }
+  const sent = state.unanswered;
+  const chat = await api("POST", "/messages", { ...question, id: sent.id });
+  if (state.unanswered === sent) state.unanswered = null;
+  return chat;
+}
 
 async function openChat(id) {
   const turn = ++opening;
@@ -379,9 +418,9 @@ async function openChat(id) {
     scroll, compose);
   const remove = async () => {
     try {
-      await api("DELETE", "/chats/" + state.chat.id);
-      state.chats = state.chats.filter((chat) => chat.id !== state.chat.id);
-      openChat(null);
+      await api("DELETE", "/chats/" + id);
+      state.chats = state.chats.filter((chat) => chat.id !== id);
+      if (turn === opening) openChat(null); else drawList(openNow());
     } catch (error) { fail(error); }
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
@@ -413,15 +452,17 @@ async function openChat(id) {
     state.reply = waiting;
     button.disabled = true;
     const model = state.models[picker.value];
+    const question = {
+      chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
+    };
     try {
-      const chat = await api("POST", "/messages", {
-        chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
-      });
-      state.drafts.delete(id);
-      if (about) state.asking = new Set();
+      const chat = await sendOnce(question);
+      // Something typed meanwhile in another new chat stays.
+      if (state.drafts.get(id)?.trim() === text) state.drafts.delete(id);
+      if (about && String([...state.asking]) === String(question.files ?? [])) state.asking = new Set();
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
-      if (turn !== opening) { drawList(state.chat?.id); return; }
+      if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
       drawList(chat.id);
       input.value = "";
@@ -677,12 +718,6 @@ async function openReader(id, ordinal = 0, fingerprint) {
     title.textContent ||= "Can’t open this";
     body.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message));
   }
-}
-
-async function download(path) {
-  const response = await fetch("/api" + path, { headers: session.headers() });
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "This couldn’t be loaded.");
-  return response.blob();
 }
 
 /// The cited page as it looks in the PDF.
@@ -1269,9 +1304,8 @@ const openBackup = () => openPage("backup", "Backup", async () => {
   const drawLast = (date) => { last.textContent = date ? "Last downloaded " + new Date(date).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) + "." : "No backup has been downloaded yet."; };
   drawLast(backup.last);
   const save = h("button", { type: "button", className: "main", disabled: !backup.hasCode, "data-busy": "Preparing…", onclick: () => run(save, problem, async () => {
-    const response = await fetch("/api/backup", { method: "POST", headers: { ...session.headers(), "Content-Type": "application/json" }, body: "{}" });
-    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "The backup couldn’t be made.");
-    const link = h("a", { href: URL.createObjectURL(await response.blob()), download: `localGPT Home ${new Date().toLocaleDateString("sv")}.localgpthome` });
+    const file = await download("/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const link = h("a", { href: URL.createObjectURL(file), download: `localGPT Home ${new Date().toLocaleDateString("sv")}.localgpthome` });
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     drawLast(new Date());
