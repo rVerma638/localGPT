@@ -222,6 +222,43 @@ async function api(session, method, path, body) {
   check('a question sent again after a lost answer reaches the provider once', sent === before + 1);
   check('and is in one chat', (await listed('A second question')) === 1);
 
+  // New chat is pressed again, and the question is asked before that chat has opened.
+  const box = page.getByLabel('Message', { exact: true }), asked = sent;
+  await button(page, 'New chat').click();
+  await page.getByRole('heading', { name: 'New chat' }).waitFor();
+  await ready(page);
+  held = await hold(page, 'GET', '/models');
+  await button(page, 'New chat').click();
+  await held.waiting;
+  await box.fill('A quick question');
+  await box.press('Enter');
+  await held.release();
+  await page.waitForTimeout(1000);
+  check('a question asked while a new chat opens stays in view', await page.locator('main').getByText('Hello').isVisible());
+  check('and isn’t left in the box', (await box.inputValue()) === '' && sent === asked + 1);
+
+  // A new chat is opened while the question is on its way.
+  await button(page, 'New chat').click();
+  await page.getByRole('heading', { name: 'New chat' }).waitFor();
+  await ready(page);
+  held = await hold(page, 'POST', '/messages');
+  await box.fill('A question on its way');
+  await box.press('Enter');
+  await held.waiting;
+  await button(page, 'New chat').click();
+  await page.waitForTimeout(500);
+  check('a new chat doesn’t offer a question that is on its way', (await box.inputValue()) === '');
+  await held.release();
+  await page.route(home + 'api/messages', async (route) => { await page.waitForTimeout(1000); await route.abort(); }, { times: 1 });
+  await box.fill('A question that fails');
+  await box.press('Enter');
+  await button(page, 'New chat').click();
+  await page.waitForTimeout(2000);
+  check('a question that couldn’t be sent comes back', (await box.inputValue()) === 'A question that fails');
+  await box.fill('');
+  await page.locator('nav .list').getByRole('button', { name: 'A second question', exact: true }).click();
+  await page.getByRole('heading', { name: 'A second question' }).waitFor();
+
   held = await hold(page, 'DELETE', '/chats/*');
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('button', { name: 'Delete for good?', exact: true }).click();
