@@ -63,8 +63,8 @@ localGPT Home is a separate app for a household. It runs a small server on this 
 
 1. Build it with `bash scripts/build-home.sh`, then open `.build/localGPT Home.app`. macOS may ask for Keychain access.
 2. Choose **Open in Browser** and create the owner account.
-3. In **Providers and models**, add OpenAI, Anthropic, Google Gemini, NVIDIA or another OpenAI-compatible provider. The app asks for the provider's model list with the key, then encrypts the key on this Mac. Some providers do not check the key until the first message.
-4. Turn on the models you want. "Not tried yet" means a model is listed but has not answered here, so it may not chat or your account may not include it. Then choose **New chat** and ask something. You can close the page while a reply arrives.
+3. In **Providers and models**, choose OpenAI, Anthropic, Google Gemini, NVIDIA or another OpenAI-compatible provider, and paste its key. The app asks for the provider's model list, then encrypts the key on this Mac. Some providers do not check the key until the first message.
+4. Turn on the models you want. "Not tested" means a model is listed but has not answered here, so it may not chat or your account may not include it. **Send a test** checks it with one short message, which the provider may charge for. Then choose **New chat** and ask something. You can close the page while a reply arrives.
 
 ### People
 

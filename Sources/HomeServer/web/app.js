@@ -408,12 +408,24 @@ addEventListener("click", (event) => {
 
 // Chat
 
+const brands = { deepseek: "DeepSeek", minimax: "MiniMax", qwq: "QwQ", usdcode: "USD Code", openai: "OpenAI", chatgpt: "ChatGPT", it: "Instruct" };
+
 /// "nvidia/nemotron-3.5-lightning-30b-a3b" reads as "Nemotron 3.5 Lightning 30B A3B". A name from the provider is kept.
 function friendly(id, label = id) {
   if (label !== id) return label;
-  return id.split("/").pop().split(/[-_:]+/).map((word) =>
-    /^(gpt|glm|oss|vl)$/.test(word) || /^[a-z]?\d+[bm]$/.test(word) || /^a\d+b$/.test(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+  return id.split("/").pop().split(/[-_:]+/).filter(Boolean).map((word) => brands[word]
+    ?? (/^(gpt|glm|oss|vl)[\d.]*$/.test(word) || /^[a-z]?\d+[bm]$/.test(word) || /^a\d+b$/.test(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1))).join(" ");
 }
+
+/// What is known about a model, in the order it is worth trying. The number is its trial on the server.
+const standings = {
+  1: { word: "Working", className: "good" },
+  0: { word: "Not tested", className: "", picker: " (not tested)", about: "It hasn’t answered here yet. Being in the provider’s list doesn’t show that it works for your account." },
+  2: { word: "Unavailable", className: "bad", picker: " (unavailable last time)", about: "The provider couldn’t find it for your account when it was last used." },
+  3: { word: "Doesn’t work here", className: "bad", picker: " (doesn’t work here)", about: "The provider turned down a plain test message, so it can’t be used for chat here." },
+};
+const standing = (model) => model.canChat === false ? { word: "Not for chat", className: "", about: "It is made for something else, such as search or speech." } : standings[model.trial];
+const usable = (model) => model.trial < 2;
 
 /// Two models that would read the same show their full IDs instead.
 function modelName(model) {
@@ -475,19 +487,25 @@ async function openChat(id, message) {
   });
   const fit = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + 2 + "px"; };
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
-    h("option", { value: index }, modelName(model) + " · " + model.provider + (model.trial === 2 ? " (not found last time)" : ""))));
+    h("option", { value: index }, modelName(model) + " · " + model.provider + (standing(model).picker ?? ""))));
   const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
-  const remembered = state.models.findIndex((model) => model.providerID + model.model === localStorage.getItem("model"));
+  const favorite = state.models.findIndex((model) => model.preferred);
   // The person's own choice comes first, then a model known to answer, then one that hasn't failed.
-  const best = [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
-    state.models.findIndex((model) => model.trial !== 2)].find((index) => index >= 0);
+  const best = [state.models[favorite] && usable(state.models[favorite]) ? favorite : -1, state.models.findIndex((model) => model.trial === 1),
+    state.models.findIndex(usable)].find((index) => index >= 0);
+  // A different model is never put in place of the chosen one without saying so.
+  const swapped = best !== undefined && favorite >= 0 && best !== favorite
+    && h("p", { className: "quiet swapped" }, `${modelName(state.models[favorite])} didn’t work last time, so ${modelName(state.models[best])} is selected.`);
   // When every model has failed, sending waits for a deliberate choice.
   if (best === undefined && state.models.length) picker.prepend(h("option", { value: "", disabled: true }, "Choose a model"));
   picker.value = best ?? "";
   details();
   picker.addEventListener("change", () => {
     const model = state.models[picker.value];
-    localStorage.setItem("model", model.providerID + model.model);
+    for (const other of state.models) other.preferred = other === model;
+    // Remembered for this person in every browser. If it can't be saved, the choice still holds for this chat.
+    api("PUT", "/models/preferred", { provider: model.providerID, model: model.model }).catch(() => {});
+    if (swapped) swapped.remove();
     details();
     update();
   });
@@ -559,7 +577,7 @@ async function openChat(id, message) {
   } else if (!saved && !state.models.length) {
     compose = null;
   } else {
-    compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, input,
+    compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && swapped, input,
       about?.panel,
       h("div", { className: "row" }, state.chat ? h("span") : h("div", { className: "row choices" }, picker, about.button), button)));
   }
@@ -644,7 +662,7 @@ async function openChat(id, message) {
         if (turn !== opening) return;
         ending = last.state === "pending"
           ? { state: "failed", note: "The connection dropped. The reply may still be arriving.", unknown: true }
-          : { state: last.state, note: last.note };
+          : { state: last.state, note: last.note, usage: last.usage };
         text = last.text || text;
       } catch (error) { ending = { state: "failed", note: error.message, unknown: true }; }
     }
@@ -654,7 +672,7 @@ async function openChat(id, message) {
     if (saved?.files.length) citations = await api("GET", "/chats/" + chat).then((latest) => latest.messages.at(-1).citations, () => undefined);
     if (turn !== opening) return;
     const stay = atEnd();
-    holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations }));
+    holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations, usage: ending.usage }));
     say(ending.state === "done" ? "The reply is finished." : ending.note);
     if (ending.unknown) showReload();
     else if (ending.state !== "done") {
@@ -710,7 +728,7 @@ async function openChat(id, message) {
     if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
     if (pending) follow(id, new AbortController());
   } else {
-    if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
+    if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on worked when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
     problem.hidden = !problem.textContent;
     column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
@@ -733,6 +751,8 @@ function bubble(message) {
   const holder = h("div", { className: "message", "data-id": message.id }, message.text ? markdown(message.text) : [], waiting);
   if (message.citations && message.text) holder.append(...cite(holder, message));
   if (note) holder.append(note);
+  if (message.usage) holder.append(h("div", { className: "note used", title: "Tokens are the pieces of words that providers count and charge for." },
+    `${message.usage.input.toLocaleString()} tokens read · ${message.usage.output.toLocaleString()} written`));
   if (message.text && !waiting) holder.append(copyButton("Copy reply", message.text));
   return holder;
 }
@@ -1268,11 +1288,11 @@ function codeBlock(code, language) {
 // Providers
 
 const presets = [
-  { label: "OpenAI", kind: "openai" },
-  { label: "Anthropic", kind: "anthropic" },
-  { label: "Google Gemini", kind: "compatible", address: "https://generativelanguage.googleapis.com/v1beta/openai" },
-  { label: "NVIDIA", kind: "compatible", address: "https://integrate.api.nvidia.com/v1" },
-  { label: "Other (OpenAI-compatible)", kind: "compatible", address: "", other: true },
+  { label: "OpenAI", kind: "openai", keys: "https://platform.openai.com/api-keys" },
+  { label: "Anthropic", kind: "anthropic", keys: "https://platform.claude.com/settings/keys" },
+  { label: "Google Gemini", kind: "compatible", address: "https://generativelanguage.googleapis.com/v1beta/openai", keys: "https://aistudio.google.com/apikey" },
+  { label: "NVIDIA", kind: "compatible", address: "https://integrate.api.nvidia.com/v1", keys: "https://build.nvidia.com/settings/api-keys" },
+  { label: "Another provider", kind: "compatible", address: "", other: true },
 ];
 
 const openAdmin = () => openPage("admin", "Providers and models", async () => {
@@ -1318,15 +1338,21 @@ function addSection(added, open) {
   const name = field("Name", { name: "name", maxLength: 60, value: presets[0].label });
   const address = field("Web address", { name: "address", placeholder: "https://…/v1", autocapitalize: "off", spellcheck: false });
   const key = field("API key", { name: "key", type: "password", autocomplete: "off" });
-  const save = h("button", { type: "submit", className: "main", "data-busy": "Testing the key…" }, "Test and save");
+  const save = h("button", { type: "submit", className: "main", "data-busy": "Connecting…" }, "Connect");
   const change = () => {
     const preset = presets[type.value];
     name.lastChild.value = preset.other ? "" : preset.label;
     address.hidden = preset.kind !== "compatible";
+    // A known provider needs nothing but a key.
+    more.open = Boolean(preset.other);
+    help.replaceChildren(...preset.keys ? ["Get a key from ", h("a", { href: preset.keys, target: "_blank", rel: "noopener noreferrer" }, preset.label + "’s website"), ", then paste it here."]
+      : ["Works with any service that offers an OpenAI-compatible address, including a model running on this Mac."]);
     address.lastChild.required = preset.kind === "compatible";
     address.lastChild.value = preset.address ?? "";
     key.lastChild.required = !preset.other;
   };
+  const more = h("details", {}, h("summary", {}, "Name and address"), h("div", { className: "fields" }, name, address));
+  const help = h("p", { className: "quiet" });
   type.addEventListener("change", change);
   change();
   const form = h("form", { className: "panel", hidden: !open, onsubmit: (event) => {
@@ -1339,23 +1365,47 @@ function addSection(added, open) {
       form.hidden = true;
       toggle.hidden = false;
       await added(provider);
-    });
-  } }, h("label", {}, "Provider", type), name, address, key,
-  h("p", { className: "quiet" }, "Testing asks the provider for its list of models. It sends no messages. Some providers don’t check the key until the first message."), problem, h("div", { className: "row" }, save));
+    }, "Connected. Now turn on a model.");
+  } }, h("label", {}, "Provider", type), help, key, more, problem, h("div", { className: "row" }, save));
   const toggle = h("button", { type: "button", hidden: open, onclick: () => { form.hidden = false; toggle.hidden = true; type.focus(); } }, "Add a provider");
   return h("section", { className: "section" }, toggle, form);
 }
 
+const providerProblems = {
+  key: ["Key not accepted", "Replace the key, or check on the provider’s website that it is still active."],
+  billing: ["Out of credit", "Add credit or raise the spending limit on the provider’s website."],
+  limit: ["Too many messages", "The provider asked to slow down. Wait a little before the next message."],
+  unavailable: ["Having problems", "The trouble is on the provider’s side. Try again later."],
+  connection: ["Can’t be reached", "Check this Mac’s internet connection and the provider’s address."],
+};
+
+/// How the provider did when it was last used, and what to do about a problem.
+function healthLines({ health, keyProven, keyEnding }) {
+  const [word, advice] = providerProblems[health.problem] ?? [health.connected ? "Connected" : "Not used yet"];
+  return [h("p", {}, h("span", { className: "badge " + (health.problem ? "bad" : health.connected ? "good" : "") }, word), " ",
+      h("span", { className: "quiet" }, [health.problem && "Since " + moment(health.failed), health.connected && "Last connected " + moment(health.connected)].filter(Boolean).join(" · "))),
+    advice && h("p", {}, advice),
+    !health.problem && !keyProven && keyEnding && h("p", { className: "quiet" }, "The key is saved but not proven yet, because this provider lists its models without checking it. Test a model to be sure.")];
+}
+
 function providerSection(provider, changed) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const health = h("div", { className: "health" });
   const count = h("span", { className: "quiet" });
   const models = h("ul", { className: "models" });
+  // Which models show their details, and what their last test said. Both outlast a redraw.
+  const opened = new Set(), results = new Map();
   let all = false;
   const more = h("button", { type: "button", className: "plain", onclick: () => { all = true; draw(); } });
   const hint = h("span", { className: "quiet" });
   const search = h("input", { type: "search", placeholder: "Find a model", "aria-label": "Find a model from " + provider.name, oninput: () => draw() });
   const path = "/admin/providers/" + provider.id;
   const take = async (next) => { provider = next; draw(); await changed(next); };
+  const summarize = () => {
+    const on = provider.models.filter((model) => model.enabled).length;
+    count.textContent = on ? `${on} of ${provider.models.length} models on` : "No models are on yet. Turn on the ones you want in chat.";
+    health.replaceChildren(...healthLines(provider).filter(Boolean));
+  };
   const draw = () => {
     const wanted = search.value.trim().toLowerCase();
     const likely = (model) => model.enabled || (provider.documented?.length ? provider.documented.includes(model.id) : model.canChat);
@@ -1366,27 +1416,55 @@ function providerSection(provider, changed) {
     more.textContent = `Show ${hidden} more`;
     hint.hidden = !hidden;
     hint.textContent = provider.documented?.length ? "Showing models that NVIDIA documents for chat." : "Models that aren’t for chat are hidden.";
-    found.sort((a, b) => b.enabled - a.enabled || b.canChat - a.canChat);
-    count.textContent = `${provider.models.filter((model) => model.enabled).length} of ${provider.models.length} models on`;
-    models.replaceChildren(...found.slice(0, 200).map((model) => h("li", {}, h("label", {},
-      h("input", { type: "checkbox", checked: model.enabled, disabled: !model.canChat, onchange: (event) => choose(model.id, event.currentTarget) }),
-      h("span", {}, friendly(model.id, model.label), h("small", {}, model.id), about(model) && h("small", {}, about(model)))))));
+    const rank = (model) => (model.enabled ? 0 : 10) + (model.canChat ? [1, 0, 2, 3][model.trial] : 4);
+    found.sort((a, b) => rank(a) - rank(b));
+    summarize();
+    models.replaceChildren(...found.slice(0, 200).map(modelRow));
     if (!found.length) {
       const exact = search.value.trim();
       models.append(h("li", {}, h("label", {}, exact
-        ? h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => { search.value = ""; await take(await api("PUT", path + "/models", { model: exact, enabled: true })); }) }, `Turn on “${exact}”`)
+        ? h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => { search.value = ""; opened.add(exact); await take(await api("PUT", path + "/models", { model: exact, enabled: true })); }) }, `Turn on “${exact}”`)
         : "This provider listed no models. Type a model ID above to add it.")));
     }
-    search.hidden = false;
   };
-  const choose = async (model, box) => {
+  const modelRow = (model) => {
+    const name = friendly(model.id, model.label), { word, className } = standing(model);
+    const twin = provider.models.some((other) => other !== model && friendly(other.id, other.label) === name);
+    const badge = h("span", { className: "badge " + className }, word);
+    const details = h("details", { open: opened.has(model.id), ontoggle: () => { if (details.open) opened.add(model.id); else opened.delete(model.id); } },
+      h("summary", { "aria-label": "Details of " + name }, "Details"), modelDetails(model, name));
+    return h("li", {}, h("label", {}, h("input", { type: "checkbox", checked: model.enabled, disabled: !model.canChat, onchange: (event) => choose(model, event.currentTarget, details) }),
+      h("span", {}, name, twin && h("small", {}, model.id)), badge), details);
+  };
+  const modelDetails = (model, name) => {
+    const wrong = h("p", { className: "bad", role: "alert", hidden: true });
+    const past = results.get(model.id);
+    const go = h("button", { type: "button", className: "main", "data-busy": "Testing…", onclick: () => run(go, wrong, async () => {
+      const result = await api("POST", path + "/test", { model: model.id });
+      results.set(model.id, result);
+      await take(result.provider);
+      tell(result.worked ? `${name} works.` : `${name} didn’t pass the test.`);
+      // The row was drawn again. The keyboard goes on from its new button.
+      [...models.querySelectorAll("[data-model]")].find((node) => node.dataset.model === model.id)?.focus();
+    }) }, model.trial === 0 ? "Send a test" : "Test again");
+    go.dataset.model = model.id;
+    return h("div", { className: "fields" },
+      h("p", { className: "quiet" }, "Model ID: ", h("code", {}, model.id)),
+      model.source !== "listed" && h("p", { className: "quiet" }, model.source === "manual" ? "Added by hand. The provider doesn’t list it." : "No longer in the provider’s list, so it may stop working."),
+      past ? h("p", { className: past.worked ? "" : "bad" }, past.message) : standing(model).about && h("p", { className: "quiet" }, standing(model).about),
+      model.canChat && h("p", { className: "quiet" }, `A test sends one short message to ${provider.name}, which may charge a small amount for it. Nothing from your chats is sent.`),
+      wrong, model.canChat && h("div", { className: "row" }, go));
+  };
+  const choose = async (model, box, details) => {
     box.disabled = true;
     problem.hidden = true;
     try {
-      const next = await api("PUT", path + "/models", { model, enabled: box.checked });
+      const next = await api("PUT", path + "/models", { model: model.id, enabled: box.checked });
       provider = next;
-      count.textContent = `${next.models.filter((entry) => entry.enabled).length} of ${next.models.length} models on`;
+      summarize();
       await changed(next);
+      // Offers the test at the moment it is useful. Nothing is sent until it is asked for.
+      if (box.checked && model.trial === 0) details.open = true;
     } catch (error) {
       box.checked = !box.checked;
       problem.textContent = error.message;
@@ -1395,38 +1473,38 @@ function providerSection(provider, changed) {
     box.disabled = false;
   };
 
-  const refresh = h("button", { type: "button", "data-busy": "Updating…", onclick: () => run(refresh, problem, async () => take(await api("POST", path + "/refresh", {}))) }, "Update list");
+  // A failed attempt changes what is known about the provider too.
+  const refresh = h("button", { type: "button", "data-busy": "Checking…", onclick: () => run(refresh, problem, async () => {
+    try { await take(await api("POST", path + "/refresh", {})); } catch (error) {
+      const latest = (await api("GET", "/admin/providers").catch(() => [])).find((other) => other.id === provider.id);
+      if (latest) await take(latest);
+      throw error;
+    }
+  }, "Connected. The list is up to date.") }, "Check connection");
   const keyInput = field("New API key", { type: "password", autocomplete: "off" });
   const ending = h("span", { className: "quiet" });
   const drawKey = () => { ending.textContent = provider.address.replace("https://", "") + (provider.keyEnding ? " · key ending " + provider.keyEnding : " · no key"); };
-  const saveKey = h("button", { type: "submit", className: "main", "data-busy": "Testing the key…" }, "Test and replace");
+  const saveKey = h("button", { type: "submit", className: "main", "data-busy": "Connecting…" }, "Replace key");
   const keyForm = h("form", { className: "panel", hidden: true, onsubmit: (event) => {
     event.preventDefault();
     run(saveKey, problem, async () => {
-      await take(await api("PATCH", path, { key: keyInput.lastChild.value }));
+      const next = await api("PATCH", path, { key: keyInput.lastChild.value });
+      results.clear();
+      await take(next);
       keyForm.reset();
       keyForm.hidden = true;
       drawKey();
-    });
-  } }, keyInput, h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: () => { keyForm.reset(); keyForm.hidden = true; } }, "Cancel")));
-  const remove = sureButton("Remove", "Remove it and its key?", problem, async () => { await api("DELETE", path); await changed(null); });
+    }, "Key replaced. Models need testing again.");
+  } }, keyInput, h("p", { className: "quiet" }, "What was known about each model is cleared, because another key may not have the same access."),
+  h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: () => { keyForm.reset(); keyForm.hidden = true; } }, "Cancel")));
+  const remove = sureButton("Remove", "Remove it and its key?", problem, async () => { await api("DELETE", path); await changed(null); }, "Provider removed.");
   draw();
   drawKey();
   return h("section", { className: "section" },
     h("div", { className: "head" }, h("h2", {}, provider.name), h("div", { className: "row" }, refresh,
       h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key"), remove)),
-    ending, keyForm, problem,
+    ending, health, keyForm, problem,
     h("div", { className: "row" }, count), search, models, h("div", { className: "row" }, hint, more));
-}
-
-/// What the family should know before turning a model on. A model that has answered here needs no note.
-function about(model) {
-  if (!model.canChat) return "Not a chat model";
-  return [
-    model.source === "manual" && "Added by hand",
-    model.source === "dropped" && "No longer in the provider’s list",
-    ["Not tried yet", null, "Not found when last used"][model.trial],
-  ].filter(Boolean).join(" · ");
 }
 
 function instructionsSection({ text, standard }) {
@@ -1622,6 +1700,7 @@ const sentences = {
   recoveryCodeMade: () => "made a recovery code", tookOver: () => "became the owner with the recovery code",
   providerAdded: (name) => `added ${name}`, providerRemoved: (name) => `removed ${name}`, providerRenamed: (name, old) => `renamed ${old} to ${name}`,
   keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
+  modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
 };

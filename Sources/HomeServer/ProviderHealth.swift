@@ -1,0 +1,119 @@
+import ChatCore
+import Foundation
+
+/// What a request showed about a provider, its key or one of its models.
+enum ProviderSign: Sendable {
+    /// It sent its list of models. Many providers do that without checking the key.
+    case listed
+    /// A model answered, so the provider, the key and the model all work.
+    case replied
+    case failed(ProviderFailure)
+    /// A plain test message failed, so the length of a chat can't be the reason.
+    case testFailed(ProviderFailure)
+
+    var trial: ProviderModel.Trial? {
+        switch self {
+        case .listed: return nil
+        case .replied: return .answered
+        case .failed(.model), .testFailed(.model): return .notFound
+        case .testFailed(.rejected), .testFailed(.tooLong): return .incompatible
+        case .failed, .testFailed: return nil
+        }
+    }
+
+    /// Problems that concern the whole provider. One model's trouble says nothing about the others.
+    var problem: ProviderHealth.Problem? {
+        guard case .failed(let failure) = self else {
+            if case .testFailed(let failure) = self { return ProviderSign.failed(failure).problem }
+            return nil
+        }
+        switch failure {
+        case .key: return .key
+        case .billing: return .billing
+        case .limit: return .limit
+        case .unavailable: return .unavailable
+        case .connection: return .connection
+        default: return nil
+        }
+    }
+
+    var worked: Bool {
+        switch self {
+        case .listed, .replied: return true
+        case .failed, .testFailed: return false
+        }
+    }
+}
+
+/// How a provider did when it was last used. It is never checked in the background, so nothing is sent just for this.
+struct ProviderHealth: Codable, Equatable {
+    enum Problem: String, Codable {
+        case key, billing, limit, unavailable, connection
+    }
+
+    /// When it last answered anything.
+    var connected: Date?
+    /// When a model last replied, which is what proves the key.
+    var replied: Date?
+    /// Set by a failure and cleared by the next success.
+    var problem: Problem?
+    var failed: Date?
+}
+
+struct ModelChoice: Codable, Equatable {
+    let provider: UUID
+    let model: String
+}
+
+/// Both are kept as settings, so an earlier build of the app can still open the file and ignores them.
+extension HomeStore {
+    private static func healthName(_ provider: UUID) -> String { "provider/" + provider.uuidString }
+    private static func preferenceName(_ person: UUID) -> String { "model/" + person.uuidString }
+
+    /// Call it inside `locked`.
+    private func saved<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
+        try setting(name).flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
+    }
+
+    /// Call it inside `locked`.
+    private func save(_ value: some Encodable, _ name: String) throws {
+        try set(name, to: String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
+    }
+
+    func health(of provider: UUID) throws -> ProviderHealth {
+        try db.locked { try saved(ProviderHealth.self, Self.healthName(provider)) } ?? ProviderHealth()
+    }
+
+    /// Call it inside `locked`.
+    func forgetHealth(of provider: UUID) throws {
+        try db.execute("DELETE FROM setting WHERE name = ?", [.text(Self.healthName(provider))])
+    }
+
+    /// Ignored when the provider was removed or its key replaced since the request was sent.
+    func record(_ sign: ProviderSign, for model: String? = nil, of provider: Provider, now: Date = Date()) throws {
+        try db.locked {
+            try db.transaction {
+                guard try !db.rows("SELECT 1 FROM provider WHERE id = ? AND secret = ?",
+                                   [.text(provider.id.uuidString), .text(provider.key)], read: { _ in true }).isEmpty else { return }
+                if let model, let trial = sign.trial { try mark(trial, for: model, of: provider) }
+                var health = try saved(ProviderHealth.self, Self.healthName(provider.id)) ?? ProviderHealth()
+                if sign.worked {
+                    health.connected = now
+                    if case .replied = sign { health.replied = now }
+                    (health.problem, health.failed) = (nil, nil)
+                } else if let problem = sign.problem {
+                    (health.problem, health.failed) = (problem, now)
+                } else { return }
+                try save(health, Self.healthName(provider.id))
+            }
+        }
+    }
+
+    func preferredModel(of person: UUID) throws -> ModelChoice? {
+        try db.locked { try saved(ModelChoice.self, Self.preferenceName(person)) }
+    }
+
+    func setPreferredModel(_ choice: ModelChoice, of person: UUID) throws {
+        try db.locked { try save(choice, Self.preferenceName(person)) }
+    }
+}

@@ -145,4 +145,58 @@ final class ProviderClientTests: XCTestCase {
         XCTAssertEqual(models, [ProviderModel(id: "a", label: "Model A", maxOutput: 64000), ProviderModel(id: "b", label: "b", maxOutput: nil)])
         XCTAssertThrowsError(try ProviderClient.models(Data("<html>".utf8)))
     }
+
+    private func failure(_ status: Int, _ body: String, wait: Int? = nil) -> ProviderFailure {
+        ProviderFailure(status: status, body: Data(body.utf8), wait: wait)
+    }
+
+    func testEachProvidersErrorsAreToldApart() {
+        // Gemini answers a bad key with 400, sometimes inside a list.
+        let gemini = #"{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#
+        XCTAssertEqual(failure(400, gemini), .key)
+        XCTAssertEqual(failure(400, "[" + gemini + "]"), .key)
+        XCTAssertEqual(failure(429, #"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#), .limit(wait: nil))
+        XCTAssertEqual(failure(402, #"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#), .billing)
+        // OpenAI uses 429 both for too many messages and for an empty account.
+        XCTAssertEqual(failure(429, #"{"error":{"type":"insufficient_quota","code":"credit_balance_exhausted"}}"#, wait: 5), .billing)
+        XCTAssertEqual(failure(429, #"{"error":{"code":"rate_limit_exceeded"}}"#, wait: 5), .limit(wait: 5))
+        XCTAssertEqual(failure(400, #"{"error":{"code":"context_length_exceeded"}}"#), .tooLong)
+        XCTAssertEqual(failure(400, #"{"error":{"code":"model_not_found"}}"#), .model)
+        // Anthropic
+        XCTAssertEqual(failure(529, #"{"type":"error","error":{"type":"overloaded_error"}}"#), .unavailable)
+        XCTAssertEqual(failure(404, #"{"type":"error","error":{"type":"not_found_error"}}"#), .model)
+        // NVIDIA
+        XCTAssertEqual(failure(410, "gone"), .model)
+        XCTAssertEqual(failure(422, #"{"detail":"bad"}"#), .rejected)
+        XCTAssertEqual(failure(202, ""), .interrupted, "it may still run and be charged for")
+        for odd in ["", "[]", "null", "<html>", #"{"error":"text"}"#, #"{"error":{"code":7,"details":"x"}}"#] {
+            XCTAssertEqual(failure(500, odd), .unavailable, odd)
+        }
+    }
+
+    func testErrorsInsideAReplyAreToldApart() throws {
+        func thrown(_ kind: Provider.Kind, _ event: String) throws -> ProviderFailure? {
+            let client = try client(kind)
+            do { _ = try client.pieces(event) } catch { return error as? ProviderFailure }
+            return nil
+        }
+        XCTAssertEqual(try thrown(.openAI, #"{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"m"}}}"#), .limit(wait: nil))
+        XCTAssertEqual(try thrown(.openAI, #"{"type":"error","code":"insufficient_quota","message":"m"}"#), .billing)
+        XCTAssertEqual(try thrown(.anthropic, #"{"type":"error","error":{"type":"rate_limit_error"}}"#), .limit(wait: nil))
+        XCTAssertEqual(try thrown(.anthropic, #"{"type":"error","error":{"type":"overloaded_error"}}"#), .unavailable)
+        XCTAssertEqual(try thrown(.compatible, #"{"error":{"type":"insufficient_quota"}}"#), .billing)
+    }
+
+    func testWaitsReadNaturally() {
+        XCTAssertTrue(ProviderFailure.limit(wait: 20).localizedDescription.contains("20 seconds"))
+        XCTAssertTrue(ProviderFailure.limit(wait: 600).localizedDescription.contains("10 minutes"))
+        XCTAssertTrue(ProviderFailure.limit(wait: nil).localizedDescription.contains("a minute"))
+    }
+
+    func testAKeyPastedAsANameIsRefused() {
+        for key in ["sk-proj-made-up", "nvapi-made-up", "AIzaMadeUp", "AQ.made-up"] {
+            XCTAssertThrowsError(try ProviderRules.name(key))
+            XCTAssertFalse(ProviderRules.validModel(key))
+        }
+    }
 }

@@ -40,6 +40,8 @@ struct ProviderModel: Encodable, Equatable {
     /// the account may use it.
     enum Trial: Int, Encodable {
         case untried, answered, notFound
+        /// The provider turned down a plain test message.
+        case incompatible
     }
 
     let id: String
@@ -332,6 +334,7 @@ final class HomeStore: @unchecked Sendable {
                 // What a model did with the old key says nothing about the new one.
                 if new.key != old.key {
                     try db.execute("UPDATE model SET answered = 0 WHERE provider_id = ?", [.text(old.id.uuidString)])
+                    try forgetHealth(of: old.id)
                 }
             }
         }
@@ -341,6 +344,7 @@ final class HomeStore: @unchecked Sendable {
         try db.locked {
             try db.execute("DELETE FROM provider WHERE id = ?", [.text(id.uuidString)])
             guard db.changes == 1 else { throw HomeError.missing("This provider has been removed.") }
+            try forgetHealth(of: id)
         }
     }
 
@@ -379,14 +383,12 @@ final class HomeStore: @unchecked Sendable {
     }
 
     /// The `answered` column holds the trial's number.
-    /// Ignored when the key has changed since the message was sent.
-    func record(_ trial: ProviderModel.Trial, for id: String, of provider: Provider) throws {
-        try db.locked {
-            try db.execute("""
-            UPDATE model SET answered = ? WHERE provider_id = ? AND id = ?
-                AND EXISTS (SELECT 1 FROM provider WHERE id = provider_id AND secret = ?)
-            """, [.int(trial.rawValue), .text(provider.id.uuidString), .text(id), .text(provider.key)])
-        }
+    /// Ignored when the key has changed since the message was sent. Call it inside `locked`.
+    func mark(_ trial: ProviderModel.Trial, for id: String, of provider: Provider) throws {
+        try db.execute("""
+        UPDATE model SET answered = ? WHERE provider_id = ? AND id = ?
+            AND EXISTS (SELECT 1 FROM provider WHERE id = provider_id AND secret = ?)
+        """, [.int(trial.rawValue), .text(provider.id.uuidString), .text(id), .text(provider.key)])
     }
 
     private func insert(_ model: ProviderModel, provider: UUID, keepExisting: Bool = false) throws {

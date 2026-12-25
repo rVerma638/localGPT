@@ -57,12 +57,12 @@ await page.getByLabel("Password, at least").fill(password);
 await page.getByLabel("Password again").fill(password);
 await rules(page, "setup");
 await button(page, "Create account").click();
-await page.locator("select[name=type]").selectOption({ label: "Other (OpenAI-compatible)" });
+await page.locator("select[name=type]").selectOption({ label: "Another provider" });
 await page.getByLabel("Name", { exact: true }).fill("Made-up provider");
 await page.getByLabel("Web address").fill(`http://127.0.0.1:${provider.address().port}/v1`);
 await page.getByLabel("API key", { exact: true }).fill("made-up-key-123456");
-await button(page, "Test and save").click();
-await page.getByRole("checkbox", { name: "family-large" }).check();
+await button(page, "Connect").click();
+await page.getByRole("checkbox", { name: "Family Large" }).check();
 await page.getByText("1 of 1 models on").waitFor();
 
 const pages = ["Files and facts", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"];
