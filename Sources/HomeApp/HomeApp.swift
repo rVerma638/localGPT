@@ -159,8 +159,6 @@ final class HomeControl: ObservableObject {
             try await Task.sleep(for: .milliseconds(500))
             found = await HomePresence.find(key: key)
         }
-        // One left over from an earlier build, or registered but not answering, is started afresh.
-        if found?.build != HomeFiles.build { try await BackgroundService.turnOff() }
         do { try await BackgroundService.start(key: key) } catch ServiceProblem.approval {
             needsApproval = true
             throw ServiceProblem.approval
