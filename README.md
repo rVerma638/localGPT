@@ -95,6 +95,7 @@ bash scripts/test-background.sh  # separate offline quit-and-return test
 bash scripts/build-app.sh
 open .build/localGPT.app
 bash scripts/build-home.sh  # localGPT Home, the family server
+node Tests/Browser/access.js "<setup link>"  # page checks on an empty Home, needs Playwright
 ```
 
 The script builds a local ad hoc signed app. Third-party packages are the pinned SQLCipher build and, for localGPT Home, the pinned Hummingbird web server with its dependencies. No global installation is required. Only the current development Mac has been tested.
