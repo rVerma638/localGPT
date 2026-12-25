@@ -1,8 +1,5 @@
 const { assert, eventually, sleep, workflow } = require("./helper");
 
-/// PR 2 is getting the fix for these. When it has landed here, set this to false and they become required.
-const todo = "The page updates by itself once PR 2's fix is merged";
-
 async function turnOffWhileReplying(home) {
   const owner = await home.furnish();
   const kim = await home.member(owner);
@@ -39,7 +36,7 @@ workflow("A page clears itself when access ends", async (home) => {
   const { kim } = await turnOffWhileReplying(home);
   await kim.signInPage.waitFor();
   assert.equal(await kim.page.getByText("Tell me").count(), 0);
-}, { todo });
+});
 
 async function twoBrowsers(home) {
   const owner = await home.furnish();
@@ -81,4 +78,4 @@ workflow("Open pages follow a new role without a reload", async (home) => {
   for (const kim of browsers) await kim.button("People").waitFor();
   await demote();
   for (const kim of browsers) await eventually("the admin pages are gone", async () => !await kim.button("People").isVisible());
-}, { todo });
+});

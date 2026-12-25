@@ -27,3 +27,4 @@ WebKit here is not Safari itself. Check clicks that ask for confirmation, printi
 - Put `[hold]` in a question to keep its reply open until `home.provider.release()`. `[markdown]` returns hostile Markdown.
 - `home.server.kill()` is a crash. `home.server.start()` then opens the same data again.
 - A test marked `todo` runs but can't fail the suite. Remove the mark once its fix is in.
+- A script that runs by itself, such as [access.js](access.js), takes the setup link of an empty home, reads `BROWSER` and ends with an error code on failure. Add its name to [scripts.test.js](scripts.test.js).

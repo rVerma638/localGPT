@@ -67,6 +67,79 @@ final class DigestTests: HomeTestCase {
         XCTAssertEqual(try store.runs(of: person).count, 1)
     }
 
+    /// The result and the schedule's place are saved together. When that fails, neither is, and the next round does it once.
+    func testAFailedSaveIsDoneOnceLater() throws {
+        let (store, person, _, digest) = try start()
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        for (timing, table) in [("BEFORE INSERT", "run"), ("AFTER INSERT", "run"), ("AFTER UPDATE", "schedule")] {
+            try store.db.locked { try store.db.execute("CREATE TRIGGER cut_off \(timing) ON \(table) BEGIN SELECT RAISE(FAIL, 'cut off'); END") }
+            try store.runDue(now: at(1))
+            XCTAssertEqual(try store.runs(of: person).count, 0, "\(timing) \(table)")
+            XCTAssertNil(try store.schedules(of: person)[0].processed)
+            try store.db.locked { try store.db.execute("DROP TRIGGER cut_off") }
+        }
+        let restarted = try HomeStore(folder: folder, key: key)
+        for _ in 0..<3 { try restarted.runDue(now: at(1.1)) }
+        XCTAssertEqual(try restarted.runs(of: person).map(\.due), [at(1)])
+    }
+
+    /// Several people and schedules, two copies of the server, and people stopping schedules at the same moment.
+    func testManySchedulesUnderPressureRunOnceEach() throws {
+        let (store, sam, _, digest) = try start()
+        let password = try PasswordHash("a family password")
+        let kim = try store.useLink(try store.invite(name: "Kim", role: .member, by: sam).link, password: password).id
+        let note = try KnowledgeSource(kind: .note, title: "Kim.md", bytes: Data("- [ ] swim\n".utf8))
+        try store.library(of: kim).add(note)
+        try store.addDigest("Kim's", files: [note.id], for: kim)
+        let other = try store.digests(of: kim)[0].id
+        for _ in 0..<5 {
+            try store.addSchedule(daily(13), for: digest, of: sam, now: noon)
+            try store.addSchedule(.once(at: at(1), zoneID: "UTC"), for: other, of: kim, now: noon)
+        }
+        let stopped = try store.schedules(of: sam)[0].id
+        let second = try HomeStore(folder: folder, key: key)
+        DispatchQueue.concurrentPerform(iterations: 12) { round in
+            if round == 5 { try? store.setSchedule(stopped, active: false, of: sam, now: at(1)) }
+            try? (round % 2 == 0 ? store : second).runDue(now: at(1))
+        }
+        try store.runDue(now: at(1))
+        XCTAssertTrue((4...5).contains(try store.runs(of: sam).count), "the stopped one ran before it was stopped, or not at all")
+        XCTAssertEqual(try store.runs(of: kim).count, 5)
+        XCTAssertEqual(try store.schedules(of: kim).map(\.state), Array(repeating: .done, count: 5))
+        XCTAssertTrue(try store.runs(of: kim).allSatisfy { $0.name == "Kim's" })
+    }
+
+    /// Starting a schedule again after the clock went back reaches a slot that already ran.
+    func testASlotNeverRunsTwiceAfterTheClockGoesBack() throws {
+        let (store, person, _, digest) = try start()
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        try store.runDue(now: at(1))
+        let id = try store.schedules(of: person)[0].id
+        try store.setSchedule(id, active: false, of: person, now: at(1))
+        try store.setSchedule(id, active: true, of: person, now: at(0.5))
+        for hour in [1, 1.2, 1.9] { try store.runDue(now: at(hour)) }
+        XCTAssertEqual(try store.runs(of: person).map(\.due), [at(1)])
+        try store.runDue(now: at(25))
+        XCTAssertEqual(try store.runs(of: person).map(\.due), [at(25), at(1)], "the next day is not held up")
+    }
+
+    func testNothingRunsWhileAccessIsOff() throws {
+        let (store, sam, _, _) = try start()
+        let kim = try store.useLink(try store.invite(name: "Kim", role: .member, by: sam).link, password: try PasswordHash("a family password")).id
+        let note = try KnowledgeSource(kind: .note, title: "Kim.md", bytes: Data("- [ ] swim\n".utf8))
+        try store.library(of: kim).add(note)
+        try store.addDigest("Kim's", files: [note.id], for: kim)
+        try store.addSchedule(daily(13), for: try store.digests(of: kim)[0].id, of: kim, now: noon)
+        try store.setAccess(false, of: kim, by: sam)
+        for day in 0..<3 { try store.runDue(now: at(Double(day) * 24 + 1)) }
+        XCTAssertEqual(try store.runs(of: kim), [])
+        try store.setAccess(true, of: kim, by: sam)
+        try store.runDue(now: at(51))
+        XCTAssertEqual(try store.runs(of: kim), [], "nothing is made up for")
+        try store.runDue(now: at(73))
+        XCTAssertEqual(try store.runs(of: kim).map(\.due), [at(73)])
+    }
+
     func testClockChangesRunOnce() throws {
         let (store, person, _, digest) = try start()
         // New York skipped 02:30 on 8 March 2026, and had 01:30 twice on 1 November.
