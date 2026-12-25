@@ -54,7 +54,7 @@ echo "On and off again three times."
 [[ "${GITHUB_ACTIONS:-}" == true ]] || exit 0
 "$home" --background on
 answers
-# Replace the app under a registered service, as an update does. macOS may then refuse to launch it.
+# Replace the app under a running service, as an update does.
 app="$PWD/.build/localGPT Home.app"
 plutil -replace CFBundleVersion -string 2 "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
@@ -69,4 +69,4 @@ launchctl print "gui/$(id -u)/com.localgpt.home.server" | grep -E "state =|last 
 answers
 "$home" --background off
 silent
-echo "Registered again after macOS no longer started it."
+echo "On again after the app was replaced."
