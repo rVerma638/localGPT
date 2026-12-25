@@ -102,19 +102,21 @@ extension HomeServer {
         let files = shelves.flatMap { shelf in shelf.2.map { FileView(entry: $0, shared: shelf.1) } }
         let digests = try store.digests(of: person.id)
         let names = Dictionary(uniqueKeysWithValues: digests.map { ($0.id, $0.name) })
-        // Each text is read once, however many results quote it.
-        var texts: [UUID: (source: KnowledgeSource, library: Library)] = [:]
+        // Each text is read and split once, however many results quote it.
+        var texts: [UUID: (source: KnowledgeSource, lines: [Substring], library: Library)] = [:]
         func line(_ match: KnowledgeMatch) throws -> Line {
             if texts[match.sourceID] == nil,
                let shelf = shelves.first(where: { $0.2.contains { $0.id == match.sourceID } }),
                let entry = shelf.2.first(where: { $0.id == match.sourceID }) {
-                texts[match.sourceID] = (KnowledgeSource(id: entry.id, kind: .note, title: entry.title, text: String(decoding: try shelf.0.original(of: entry.id), as: UTF8.self),
-                                                         fingerprint: entry.fingerprint), shelf.0)
+                let source = KnowledgeSource(id: entry.id, kind: .note, title: entry.title, text: String(decoding: try shelf.0.original(of: entry.id), as: UTF8.self),
+                                             fingerprint: entry.fingerprint)
+                texts[entry.id] = (source, source.lines, shelf.0)
             }
-            guard let found = texts[match.sourceID], let text = match.resolve(in: [found.source], scope: [match.sourceID]) else {
+            guard let found = texts[match.sourceID], found.source.fingerprint == match.fingerprint,
+                  found.lines.indices.contains(match.line - 1) else {
                 return Line(source: match.sourceID, line: match.line, title: nil, text: nil, ordinal: nil)
             }
-            return Line(source: match.sourceID, line: match.line, title: found.source.title, text: String(text.prefix(1000)),
+            return Line(source: match.sourceID, line: match.line, title: found.source.title, text: String(found.lines[match.line - 1].prefix(1000)),
                         ordinal: try found.library.ordinal(of: match.sourceID, line: match.line))
         }
         return try Self.json(Overview(

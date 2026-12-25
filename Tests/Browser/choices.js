@@ -81,6 +81,10 @@ const check = (name, passed) => { console.log(`${passed ? "ok  " : "FAIL"} ${nam
   await button("Run now").click();
   await page.getByText("pack the lantern").waitFor();
   check("a run uses the changed digest", !await page.getByText("renew the lantern permit").isVisible());
+  await button("Edit").click();
+  await button("Save changes").click();
+  await editing.waitFor({ state: "detached" }).catch(() => {});
+  check("saving without a change closes the form too", await editing.count() === 0);
   check("no script errors", !errors.length);
   if (errors.length) console.log(errors);
   await browser.close();
