@@ -74,4 +74,24 @@ final class PresenceTests: HomeTestCase {
         }
         _ = try await FolderLock(folder, patience: .milliseconds(500))
     }
+
+    func testAMovedAppNeedsANewLoginAgent() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("agent.plist")
+        let old = "/Users/sam/Downloads/localGPT Home.app/Contents/MacOS/localGPT Home"
+        let new = "/Applications/localGPT Home.app/Contents/MacOS/localGPT Home"
+        func isCurrent(_ running: String?, _ program: String?) -> Bool {
+            LoginAgent.isCurrent(running: running, build: "7", program: program, file: file)
+        }
+        XCTAssertFalse(isCurrent("7", old), "without a file nothing starts at login")
+        try LoginAgent.contents(program: old, argument: "--serve").write(to: file)
+        XCTAssertTrue(isCurrent("7", old))
+        XCTAssertFalse(isCurrent("7", new), "the same build still runs, but macOS would look for it in the old place")
+        XCTAssertFalse(isCurrent("6", old))
+        XCTAssertFalse(isCurrent(nil, old))
+        try LoginAgent.contents(program: new, argument: "--serve").write(to: file)
+        XCTAssertTrue(isCurrent("7", new))
+        try Data("not a property list".utf8).write(to: file)
+        XCTAssertFalse(isCurrent("7", new))
+    }
 }
