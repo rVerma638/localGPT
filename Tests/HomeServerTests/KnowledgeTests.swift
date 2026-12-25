@@ -33,6 +33,8 @@ final class KnowledgeTests: HomeTestCase {
             try await kim.call(.put, "/api/facts/\(secretID)", ["title": "a", "text": "b"], expect: 404)
             let found = try await kim.call(.post, "/api/files/search", ["text": "lantern"]) as? [[String: Any]]
             XCTAssertEqual(Set((found ?? []).compactMap { $0["title"] as? String }), ["Diary.txt", "House.txt"])
+            let chosen = try await kim.call(.post, "/api/files/search", ["text": "lantern", "files": [secretID, house]]) as? [[String: Any]]
+            XCTAssertEqual((chosen ?? []).compactMap { $0["title"] as? String }, ["House.txt"])
             try await kim.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Where is the lantern?",
                                                         "files": [secretID, house]], expect: 404)
             XCTAssertFalse(kim.received.contains("attic"))

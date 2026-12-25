@@ -135,13 +135,11 @@ extension HomeServer {
     func addDigests(to router: Router<BasicRequestContext>) {
         router.get("/api/digests") { request, _ in try self.overview(try self.reader(request)) }
 
-        struct NewDigest: Decodable {
+        struct DigestForm: Decodable {
             let name: String
             let files: [UUID]
         }
-        router.post("/api/digests") { request, _ in
-            let form = try await Self.body(NewDigest.self, request)
-            let person = try self.reader(request)
+        @Sendable func checked(_ form: DigestForm, for person: Account) throws -> (name: String, files: [UUID]) {
             let name = try ProviderRules.name(form.name)
             guard (1...DigestContent.sourceLimit).contains(form.files.count), Set(form.files).count == form.files.count else {
                 throw HomeError.invalid("Choose up to \(DigestContent.sourceLimit) texts.")
@@ -150,7 +148,20 @@ extension HomeServer {
             guard found.count == form.files.count, found.allSatisfy({ HomeStore.canDigest($0.entry) }) else {
                 throw HomeError.missing("One of these texts can’t be used. Reload the page and choose again.")
             }
-            try self.store.addDigest(name, files: form.files, for: person.id)
+            return (name, form.files)
+        }
+        router.post("/api/digests") { request, _ in
+            let form = try await Self.body(DigestForm.self, request)
+            let person = try self.reader(request)
+            let (name, files) = try checked(form, for: person)
+            try self.store.addDigest(name, files: files, for: person.id)
+            return try self.overview(person)
+        }
+        router.put("/api/digests/:id") { request, context in
+            let form = try await Self.body(DigestForm.self, request)
+            let person = try self.reader(request)
+            let (name, files) = try checked(form, for: person)
+            try self.store.changeDigest(try Self.id(context), name: name, files: files, of: person.id)
             return try self.overview(person)
         }
         router.delete("/api/digests/:id") { request, context in

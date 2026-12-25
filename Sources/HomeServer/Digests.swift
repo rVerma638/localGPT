@@ -81,6 +81,15 @@ extension HomeStore {
         }
     }
 
+    /// Its schedules stay and use the new choice from their next run. Earlier results keep the name they ran under.
+    func changeDigest(_ id: UUID, name: String, files: [UUID], of person: UUID) throws {
+        try db.locked {
+            try db.execute("UPDATE digest SET name = ?, files = ? WHERE id = ? AND account_id = ?",
+                           [.text(name), .text(try Self.text(files)), .text(id.uuidString), .text(person.uuidString)])
+            guard db.changes == 1 else { throw Self.gone }
+        }
+    }
+
     func deleteDigest(_ id: UUID, of person: UUID) throws {
         try db.locked {
             try db.execute("DELETE FROM digest WHERE id = ? AND account_id = ?", [.text(id.uuidString), .text(person.uuidString)])
@@ -172,7 +181,7 @@ extension HomeStore {
         for id in digest.files {
             guard let (library, entry) = try libraries.lazy.compactMap({ library in
                 try library.entries().first { $0.id == id && Self.canDigest($0) }.map { (library, $0) }
-            }).first else { return ([], "A file this digest covers was removed. Make a new digest without it.") }
+            }).first else { return ([], "A file this digest covers was removed. Edit the digest to leave it out.") }
             notes.append(KnowledgeSource(id: id, kind: .note, title: entry.title,
                                          text: String(decoding: try library.original(of: id), as: UTF8.self), fingerprint: entry.fingerprint))
         }
