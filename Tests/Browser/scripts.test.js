@@ -1,9 +1,12 @@
 const { assert, ENGINE, workflow } = require("./helper");
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 
 // Scripts that also run by themselves. Each gets the setup link of an empty home and fails with an exit code.
-for (const script of ["access.js", "session.js"]) {
+// Every script in this folder counts, so a new one can't be left out.
+const scripts = fs.readdirSync(__dirname).filter((name) => /\.m?js$/.test(name) && !name.endsWith(".test.js") && name !== "helper.js");
+for (const script of scripts) {
   workflow(`${script} passes`, async (home) => {
     const child = spawn(process.execPath, [path.join(__dirname, script), home.server.entrance],
                         { env: { ...process.env, BROWSER: ENGINE }, stdio: ["ignore", "pipe", "pipe"] });
