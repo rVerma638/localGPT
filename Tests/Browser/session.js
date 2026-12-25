@@ -149,6 +149,31 @@ async function api(session, method, path, body) {
   await held.release();
   check('a late answer doesn’t sign the next person out', await button(page, 'Sign out Kim').isVisible());
 
+  // What someone does while the chat list is still loading stays in view.
+  page = await open();
+  held = await hold(page, 'GET', '/chats');
+  await enter(page, 'Sam');
+  await held.waiting;
+  await button(page, 'New chat').click();
+  await ready(page);
+  await page.getByLabel('Message', { exact: true }).fill('An early question');
+  await page.keyboard.press('Enter');
+  await page.getByText('Hello').waitFor();
+  await held.release();
+  check('a question asked during a slow start stays in view', await page.locator('main').getByText('Hello').isVisible());
+  const listed = (title) => page.locator('nav .list').getByRole('button', { name: title, exact: true }).count();
+  check('its chat is listed once, beside the earlier ones', (await listed('An early question')) === 1 && (await listed(secret)) === 1);
+
+  page = await open();
+  held = await hold(page, 'GET', '/chats');
+  await enter(page, 'Sam');
+  await held.waiting;
+  await button(page, 'Your account').click();
+  await button(page, 'Sign out other browsers').waitFor();
+  await held.release();
+  check('a page opened during a slow start stays open', await button(page, 'Sign out other browsers').isVisible());
+  check('and the chats are listed', (await listed(secret)) === 1);
+
   // The chosen model is turned off while another one is on.
   await turn('family-small', true);
   page = await open();
