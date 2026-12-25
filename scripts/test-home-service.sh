@@ -50,12 +50,27 @@ for round in 1 2 3; do
 done
 echo "On and off again three times."
 
+# Move the app under a running service. The file for the next login must follow it.
+"$home" --background on
+answers
+app="$PWD/.build/localGPT Home.app"
+moved="$PWD/.build/moved"
+agent="$HOME/Library/LaunchAgents/com.localgpt.home.server.plist"
+mkdir -p "$moved"
+mv "$app" "$moved/"
+"$moved/localGPT Home.app/Contents/MacOS/localGPT Home" --background on
+answers
+[[ "$(plutil -extract ProgramArguments.0 raw "$agent")" == "$moved/"* ]]
+"$moved/localGPT Home.app/Contents/MacOS/localGPT Home" --background off
+silent
+mv "$moved/localGPT Home.app" "$app"
+echo "The next login starts it from its new place."
+
 # This part deletes the test home and its key, so it runs only on GitHub's Macs.
 [[ "${GITHUB_ACTIONS:-}" == true ]] || exit 0
 "$home" --background on
 answers
 # Replace the app under a running service, as an update does.
-app="$PWD/.build/localGPT Home.app"
 plutil -replace CFBundleVersion -string 2 "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 # A program signed anew may not read the old key.
