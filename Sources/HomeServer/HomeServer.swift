@@ -378,7 +378,9 @@ public final class HomeServer: Sendable {
         do {
             do {
                 return try ProviderClient.models(try await ProviderTransport.fetch(client.modelsRequest()))
-            } catch let failure as ProviderFailure {
+            } catch let error as ProviderFailure {
+                // No model is involved here, so a refusal is about the key.
+                let failure = error == .denied ? .key : error
                 if saved { try store.record(.failed(failure), of: provider) }
                 throw failure
             }

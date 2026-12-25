@@ -82,8 +82,12 @@ extension HomeServer {
             let ending = try await client.read(body) { await tally.add($0) }
             let bytes = await tally.bytes
             bill.settle(entry, .served(await tally.usage, bytes: bytes, complete: true))
+            if bytes == 0, ProviderClient.ranOut(ending) {
+                try store.record(.ranOut, for: model.id, of: provider)
+                return "The model was still thinking when it reached its length limit, so this test doesn’t show whether it can chat. You can test it again or try it in a chat."
+            }
             guard bytes > 0 else {
-                try store.record(.testFailed(.rejected), for: model.id, of: provider)
+                try store.record(.testFailed(.unsupported), for: model.id, of: provider)
                 return ProviderClient.emptyNote(ending)
             }
             try store.record(.replied, for: model.id, of: provider)
@@ -94,7 +98,9 @@ extension HomeServer {
                 ? .served(await tally.usage, bytes: await tally.bytes, complete: false) : .notServed)
             try store.record(.testFailed(failure), for: model.id, of: provider)
             switch failure {
-            case .rejected, .tooLong: return "The provider turned down a plain message, so this model can’t chat here. Choose another model."
+            case .unsupported, .tooLong: return "This model can’t take the messages Home sends, so it can’t chat here. Choose another model."
+            case .rejected: return "The provider turned down the test without a clear reason, so this doesn’t show whether the model can chat. Check the account’s spending limit on the provider’s website, or try another model."
+            case .denied: return "The provider doesn’t let your key use this model. Choose another model. If none work, check the key’s permissions on the provider’s website."
             case .model: return "The provider couldn’t find this model for your account. Choose another model."
             case .refused: return "The model answered by declining the test. It may still work in a chat."
             default: return failure.localizedDescription

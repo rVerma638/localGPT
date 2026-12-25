@@ -40,7 +40,7 @@ struct ProviderModel: Encodable, Equatable {
     /// the account may use it.
     enum Trial: Int, Encodable {
         case untried, answered, notFound
-        /// The provider turned down a plain test message.
+        /// A test showed that the model can't take a plain message.
         case incompatible
     }
 

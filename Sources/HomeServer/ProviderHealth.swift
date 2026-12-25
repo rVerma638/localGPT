@@ -7,16 +7,21 @@ enum ProviderSign: Sendable {
     case listed
     /// A model answered, so the provider, the key and the model all work.
     case replied
+    /// A model used up its length before it wrote anything. The provider and key work, but the model proved nothing.
+    case ranOut
     case failed(ProviderFailure)
     /// A plain test message failed, so the length of a chat can't be the reason.
     case testFailed(ProviderFailure)
 
     var trial: ProviderModel.Trial? {
         switch self {
-        case .listed: return nil
+        case .listed, .ranOut: return nil
         case .replied: return .answered
         case .failed(.model), .testFailed(.model): return .notFound
-        case .testFailed(.rejected), .testFailed(.tooLong): return .incompatible
+        // A chat's refusal can be about what it asked, so only a test decides.
+        case .testFailed(.denied): return .notFound
+        // A plain rejection isn't enough. Some providers send it for a spending limit too.
+        case .testFailed(.unsupported), .testFailed(.tooLong): return .incompatible
         case .failed, .testFailed: return nil
         }
     }
@@ -36,13 +41,6 @@ enum ProviderSign: Sendable {
         default: return nil
         }
     }
-
-    var worked: Bool {
-        switch self {
-        case .listed, .replied: return true
-        case .failed, .testFailed: return false
-        }
-    }
 }
 
 /// How a provider did when it was last used. It is never checked in the background, so nothing is sent just for this.
@@ -53,21 +51,23 @@ struct ProviderHealth: Codable, Equatable {
 
     /// When it last answered anything.
     var connected: Date?
-    /// When a model last replied, which is what proves the key. Forgotten when the provider turns the key down.
+    /// When a model last ran, which is what proves the key. Forgotten when the provider turns the key down.
     var replied: Date?
     /// Set by a failure and cleared by the next success that shows it is over.
     var problem: Problem?
     var failed: Date?
 
     mutating func note(_ sign: ProviderSign, now: Date) {
-        if case .replied = sign {
+        switch sign {
+        case .replied, .ranOut:
             (connected, replied, problem, failed) = (now, now, nil, nil)
-        } else if sign.worked {
+        case .listed:
             connected = now
             // A list shows that the provider can be reached. Many send it whatever the key or the credit, so only a
             // reply clears the other problems.
             if problem == .connection || problem == .unavailable { (problem, failed) = (nil, nil) }
-        } else if let new = sign.problem {
+        case .failed, .testFailed:
+            guard let new = sign.problem else { return }
             if new == .key { replied = nil }
             // Trouble that passes by itself doesn't hide one that someone has to solve.
             if problem == .key || problem == .billing, new != .key, new != .billing { return }

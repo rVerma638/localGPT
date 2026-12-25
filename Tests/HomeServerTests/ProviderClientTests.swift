@@ -165,7 +165,14 @@ final class ProviderClientTests: XCTestCase {
         // Anthropic
         XCTAssertEqual(failure(529, #"{"type":"error","error":{"type":"overloaded_error"}}"#), .unavailable)
         XCTAssertEqual(failure(404, #"{"type":"error","error":{"type":"not_found_error"}}"#), .model)
+        XCTAssertEqual(failure(403, #"{"type":"error","error":{"type":"permission_error"}}"#), .denied)
+        let cap = #"{"type":"error","error":{"type":"rate_limit_error","details":{"error_code":"enforced_spend_limit_reached"}}}"#
+        XCTAssertEqual(failure(429, cap), .billing, "waiting doesn't help")
+        XCTAssertEqual(failure(429, #"{"error":{"type":"rate_limit_error","details":{"error_code":"new"}}}"#), .limit(wait: nil))
+        XCTAssertEqual(failure(400, #"{"type":"error","error":{"type":"invalid_request_error"}}"#), .rejected)
+        XCTAssertEqual(failure(400, #"{"error":{"type":"invalid_request_error","code":"unsupported_parameter"}}"#), .unsupported)
         // NVIDIA
+        XCTAssertEqual(failure(403, #"{"status":403,"title":"Forbidden","detail":"Authorization failed"}"#), .denied)
         XCTAssertEqual(failure(410, "gone"), .model)
         XCTAssertEqual(failure(422, #"{"detail":"bad"}"#), .rejected)
         XCTAssertEqual(failure(202, ""), .interrupted, "it may still run and be charged for")

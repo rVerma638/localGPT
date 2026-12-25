@@ -104,11 +104,11 @@ final class ProviderHealthTests: HomeTestCase {
 
     func testOnlyATestCanCallAModelIncompatible() async throws {
         try await withHome { browser, _, fake, id in
-            await fake.fail(400)
+            await fake.fail(400, #"{"error":{"code":"unsupported_parameter"}}"#)
             let chat = try await browser.object(.post, "/api/messages", ["provider": id, "model": "small", "text": "Hi"])
             _ = try await browser.finishedReply(in: try XCTUnwrap(chat["id"] as? String))
             var trial = try await self.trial(browser, "small")
-            XCTAssertEqual(trial, 0, "a chat can be turned down for its length")
+            XCTAssertEqual(trial, 0)
             try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
             trial = try await self.trial(browser, "small")
             XCTAssertEqual(trial, 3)
@@ -118,6 +118,69 @@ final class ProviderHealthTests: HomeTestCase {
             XCTAssertEqual(trial, 2)
             let health = try await self.health(browser)
             XCTAssertNil(health["problem"], "one model's trouble isn't the provider's")
+        }
+    }
+
+    func testAPlainRejectionProvesNothingAboutAModel() async throws {
+        try await withHome { browser, _, fake, id in
+            // Anthropic answers this way at a spending limit someone set.
+            await fake.fail(400, #"{"type":"error","error":{"type":"invalid_request_error","message":"m"}}"#)
+            var result = try await browser.object(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            XCTAssertEqual(result["worked"] as? Bool, false)
+            XCTAssertTrue((result["message"] as? String ?? "").contains("spending limit"))
+            var trial = try await self.trial(browser, "small")
+            XCTAssertEqual(trial, 0)
+            await fake.fail(nil)
+            result = try await browser.object(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            XCTAssertEqual(result["worked"] as? Bool, true)
+            await fake.fail(400)
+            try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            trial = try await self.trial(browser, "small")
+            XCTAssertEqual(trial, 1, "a model that worked keeps its label")
+        }
+    }
+
+    func testAModelTheKeyMayNotUseIsNotAKeyProblem() async throws {
+        try await withHome { browser, _, fake, id in
+            try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            await fake.fail(403)
+            let chat = try await browser.object(.post, "/api/messages", ["provider": id, "model": "small", "text": "Hi"])
+            _ = try await browser.finishedReply(in: try XCTUnwrap(chat["id"] as? String))
+            var trial = try await self.trial(browser, "small")
+            XCTAssertEqual(trial, 1, "one chat can be refused for what it asked")
+            try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "large"])
+            trial = try await self.trial(browser, "large")
+            XCTAssertEqual(trial, 2)
+            trial = try await self.trial(browser, "small")
+            XCTAssertEqual(trial, 1)
+            let found = try await self.provider(browser)
+            XCTAssertNil((found["health"] as? [String: Any])?["problem"])
+            XCTAssertEqual(found["keyProven"] as? Bool, true)
+            // It doesn't hide a key that really was turned down.
+            await fake.fail(401)
+            try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            await fake.fail(403)
+            try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            let health = try await self.health(browser)
+            XCTAssertEqual(health["problem"] as? String, "key")
+        }
+    }
+
+    func testAModelThatRunsOutOfRoomIsNotCalledIncompatible() async throws {
+        try await withHome { browser, _, fake, id in
+            await fake.silent("length")
+            let result = try await browser.object(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            XCTAssertEqual(result["worked"] as? Bool, false)
+            XCTAssertTrue((result["message"] as? String ?? "").contains("length limit"))
+            var trial = try await self.trial(browser, "small")
+            XCTAssertEqual(trial, 0)
+            let found = try await self.provider(browser)
+            XCTAssertEqual(found["keyProven"] as? Bool, true, "the provider ran the model")
+            // An empty reply that finished normally is still a clear no.
+            await fake.silent("stop")
+            try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+            trial = try await self.trial(browser, "small")
+            XCTAssertEqual(trial, 3)
         }
     }
 
@@ -176,7 +239,7 @@ final class ProviderHealthTests: HomeTestCase {
         let new = Provider(id: old.id, name: old.name, kind: old.kind, address: old.address, key: "another-synthetic-key")
         try store.add(old)
         try store.setModel("small", enabled: true, of: old.id)
-        try store.record(.testFailed(.rejected), for: "small", of: old)
+        try store.record(.testFailed(.unsupported), for: "small", of: old)
         try store.record(.replied, for: "small", of: old)
         try store.record(.failed(.key), of: old)
         XCTAssertEqual(try store.health(of: old.id).problem, .key)

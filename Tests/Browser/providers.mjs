@@ -21,7 +21,7 @@ const provider = http.createServer((request, response) => {
     const { model } = JSON.parse(body);
     sent.push(model);
     if (model.endsWith("old")) { response.writeHead(404); return response.end("{}"); }
-    if (model.endsWith("odd")) { response.writeHead(422); return response.end("{}"); }
+    if (model.endsWith("odd")) { response.writeHead(400); return response.end(JSON.stringify({ error: { code: "unsupported_parameter" } })); }
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.end('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":1234,"completion_tokens":5}}\n\ndata: [DONE]\n\n');
   });

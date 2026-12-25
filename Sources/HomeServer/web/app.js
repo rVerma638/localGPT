@@ -451,8 +451,8 @@ function friendly(id, label = id) {
 const standings = {
   1: { word: "Working", className: "good" },
   0: { word: "Not tested", className: "", picker: " (not tested)", about: "It hasn’t answered here yet. Being in the provider’s list doesn’t show that it works for your account." },
-  2: { word: "Unavailable", className: "bad", picker: " (unavailable last time)", about: "The provider couldn’t find it for your account when it was last used." },
-  3: { word: "Doesn’t work here", className: "bad", picker: " (doesn’t work here)", about: "The provider turned down a plain test message, so it can’t be used for chat here." },
+  2: { word: "Unavailable", className: "bad", picker: " (unavailable last time)", about: "The provider didn’t offer it to your account when it was last used." },
+  3: { word: "Doesn’t work here", className: "bad", picker: " (doesn’t work here)", about: "A test showed that it can’t take the messages Home sends." },
 };
 const standing = (model) => model.canChat === false ? { word: "Not for chat", className: "", about: "It is made for something else, such as search or speech." } : standings[model.trial];
 const usable = (model) => model.trial < 2;

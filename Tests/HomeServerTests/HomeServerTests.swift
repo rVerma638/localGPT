@@ -21,6 +21,10 @@ actor FakeProvider {
     /// Makes every message fail this way until it is called with nil.
     func fail(_ status: Int?, _ body: String = "{}", wait: Int? = nil) { failure = status.map { ($0, body, wait) } }
 
+    /// Makes every reply end this way before any text.
+    private(set) var silence: String?
+    func silent(_ reason: String?) { silence = reason }
+
     func record(_ body: String) { requests.append(body) }
 
     /// Lets replies that were asked to wait finish.
@@ -57,6 +61,11 @@ actor FakeProvider {
             }
             return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init { writer in
                 func send(_ text: String) async throws { try await writer.write(ByteBuffer(string: "data: " + text + "\n\n")) }
+                if let reason = await self.silence {
+                    try await send(#"{"choices":[{"delta":{},"finish_reason":"\#(reason)"}]}"#)
+                    try await send("[DONE]")
+                    return try await writer.finish(nil)
+                }
                 try await send(#"{"choices":[{"delta":{"content":"Hello "}}]}"#)
                 if body.contains("please wait") { await self.wait() }
                 if body.contains("please cite") { try await send(#"{"choices":[{"delta":{"content":"[S1] and [S9] "}}]}"#) }

@@ -19,12 +19,17 @@ enum ReplyPiece: Equatable, Sendable {
 /// Why a provider request failed, without echoing anything the provider sent.
 enum ProviderFailure: LocalizedError, Equatable {
     case key, billing, model, rejected, tooLong, refused, unavailable, connection, interrupted, format
+    /// The key may not use this model. Some providers also answer this way for an account that may use none.
+    case denied
+    /// The provider named a part of the request that this model doesn't take, so no chat can work.
+    case unsupported
     /// Too many messages at once. Some providers say how many seconds to wait.
     case limit(wait: Int?)
 
     init(status: Int) {
         switch status {
-        case 401, 403: self = .key
+        case 401: self = .key
+        case 403: self = .denied
         // 410 is how a provider answers for a model it has retired.
         case 404, 410: self = .model
         case 413: self = .tooLong
@@ -49,15 +54,21 @@ enum ProviderFailure: LocalizedError, Equatable {
     /// Reads the fixed codes in an error object. Nil when none of them is known.
     static func named(in error: Any?) -> ProviderFailure? {
         guard let error = error as? [String: Any] else { return nil }
+        // Gemini lists its reasons. Anthropic has one code, which is more exact than the type beside it.
         let reasons = (error["details"] as? [[String: Any]])?.map { $0["reason"] } ?? []
-        let names = ([error["code"], error["type"], error["status"]] + reasons).compactMap { ($0 as? String)?.lowercased() }
+        let detail = (error["details"] as? [String: Any])?["error_code"]
+        let names = ([detail, error["code"], error["type"], error["status"]] + reasons).compactMap { ($0 as? String)?.lowercased() }
         for name in names {
             switch name {
             case "invalid_api_key", "api_key_invalid", "authentication_error": return .key
             case "insufficient_quota", "billing_error", "credit_balance_exhausted", "organization_spend_limit_exceeded",
-                 "project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded": return .billing
+                 "project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded",
+                 "enforced_spend_limit_reached": return .billing
             case "context_length_exceeded", "request_too_large": return .tooLong
             case "model_not_found": return .model
+            case "permission_error": return .denied
+            // Not "unsupported_value": OpenAI also sends it when the account must be verified first.
+            case "unsupported_parameter": return .unsupported
             case "rate_limit_exceeded", "rate_limit_error", "slow_down": return .limit(wait: nil)
             case "overloaded_error", "server_is_overloaded": return .unavailable
             default: continue
@@ -72,11 +83,13 @@ enum ProviderFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .key: return "The provider didn’t accept the key, or the key can’t use this model. An admin can check it in Providers and models."
+        case .key: return "The provider didn’t accept the key. An admin can check it in Providers and models."
+        case .denied: return "The provider doesn’t let this home’s key use this model. Try another model. If none work, an admin can check the key’s permissions on the provider’s website."
+        case .unsupported: return "This model doesn’t accept messages the way Home sends them. Start a new chat with another model."
         case .billing: return "The provider account is out of credit or has reached its spending limit. An admin can check billing on the provider’s website."
         case .limit(let wait): return "The provider is getting too many messages from this home. Try again in " + (wait.map(Self.delay) ?? "a minute") + ". Nothing was retried."
         case .model: return "The provider couldn’t find this model. A model can be listed without being available to your account. Start a new chat with another model."
-        case .rejected: return "The provider rejected the request. The chat may be too long for this model, or the model may not work here. Try a new chat or another model."
+        case .rejected: return "The provider rejected the request. The chat may be too long for this model, the model may not work here, or the account may have reached a spending limit. Try a new chat or another model."
         case .tooLong: return "This chat is too long for the model. Start a new chat."
         case .refused: return "The model declined to answer. Try rephrasing, or start a new chat."
         case .unavailable: return "The provider is having problems. Try again later. Nothing was retried."
@@ -219,9 +232,12 @@ struct ProviderClient: Sendable {
         return ending
     }
 
+    /// Whether the reply ended because it reached its length limit.
+    static func ranOut(_ ending: String) -> Bool { ending == cutShort }
+
     /// Why a finished reply has no text. A thinking model can use up its length before it writes anything.
     static func emptyNote(_ ending: String) -> String {
-        ending == cutShort ? "The model reached its length limit before it wrote an answer. Try a shorter question or another model."
+        ranOut(ending) ? "The model reached its length limit before it wrote an answer. Try a shorter question or another model."
             : "The model sent an empty reply. Try again, or start a new chat with another model."
     }
 
