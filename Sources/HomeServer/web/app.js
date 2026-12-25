@@ -30,7 +30,7 @@ const session = {
     opening++;
     state.reply?.abort();
     localStorage.removeItem("session");
-    Object.assign(state, { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() });
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() });
   },
 };
 
@@ -66,7 +66,7 @@ async function api(method, path, body, headers = session.headers()) {
   return data;
 }
 
-const state = { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() };
+const state = { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() };
 
 // Setup and sign-in
 
@@ -188,12 +188,22 @@ async function openHome() {
   root.replaceChildren(frame);
   showManaging();
   const turn = opening;
-  const [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  let chats, models;
+  try {
+    [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  } catch (error) {
+    if (turn === opening && state.account) {
+      show("Your chats couldn’t be loaded", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
+        h("p", { className: "bad", role: "alert" }, error.message), h("button", { type: "button", className: "main", onclick: openHome }, "Try again"))));
+    }
+    return;
+  }
   if (turn !== opening) {
     // Someone already opened a page or sent a question. That stays in view, and a chat they started stays in the list.
     if (!state.account) return;
     state.chats = [...state.chats, ...chats.filter((chat) => !state.chats.some((other) => other.id === chat.id))];
-    drawList(frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id);
+    if (!state.models.length) state.models = models;
+    drawList(openNow());
     return;
   }
   Object.assign(state, { chats, models });
@@ -224,6 +234,9 @@ async function finishLeaving() {
   localStorage.removeItem("signingOut");
   if (linkCode()) await join(linkCode()); else signIn();
 }
+
+/// The page or chat in view, for drawing the menu again without opening anything.
+const openNow = () => frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id;
 
 function drawList(current) {
   list.replaceChildren(...state.chats.map((chat) => h("button", {
@@ -282,6 +295,19 @@ function chatModelName(chat) {
 }
 
 let opening = 0;
+
+/// Sends a question. When its answer was lost, sending the same one again uses the same ID, so the server sends it to
+/// the provider only once.
+async function sendOnce(question) {
+  const content = JSON.stringify(question);
+  if (state.unanswered?.content !== content) {
+    state.unanswered = { content, id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("") };
+  }
+  const sent = state.unanswered;
+  const chat = await api("POST", "/messages", { ...question, id: sent.id });
+  if (state.unanswered === sent) state.unanswered = null;
+  return chat;
+}
 
 async function openChat(id) {
   const turn = ++opening;
@@ -347,9 +373,9 @@ async function openChat(id) {
     scroll, compose);
   const remove = async () => {
     try {
-      await api("DELETE", "/chats/" + state.chat.id);
-      state.chats = state.chats.filter((chat) => chat.id !== state.chat.id);
-      openChat(null);
+      await api("DELETE", "/chats/" + id);
+      state.chats = state.chats.filter((chat) => chat.id !== id);
+      if (turn === opening) openChat(null); else drawList(openNow());
     } catch (error) { fail(error); }
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
@@ -375,14 +401,16 @@ async function openChat(id) {
     state.reply = waiting;
     button.disabled = true;
     const model = state.models[picker.value];
+    const question = {
+      chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
     try {
-      const chat = await api("POST", "/messages", {
-        chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      });
-      state.drafts.delete(id);
+      const chat = await sendOnce(question);
+      // Something typed meanwhile in another new chat stays.
+      if (state.drafts.get(id)?.trim() === text) state.drafts.delete(id);
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
-      if (turn !== opening) { drawList(state.chat?.id); return; }
+      if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
       drawList(chat.id);
       input.value = "";

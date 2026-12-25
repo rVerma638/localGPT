@@ -396,6 +396,8 @@ public final class HomeServer: Sendable {
         }
 
         struct Question: Decodable {
+            /// Chosen by the page. The same one again returns the chat instead of asking the provider twice.
+            let id: String?
             let chat: UUID?
             let provider: UUID?
             let model: String?
@@ -421,7 +423,7 @@ public final class HomeServer: Sendable {
             let instructions = ChatInstructions.forSend(text: try self.store.instructions(), at: Date(), in: zone)
             do {
                 return try Self.json(try await self.replies.start(
-                    person: account.id, store: chats, chat: chat?.id, prompt: text,
+                    form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     // The form may have taken a while to arrive, and access can end in the meantime.
                     permitted: { guard try self.account(request).role.canChat else { throw HomeError.childChat } },
