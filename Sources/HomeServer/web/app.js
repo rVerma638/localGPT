@@ -221,7 +221,16 @@ async function openHome() {
   main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
   offerPages();
-  [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  const turn = opening;
+  const [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  if (turn !== opening) {
+    // Someone already opened a page or sent a question. That stays in view, and a chat they started stays in the list.
+    if (!state.account) return;
+    state.chats = [...state.chats, ...chats.filter((chat) => !state.chats.some((other) => other.id === chat.id))];
+    drawList(frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id);
+    return;
+  }
+  Object.assign(state, { chats, models });
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
   else await openChat(null);
 }
