@@ -244,13 +244,20 @@ function offerPages() {
   document.querySelector("#backup").hidden = state.account.role !== "owner";
 }
 
+// Listens on the document, because Safari gives a clicked button no focus and keys then go to the page itself.
+document.addEventListener("keydown", (event) => {
+  if (!frame?.isConnected || document.querySelector("dialog[open]")) return;
+  // Browsers keep Command N for a new window. The key's place is used, because Option changes the letter it types.
+  if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") { event.preventDefault(); openMenu(false); openChat(null); }
+  if (event.key === "Escape" && frame.classList.contains("open")) { openMenu(false); main.querySelector(".menu")?.focus(); }
+});
+
 async function openHome() {
   Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
   main = h("main");
   const go = (action) => () => { openMenu(false); action(); };
   frame = h("div", { className: "frame",
-    onkeydown: (event) => { if (event.key === "Escape" && frame.classList.contains("open")) { openMenu(false); main.querySelector(".menu")?.focus(); } },
     // While the menu is open the page behind it takes no clicks, so they arrive here.
     onclick: (event) => { if (event.target === frame) openMenu(false); } },
     h("button", { type: "button", className: "skip", onclick: () => (main.querySelector("textarea") ?? main.querySelector("h1"))?.focus() }, "Skip to the page"),
@@ -270,10 +277,6 @@ async function openHome() {
         h("button", { type: "button", id: "you", className: "plain apart", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
-  frame.addEventListener("keydown", (event) => {
-    // Browsers keep Command N for a new window. The key's place is used, because Option changes the letter it types.
-    if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") { event.preventDefault(); go(() => openChat(null))(); }
-  });
   root.replaceChildren(frame);
   offerPages();
   [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
