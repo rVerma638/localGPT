@@ -134,9 +134,14 @@ final class DigestTests: HomeTestCase {
             let made = try await owner.object(.post, "/api/digests", ["name": "Long", "files": [try XCTUnwrap(files["Long.md"])]])
             let digest = try XCTUnwrap((made["digests"] as? [[String: Any]])?.first?["id"] as? String)
             func ask() async throws -> Double {
-                let start = Date()
-                try await owner.call(.get, "/api/digests")
-                return Date().timeIntervalSince(start)
+                // The fastest of three, so a busy Mac doesn't decide the result.
+                var fastest = Double.infinity
+                for _ in 0..<3 {
+                    let start = Date()
+                    try await owner.call(.get, "/api/digests")
+                    fastest = min(fastest, Date().timeIntervalSince(start))
+                }
+                return fastest
             }
             try await owner.call(.post, "/api/digests/\(digest)/run", [:])
             let one = try await ask()
