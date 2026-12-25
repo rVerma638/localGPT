@@ -149,6 +149,21 @@ async function api(session, method, path, body) {
   await held.release();
   check('a late answer doesn’t sign the next person out', await button(page, 'Sign out Kim').isVisible());
 
+  // Two files are being added when their owner signs out.
+  page = await open();
+  await enter(page, 'Sam');
+  await ready(page);
+  await button(page, 'Files and facts').click();
+  held = await hold(page, 'POST', '/files');
+  const text = (name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from('A made-up note\n') });
+  await page.getByLabel('Choose files').setInputFiles([text('First.txt'), text('Second.txt')]);
+  await held.waiting;
+  await swap(page);
+  await held.release();
+  await page.waitForTimeout(700);
+  const { files } = await api(await page.evaluate(() => localStorage.getItem('session')), 'GET', '/files');
+  check('files still waiting are not added to the next person’s', !files.length);
+
   // The chosen model is turned off while another one is on.
   await turn('family-small', true);
   page = await open();

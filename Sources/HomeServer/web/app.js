@@ -752,16 +752,19 @@ function uploadSection(canShare, take) {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
     input.disabled = true;
     results.replaceChildren();
+    const same = session.same();
     // One at a time, so a bad file never holds up the others.
     for (const file of files) {
       const line = h("li", {}, `Adding ${file.name}…`);
       results.append(line);
       try {
+        same(); // The files that are left must not go to whoever signs in next.
         if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
         const response = await fetch("/api/files" + (shared ? "?shared=true" : ""), { method: "POST", body: file,
           headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
           .catch(() => { throw new Error("The home server isn’t answering."); });
         const next = await response.json().catch(() => null);
+        same();
         if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
         line.textContent = `Added ${file.name}.`;
         take(next);
