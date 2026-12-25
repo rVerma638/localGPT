@@ -7,11 +7,11 @@
 A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
 
 - **Provider:** when it last answered, and its latest problem: key, credit, too many messages, outage or connection. This comes only from requests someone made. Nothing is sent in the background to check.
-- **Key:** proven once a model replies, or for OpenAI and Anthropic once the list arrives. Other providers may list models to anyone.
+- **Key:** proven once a model replies, or for OpenAI and Anthropic once the list arrives. Other providers may list models to anyone. A key the provider turns down is no longer proven, and only a reply clears a key or credit problem. A list clears only an outage or connection problem.
 - **Model:** working, not tested, unavailable (not found), or doesn't work here. Only a test can give the last label, because a chat can also be turned down for its length. Another key clears all three.
 - **Test:** an admin starts it for one model, after reading that it may cost a little. It sends one fixed message in the same format as a chat, without the home's instructions, counts toward the admin's usage and limit, and is never repeated by itself.
 - **Errors:** a provider's status and fixed error codes choose one of our own messages. Its words are dropped, because they can repeat a key or a question. A wait in seconds is passed on when the provider gives one.
-- **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. A chat never changes its model.
+- **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. If it was turned off or removed, the page says so and selects nothing until the person chooses. A chat never changes its model.
 
 Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
 

@@ -16,13 +16,22 @@ function h(tag, props = {}, ...children) {
 const session = {
   headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
   start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
+  // Counts the sessions that ended in this tab.
+  ended: 0,
+  /// Call it before waiting for an answer. What it returns throws if the session ended meanwhile, so nothing of one
+  /// person reaches the next.
+  same() {
+    const { ended } = session;
+    return () => { if (ended !== session.ended) throw new Error("You were signed out before this finished."); };
+  },
   /// Forgets everything of this person, so nothing of theirs stays on the page or arrives late.
   end() {
+    session.ended++;
     opening++;
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
+    Object.assign(state, { account: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -97,7 +106,9 @@ async function checkAccount() {
   if (account) state.account = account; else if (state.account) signedOut();
 }
 
+/// Throws rather than return an answer to a session that has ended.
 async function api(method, path, body, headers = session.headers()) {
+  const same = session.same();
   let response;
   try {
     response = await fetch("/api" + path, {
@@ -108,13 +119,14 @@ async function api(method, path, body, headers = session.headers()) {
   } catch {
     throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac.");
   }
-  if (response.status === 401 && path !== "/session" && state.account) signedOut();
   const data = response.status === 204 ? null : await response.json().catch(() => null);
+  same();
+  if (response.status === 401 && path !== "/session" && state.account) signedOut();
   if (!response.ok) throw Object.assign(new Error(data?.error ?? "Something went wrong on the home Mac. Try again in a moment."), { status: response.status });
   return data;
 }
 
-const state = { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() };
+const state = { account: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() };
 
 // Setup and sign-in
 
@@ -253,7 +265,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
+  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
   main = h("main");
   const go = (action) => () => { openMenu(false); action(); };
@@ -279,7 +291,7 @@ async function openHome() {
     main);
   root.replaceChildren(frame);
   offerPages();
-  [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  [state.chats] = await Promise.all([api("GET", "/chats"), loadModels()]);
   const open = recall();
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
   else await openChat(open);
@@ -447,6 +459,13 @@ function chatModelName(chat) {
   return model ? modelName(model) : friendly(chat.model);
 }
 
+/// Reads the models that can be chosen. This person's own choice is also sent when it no longer can be, and is kept apart.
+async function loadModels() {
+  const models = await api("GET", "/models");
+  state.models = models.filter((model) => model.available);
+  state.gone = models.find((model) => !model.available) ?? null;
+}
+
 let opening = 0;
 // Opens the current page again. A chat has none.
 let reopen = null;
@@ -477,7 +496,7 @@ async function openChat(id, message) {
     } finally { arrived(); }
   } else {
     // A failed reply may have changed what is known about a model.
-    state.models = await api("GET", "/models").catch(() => state.models);
+    await loadModels().catch(() => {});
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
@@ -500,12 +519,13 @@ async function openChat(id, message) {
   const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
   const favorite = state.models.findIndex((model) => model.preferred);
   // The person's own choice comes first, then a model known to answer, then one that hasn't failed.
-  const best = [state.models[favorite] && usable(state.models[favorite]) ? favorite : -1, state.models.findIndex((model) => model.trial === 1),
+  // If the choice was turned off or removed, no other one, perhaps from another provider, is put in its place.
+  const best = state.gone ? undefined : [state.models[favorite] && usable(state.models[favorite]) ? favorite : -1, state.models.findIndex((model) => model.trial === 1),
     state.models.findIndex(usable)].find((index) => index >= 0);
   // A different model is never put in place of the chosen one without saying so.
   const swapped = best !== undefined && favorite >= 0 && best !== favorite
     && h("p", { className: "quiet swapped" }, `${modelName(state.models[favorite])} didn’t work last time, so ${modelName(state.models[best])} is selected.`);
-  // When every model has failed, sending waits for a deliberate choice.
+  // When the choice is gone or every model has failed, sending waits for a deliberate choice.
   if (best === undefined && state.models.length) picker.prepend(h("option", { value: "", disabled: true }, "Choose a model"));
   picker.value = best ?? "";
   details();
@@ -515,6 +535,8 @@ async function openChat(id, message) {
     // Remembered for this person in every browser. If it can't be saved, the choice still holds for this chat.
     api("PUT", "/models/preferred", { provider: model.providerID, model: model.model }).catch(() => {});
     if (swapped) swapped.remove();
+    if (state.gone) problem.hidden = true;
+    state.gone = null;
     details();
     update();
   });
@@ -734,14 +756,15 @@ async function openChat(id, message) {
     if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
     if (pending) follow(id, new AbortController());
   } else {
-    if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on worked when last used. "
+    if (state.models.length && state.gone) problem.textContent = `${modelName(state.gone)}, the model you chose, is no longer available. Choose another one.`;
+    else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on worked when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
     problem.hidden = !problem.textContent;
     column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
       h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
-      state.models.length > 0 && best === undefined && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
+      state.models.length > 0 && best === undefined && !state.gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
     column.classList.add("empty");
     show("New chat", null, null, scroll, compose);
   }
@@ -1094,16 +1117,19 @@ function uploadSection(canShare, take) {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
     input.disabled = true;
     results.replaceChildren();
+    const same = session.same();
     // One at a time, so a bad file never holds up the others.
     for (const file of files) {
       const line = h("li", {}, `Adding ${file.name}…`);
       results.append(line);
       try {
+        same(); // The files that are left must not go to whoever signs in next.
         if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
         const response = await fetch("/api/files" + (shared ? "?shared=true" : ""), { method: "POST", body: file,
           headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
           .catch(() => { throw new Error("The home server isn’t answering."); });
         const next = await response.json().catch(() => null);
+        same();
         if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
         line.textContent = `Added ${file.name}.`;
         take(next);
@@ -1303,7 +1329,7 @@ const presets = [
 
 const openAdmin = () => openPage("admin", "Providers and models", async () => {
   let [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
-  const refreshModels = async () => { state.models = await api("GET", "/models"); };
+  const refreshModels = loadModels;
   const sections = h("div", {});
   const draw = () => sections.replaceChildren(...providers.map((provider) => providerSection(provider, async (changed) => {
     providers = changed ? providers.map((other) => other.id === changed.id ? changed : other) : providers.filter((other) => other.id !== provider.id);
@@ -1378,8 +1404,8 @@ function addSection(added, open) {
 }
 
 const providerProblems = {
-  key: ["Key not accepted", "Replace the key, or check on the provider’s website that it is still active."],
-  billing: ["Out of credit", "Add credit or raise the spending limit on the provider’s website."],
+  key: ["Key not accepted", "Replace the key, or check on the provider’s website that it is still active. Then test a model."],
+  billing: ["Out of credit", "Add credit or raise the spending limit on the provider’s website. Then test a model."],
   limit: ["Too many messages", "The provider asked to slow down. Wait a little before the next message."],
   unavailable: ["Having problems", "The trouble is on the provider’s side. Try again later."],
   connection: ["Can’t be reached", "Check this Mac’s internet connection and the provider’s address."],

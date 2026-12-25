@@ -53,11 +53,32 @@ struct ProviderHealth: Codable, Equatable {
 
     /// When it last answered anything.
     var connected: Date?
-    /// When a model last replied, which is what proves the key.
+    /// When a model last replied, which is what proves the key. Forgotten when the provider turns the key down.
     var replied: Date?
-    /// Set by a failure and cleared by the next success.
+    /// Set by a failure and cleared by the next success that shows it is over.
     var problem: Problem?
     var failed: Date?
+
+    mutating func note(_ sign: ProviderSign, now: Date) {
+        if case .replied = sign {
+            (connected, replied, problem, failed) = (now, now, nil, nil)
+        } else if sign.worked {
+            connected = now
+            // A list shows that the provider can be reached. Many send it whatever the key or the credit, so only a
+            // reply clears the other problems.
+            if problem == .connection || problem == .unavailable { (problem, failed) = (nil, nil) }
+        } else if let new = sign.problem {
+            if new == .key { replied = nil }
+            // Trouble that passes by itself doesn't hide one that someone has to solve.
+            if problem == .key || problem == .billing, new != .key, new != .billing { return }
+            (problem, failed) = (new, now)
+        }
+    }
+
+    /// OpenAI and Anthropic check the key before they send their list.
+    func provesKey(of kind: Provider.Kind) -> Bool {
+        problem != .key && (replied != nil || (kind != .compatible && connected != nil))
+    }
 }
 
 struct ModelChoice: Codable, Equatable {
@@ -97,13 +118,7 @@ extension HomeStore {
                                    [.text(provider.id.uuidString), .text(provider.key)], read: { _ in true }).isEmpty else { return }
                 if let model, let trial = sign.trial { try mark(trial, for: model, of: provider) }
                 var health = try saved(ProviderHealth.self, Self.healthName(provider.id)) ?? ProviderHealth()
-                if sign.worked {
-                    health.connected = now
-                    if case .replied = sign { health.replied = now }
-                    (health.problem, health.failed) = (nil, nil)
-                } else if let problem = sign.problem {
-                    (health.problem, health.failed) = (problem, now)
-                } else { return }
+                health.note(sign, now: now)
                 try save(health, Self.healthName(provider.id))
             }
         }

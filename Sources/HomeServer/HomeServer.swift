@@ -261,7 +261,7 @@ public final class HomeServer: Sendable {
         let health = try store.health(of: provider.id)
         return ProviderView(id: provider.id, name: provider.name, kind: provider.kind, address: provider.address.absoluteString,
                      keyEnding: String(provider.key.suffix(4)), models: models, documented: documented,
-                     health: health, keyProven: health.replied != nil || (provider.kind != .compatible && health.connected != nil))
+                     health: health, keyProven: health.provesKey(of: provider.kind))
     }
 
     private func addProviders(to router: Router<BasicRequestContext>) {
@@ -403,6 +403,8 @@ public final class HomeServer: Sendable {
         let trial: ProviderModel.Trial
         /// The one this person picked last.
         let preferred: Bool
+        /// False only for that one, when it was turned off or removed. The page says so instead of choosing another.
+        let available: Bool
     }
 
     private struct ChatView: Encodable {
@@ -426,12 +428,21 @@ public final class HomeServer: Sendable {
             let account = try self.account(request)
             guard account.role.canChat else { return try Self.json([Choice]()) }
             let preferred = try self.store.preferredModel(of: account.id)
-            return try Self.json(try self.store.providers().flatMap { provider in
-                try self.store.models(of: provider.id).filter(\.enabled).map {
-                    Choice(providerID: provider.id, provider: provider.name, model: $0.id, label: $0.label,
-                           trial: $0.trial, preferred: preferred == ModelChoice(provider: provider.id, model: $0.id))
+            var choices: [Choice] = [], gone: Choice?
+            for provider in try self.store.providers() {
+                for model in try self.store.models(of: provider.id) {
+                    let isPreferred = preferred == ModelChoice(provider: provider.id, model: model.id)
+                    let choice = Choice(providerID: provider.id, provider: provider.name, model: model.id, label: model.label,
+                                        trial: model.trial, preferred: isPreferred, available: model.enabled)
+                    if model.enabled { choices.append(choice) } else if isPreferred { gone = choice }
                 }
-            })
+            }
+            if let preferred, !choices.contains(where: \.preferred) {
+                // Its provider may be gone too, and then only its ID is left.
+                choices.append(gone ?? Choice(providerID: preferred.provider, provider: "", model: preferred.model, label: preferred.model,
+                                              trial: .untried, preferred: true, available: false))
+            }
+            return try Self.json(choices)
         }
         router.put("/api/models/preferred") { request, _ in
             let form = try await Self.body(ModelChoice.self, request)

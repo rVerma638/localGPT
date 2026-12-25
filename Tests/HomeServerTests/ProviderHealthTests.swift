@@ -33,7 +33,7 @@ final class ProviderHealthTests: HomeTestCase {
         }
     }
 
-    func testAFailedCheckIsRememberedAndTheNextSuccessClearsIt() async throws {
+    func testAFailedCheckIsRememberedAndAReplyClearsIt() async throws {
         try await withHome { browser, _, fake, id in
             for (status, body, problem) in [(401, "{}", "key"), (402, "{}", "billing"), (429, "{}", "limit"), (503, "{}", "unavailable")] {
                 await fake.fail(status, body)
@@ -43,13 +43,63 @@ final class ProviderHealthTests: HomeTestCase {
                 XCTAssertEqual(health["problem"] as? String, problem)
                 XCTAssertNotNil(health["connected"], "the last success is still shown")
                 let trial = try await self.trial(browser, "small")
-                XCTAssertEqual(trial, 0, "the provider's trouble says nothing about the model")
+                XCTAssertNotEqual(trial, 2, "the provider's trouble says nothing about the model")
+                XCTAssertNotEqual(trial, 3, "the provider's trouble says nothing about the model")
+                await fake.fail(nil)
+                try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+                let later = try await self.health(browser)
+                XCTAssertNil(later["problem"])
             }
-            await fake.fail(nil)
-            try await browser.call(.post, "/api/admin/providers/\(id)/refresh", [:])
-            let health = try await self.health(browser)
-            XCTAssertNil(health["problem"])
         }
+    }
+
+    func testAListClearsNoKeyOrCreditProblem() async throws {
+        try await withHome { browser, _, fake, id in
+            func check() async throws -> (problem: String?, proven: Bool?) {
+                try await browser.call(.post, "/api/admin/providers/\(id)/refresh", [:])
+                let found = try await self.provider(browser)
+                return ((found["health"] as? [String: Any])?["problem"] as? String, found["keyProven"] as? Bool)
+            }
+            func test(_ status: Int?) async throws {
+                await fake.fail(status)
+                try await browser.call(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
+                await fake.fail(nil)
+            }
+            try await test(nil)
+            // The provider lists its models whatever the key.
+            for (status, problem, proven) in [(401, "key", false), (402, "billing", false)] {
+                try await test(status)
+                let found = try await check()
+                XCTAssertEqual(found.problem, problem)
+                XCTAssertEqual(found.proven, proven)
+                // An outage in between doesn't hide it, or the next list would clear it.
+                try await test(503)
+                let later = try await check()
+                XCTAssertEqual(later.problem, problem)
+            }
+            try await test(nil)
+            var found = try await check()
+            XCTAssertNil(found.problem)
+            XCTAssertEqual(found.proven, true)
+            try await test(503)
+            found = try await check()
+            XCTAssertNil(found.problem, "a list does show that an outage is over")
+            XCTAssertEqual(found.proven, true)
+        }
+    }
+
+    func testAKeyThatWasTurnedDownIsNotProvenByAList() throws {
+        var health = ProviderHealth()
+        let now = Date(timeIntervalSince1970: 1_767_268_800)
+        health.note(.listed, now: now)
+        XCTAssertTrue(health.provesKey(of: .openAI), "OpenAI checks the key first")
+        XCTAssertFalse(health.provesKey(of: .compatible))
+        health.note(.failed(.key), now: now)
+        health.note(.listed, now: now)
+        XCTAssertFalse(health.provesKey(of: .openAI))
+        health.note(.replied, now: now)
+        XCTAssertTrue(health.provesKey(of: .openAI))
+        XCTAssertNil(health.problem)
     }
 
     func testOnlyATestCanCallAModelIncompatible() async throws {
@@ -145,7 +195,7 @@ final class ProviderHealthTests: HomeTestCase {
         try await withHome { browser, _, _, id in
             func preferred(_ browser: Browser) async throws -> [String] {
                 let models = try await browser.call(.get, "/api/models") as? [[String: Any]] ?? []
-                return models.filter { $0["preferred"] as? Bool == true }.compactMap { $0["model"] as? String }
+                return models.filter { $0["preferred"] as? Bool == true && $0["available"] as? Bool == true }.compactMap { $0["model"] as? String }
             }
             try await browser.call(.put, "/api/admin/providers/\(id)/models", ["model": "large", "enabled": true])
             let member = Browser(browser.client)
@@ -165,6 +215,20 @@ final class ProviderHealthTests: HomeTestCase {
             try await browser.call(.put, "/api/admin/providers/\(id)/models", ["model": "large", "enabled": false])
             mine = try await preferred(browser)
             XCTAssertEqual(mine, [])
+            // Its owner is still told which one it was, also after the provider is removed.
+            func gone(_ browser: Browser) async throws -> [String] {
+                let models = try await browser.call(.get, "/api/models") as? [[String: Any]] ?? []
+                return models.filter { $0["available"] as? Bool == false }.compactMap { $0["model"] as? String }
+            }
+            member.session = nil
+            try await member.call(.post, "/api/session", ["name": "Kim", "password": "a family password"])
+            var lost = try await gone(browser)
+            XCTAssertEqual(lost, ["large"])
+            lost = try await gone(member)
+            XCTAssertEqual(lost, [], "a choice that is still on is not gone")
+            try await browser.call(.delete, "/api/admin/providers/\(id)", expect: 204)
+            lost = try await gone(member)
+            XCTAssertEqual(lost, ["small"])
         }
     }
 

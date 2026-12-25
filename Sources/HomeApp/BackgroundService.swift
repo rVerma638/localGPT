@@ -22,7 +22,7 @@ enum ServiceProblem: LocalizedError {
 /// some Macs it registers the agent without the app's location, can't launch it, and nothing short of this repairs that.
 enum BackgroundService {
     static let argument = "--serve"
-    private static let label = "com.localgpt.home.server"
+    private static let label = LoginAgent.label
     private static let log = Logger(subsystem: "com.localgpt.home", category: "service")
     private static let domain = "gui/\(getuid())"
     private static let file = URL.libraryDirectory.appending(path: "LaunchAgents/\(label).plist")
@@ -33,10 +33,12 @@ enum BackgroundService {
 
     /// Turns the service on and waits until it answers. One from an earlier build or place is replaced.
     static func start(key: Data) async throws {
-        if await HomePresence.find(key: key)?.build == HomeFiles.build, isOn { return }
+        guard let program = Bundle.main.executablePath else { throw ServiceProblem.silent }
+        let running = await HomePresence.find(key: key)?.build
+        if LoginAgent.isCurrent(running: running, build: HomeFiles.build, program: program, file: file), isOn { return }
         try await turnOff()
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try agent().write(to: file, options: .atomic)
+        try LoginAgent.contents(program: program, argument: argument).write(to: file, options: .atomic)
         let accepted = launchctl("bootstrap", domain, file.path)
         guard !needsApproval else { throw ServiceProblem.approval }
         guard accepted else { throw ServiceProblem.silent }
@@ -54,20 +56,6 @@ enum BackgroundService {
         _ = launchctl("bootout", "\(domain)/\(label)")
         for _ in 0..<100 where isOn { try await Task.sleep(for: .milliseconds(250)) }
         guard !isOn else { throw ServiceProblem.stuck }
-    }
-
-    private static func agent() throws -> Data {
-        guard let program = Bundle.main.executablePath else { throw ServiceProblem.silent }
-        return try PropertyListSerialization.data(fromPropertyList: [
-            "Label": label,
-            "ProgramArguments": [program, argument],
-            "AssociatedBundleIdentifiers": "com.localgpt.home",
-            "RunAtLoad": true,
-            "KeepAlive": ["SuccessfulExit": false],
-            "ThrottleInterval": 10,
-            "ExitTimeOut": 20,
-            "ProcessType": "Interactive"
-        ] as [String: Any], format: .xml, options: 0)
     }
 
     private static func launchctl(_ arguments: String...) -> Bool {
