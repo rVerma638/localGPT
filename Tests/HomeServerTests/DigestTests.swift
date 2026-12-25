@@ -126,6 +126,26 @@ final class DigestTests: HomeTestCase {
         XCTAssertEqual(try moved.runs(of: person).count, 2)
     }
 
+    func testManyResultsFromOneLongTextStayQuick() async throws {
+        try await withHome { owner, server, _, _ in
+            let text = (0..<60_000).map { $0 % 20_000 == 0 ? "- [ ] open item \($0)" : "an ordinary line of text, number \($0)" }.joined(separator: "\n")
+            try await owner.add("Long.md", Data(text.utf8))
+            let files = try await owner.files()
+            let made = try await owner.object(.post, "/api/digests", ["name": "Long", "files": [try XCTUnwrap(files["Long.md"])]])
+            let digest = try XCTUnwrap((made["digests"] as? [[String: Any]])?.first?["id"] as? String)
+            func ask() async throws -> Double {
+                let start = Date()
+                try await owner.call(.get, "/api/digests")
+                return Date().timeIntervalSince(start)
+            }
+            try await owner.call(.post, "/api/digests/\(digest)/run", [:])
+            let one = try await ask()
+            for _ in 0..<11 { try await owner.call(.post, "/api/digests/\(digest)/run", [:]) }
+            let twelve = try await ask()
+            XCTAssertLessThan(twelve, one * 4, "one result took \(one) s, twelve took \(twelve) s")
+        }
+    }
+
     func testAPersonSchedulesReturnsAndReadsCitedLines() async throws {
         try await withHome { owner, server, fake, _ in
             let kim = Browser(owner.client)

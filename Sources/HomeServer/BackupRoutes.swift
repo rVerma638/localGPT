@@ -4,7 +4,6 @@ import Hummingbird
 
 /// Backups for the owner, and restoring one on a Mac that has no owner yet.
 extension HomeServer {
-    private static let uploadLimit = 8 * 1024 * 1024 * 1024
     private static let octets = "application/octet-stream"
 
     func owner(_ request: Request) throws -> Account {
@@ -69,7 +68,7 @@ extension HomeServer {
             var size = 0
             for try await part in request.body {
                 size += part.readableBytes
-                guard size <= Self.uploadLimit else { throw HomeError.invalid("This file is too large to be a backup.") }
+                guard size <= HomeStore.backupLimit else { throw HomeError.invalid("This file is too large to be a backup.") }
                 try output.write(contentsOf: Data(part.readableBytesView))
             }
             try self.replaceStore(with: upload, code: code)
