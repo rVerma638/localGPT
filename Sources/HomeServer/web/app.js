@@ -352,9 +352,14 @@ function heading(title, detail, actions) {
     h("div", { className: "title" }, h("h2", {}, title), detail && h("p", { className: "quiet" }, detail)), actions);
 }
 
-/// Closes an open menu when something else is pressed.
-addEventListener("click", (event) => {
+/// Closes an open menu when something else is pressed, or with Escape. It listens on the document, because Safari may
+/// leave the focus outside the menu.
+document.addEventListener("click", (event) => {
   for (const menu of document.querySelectorAll("details.more[open]")) if (!menu.contains(event.target)) menu.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  const menu = event.key === "Escape" && document.querySelector("details.more[open]");
+  if (menu) { menu.open = false; menu.querySelector("summary").focus(); }
 });
 
 // Chat
@@ -450,9 +455,7 @@ async function openChat(id, message) {
   const options = () => {
     const act = (values) => (event) => run(event.currentTarget, problem, () => change(values));
     const { pinned, archived } = state.chat;
-    const menu = h("details", { className: "more", onkeydown: (event) => {
-      if (event.key === "Escape" && menu.open) { event.stopPropagation(); menu.open = false; menu.firstChild.focus(); }
-    } }, h("summary", { "aria-label": "Chat options", title: "Chat options" }, "•••"), h("div", { className: "options" },
+    return h("details", { className: "more" }, h("summary", { "aria-label": "Chat options", title: "Chat options" }, "•••"), h("div", { className: "options" },
       h("button", { type: "button", onclick: rename }, "Rename"),
       !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }) }, pinned ? "Unpin" : "Pin"),
       h("button", { type: "button", onclick: act({ archived: !archived }) }, archived ? "Restore" : "Archive"),
@@ -462,7 +465,6 @@ async function openChat(id, message) {
         state.chats = state.chats.filter((chat) => chat.id !== id);
         if (turn === opening) openChat(null); else drawList(state.chat?.id);
       })));
-    return menu;
   };
   const rename = () => {
     const wrong = h("p", { className: "bad", role: "alert", hidden: true });
