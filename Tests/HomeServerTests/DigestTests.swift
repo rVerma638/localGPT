@@ -121,6 +121,35 @@ final class DigestTests: HomeTestCase {
         XCTAssertEqual(try store.schedules(of: person)[0].next(now: at(25)), at(49))
     }
 
+    func testEditingADigestRestartsSchedulesThatLostAFile() throws {
+        let (store, person, file, digest) = try start()
+        let other = try KnowledgeSource(kind: .note, title: "Trip.md", bytes: Data("- [ ] pack\n".utf8))
+        try store.library(of: person).add(other)
+        try store.addDigest("Other", files: [file], for: person)
+        let second = try XCTUnwrap(try store.digests(of: person).last?.id)
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        try store.addSchedule(.once(at: at(1), zoneID: "UTC"), for: digest, of: person, now: noon)
+        try store.addSchedule(daily(14), for: digest, of: person, now: noon)
+        try store.addSchedule(daily(13), for: second, of: person, now: noon)
+        try store.setSchedule(try store.schedules(of: person)[2].id, active: false, of: person, now: noon)
+        try store.library(of: person).delete(file)
+        try store.runDue(now: at(1))
+        XCTAssertEqual(try store.schedules(of: person).map(\.state), [.failed, .failed, .stopped, .failed])
+
+        try store.changeDigest(digest, name: "Trip", files: [other.id], of: person, now: at(2))
+        // The single run has passed, the owner stopped the third, and the last belongs to a digest that wasn't edited.
+        XCTAssertEqual(try store.schedules(of: person).map(\.state), [.active, .failed, .stopped, .failed])
+        XCTAssertEqual(try store.schedules(of: person)[0].next(now: at(2)), at(25), "the slot that failed is not made up for")
+        let before = try store.runs(of: person).count
+        try store.runDue(now: at(2.1))
+        XCTAssertEqual(try store.runs(of: person).count, before)
+        try store.runDue(now: at(25))
+        let runs = try store.runs(of: person)
+        XCTAssertEqual(runs.count, before + 1)
+        XCTAssertEqual(runs[0].citations.map(\.sourceID), [other.id])
+        XCTAssertEqual(runs[0].problem, "")
+    }
+
     func testARestoredHomeStartsWithSchedulesPaused() throws {
         let (store, person, _, digest) = try start()
         try store.addSchedule(daily(13), for: digest, of: person, now: noon)

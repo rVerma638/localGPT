@@ -82,12 +82,26 @@ extension HomeStore {
     }
 
     /// Its schedules stay and use the new choice from their next run. Earlier results keep the name they ran under.
-    func changeDigest(_ id: UUID, name: String, files: [UUID], of person: UUID) throws {
+    /// A schedule fails only when a file was removed, and the new choice settles that, so it goes on from its next slot.
+    /// One that was to run once has no slot left and stays as it is.
+    func changeDigest(_ id: UUID, name: String, files: [UUID], of person: UUID, now: Date = Date()) throws {
         try db.locked {
-            try db.execute("UPDATE digest SET name = ?, files = ? WHERE id = ? AND account_id = ?",
-                           [.text(name), .text(try Self.text(files)), .text(id.uuidString), .text(person.uuidString)])
-            guard db.changes == 1 else { throw Self.gone }
+            try db.transaction {
+                try db.execute("UPDATE digest SET name = ?, files = ? WHERE id = ? AND account_id = ?",
+                               [.text(name), .text(try Self.text(files)), .text(id.uuidString), .text(person.uuidString)])
+                guard db.changes == 1 else { throw Self.gone }
+                for schedule in try savedSchedules(of: person) where schedule.digest == id && schedule.state == .failed {
+                    guard let first = schedule.timing.next(after: now) else { continue }
+                    try restart(schedule.id, from: first)
+                }
+            }
         }
+    }
+
+    /// Call it inside a transaction.
+    private func restart(_ schedule: UUID, from first: Date) throws {
+        try db.execute("UPDATE schedule SET state = 'active', processed = NULL, first = ? WHERE id = ?",
+                       [.int(Self.seconds(first)), .text(schedule.uuidString)])
     }
 
     func deleteDigest(_ id: UUID, of person: UUID) throws {
@@ -142,8 +156,7 @@ extension HomeStore {
                 guard let schedule = try savedSchedules(of: person).first(where: { $0.id == id }) else { throw Self.gone }
                 if active {
                     guard schedule.state != .active else { return }
-                    try db.execute("UPDATE schedule SET state = 'active', processed = NULL, first = ? WHERE id = ?",
-                                   [.int(Self.seconds(try Self.first(schedule.timing, now: now))), .text(id.uuidString)])
+                    try restart(id, from: try Self.first(schedule.timing, now: now))
                 } else {
                     try db.execute("UPDATE schedule SET state = 'stopped' WHERE id = ? AND state IN ('active', 'paused')", [.text(id.uuidString)])
                 }
@@ -241,6 +254,8 @@ extension HomeStore {
                                [.int(Self.seconds(due)), .text(state.rawValue), .text(schedule.id.uuidString), .int(Self.seconds(schedule.first)),
                                 .int(schedule.processed.map(Self.seconds) ?? -1)])
                 guard db.changes == 1 else { return }
+                // The digest was edited while its texts were read. The next round runs it as it is now.
+                guard try self.digest(schedule.digest, of: person) == digest else { throw HomeError.busy("The digest was changed.") }
                 try save(digest, for: person, schedule: schedule.id, due: due, now: now, result)
             }
         }
