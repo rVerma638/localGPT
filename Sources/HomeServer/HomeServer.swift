@@ -106,6 +106,7 @@ public final class HomeServer: Sendable {
         addProviders(to: router)
         addBackup(to: router)
         addChats(to: router)
+        addChatActions(to: router)
         addKnowledge(to: router)
         addDigests(to: router)
         return router

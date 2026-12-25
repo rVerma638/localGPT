@@ -219,6 +219,34 @@ await check("Every menu entry can be reached in a low window", async () => {
   await page.keyboard.press("Escape");
 });
 
+await check("A saved chat, its options and search fit a phone and follow the accessibility rules", async () => {
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 390, height: 780 });
+    await button(page, "Menu").click();
+    await page.getByLabel("Search chats").fill("made-up");
+    await page.locator("nav .found button").waitFor();
+    await rules(page, "search", ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]);
+    await page.locator("nav .found button").click();
+    await page.locator("main").getByText("A made-up reply.").waitFor();
+    await page.getByLabel("Chat options").click();
+    await rules(page, "chat options");
+    await shot(page, "options-" + colorScheme);
+    await button(page, "Rename").click();
+    await page.getByLabel("Chat name").waitFor();
+    assert.ok(await wide(page) <= 0);
+    await rules(page, "renaming", ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]);
+    await shot(page, "rename-" + colorScheme);
+    await button(page, "Cancel").click();
+    await page.getByLabel("Chat options").waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Chat options");
+    await button(page, "Menu").click();
+    await page.getByLabel("Search chats").fill("");
+    await page.keyboard.press("Escape");
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+});
+
 await check("Touch targets are large enough and fields don't make a phone zoom", async () => {
   const phone = await open({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
   await phone.goto(home);
@@ -226,8 +254,13 @@ await check("Touch targets are large enough and fields don't make a phone zoom",
   await phone.getByLabel("Password").fill(password);
   await button(phone, "Sign in").tap();
   await phone.getByText("What would you like").waitFor();
-  const small = await phone.evaluate(() => [...document.querySelectorAll("main button, main select, main textarea")].filter((node) => node.offsetWidth && node.offsetHeight < 44).map((node) => node.outerHTML));
+  const small = await phone.evaluate(() => [...document.querySelectorAll("main :is(button, select, textarea)")].filter((node) => node.offsetWidth && node.offsetHeight < 44).map((node) => node.outerHTML));
   assert.deepEqual(small, []);
+  await button(phone, "Menu").tap();
+  await phone.locator("nav .list button").first().tap();
+  await phone.getByLabel("Chat options").waitFor();
+  const options = await phone.getByLabel("Chat options").boundingBox();
+  assert.ok(options.height >= 44 && options.width >= 44, JSON.stringify(options));
   const zooming = await phone.evaluate(() => [...document.querySelectorAll("main :is(select, textarea, input)")].filter((node) => parseFloat(getComputedStyle(node).fontSize) < 16).length);
   assert.equal(zooming, 0);
   await shot(phone, "phone");
