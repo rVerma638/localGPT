@@ -184,6 +184,10 @@ const fake = http.createServer((request, response) => {
   await off.click();
   await sure.click();
   say('an idle page signs out by itself', await live(k.getByRole('heading', { name: 'Sign in' })));
+  await btn(p, 'People').click();
+  await p.getByLabel('Name they').waitFor();
+  await p.keyboard.press('Alt+KeyN');
+  say('Option N opens a new chat when nothing has focus', await seen(p.locator('#new[aria-current=page]')));
   say('no script errors', !errs.length);
   await browser.close();
   fake.close();

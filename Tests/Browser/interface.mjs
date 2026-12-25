@@ -202,6 +202,11 @@ await check("The phone menu holds focus, closes with Escape or a click outside, 
   await page.keyboard.press("Escape");
   assert.equal(await focused(page), "Menu");
   assert.equal(await inert(), false);
+  // After a click, Safari leaves the focus on the page itself.
+  await button(page, "Menu").click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Escape");
+  assert.equal(await inert(), false);
   await button(page, "Menu").click();
   await page.mouse.click(380, 400);
   assert.equal(await inert(), false);
