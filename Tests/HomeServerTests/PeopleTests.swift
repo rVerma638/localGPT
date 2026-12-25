@@ -138,6 +138,8 @@ final class PeopleTests: HomeTestCase {
             let first = try XCTUnwrap(started["id"] as? String)
             let again = try await owner.object(.post, "/api/messages", question)
             XCTAssertEqual(again["id"] as? String, first, "also while the reply is still coming")
+            // A reply stopped at once may never ask the provider.
+            for _ in 0..<200 where await fake.requests.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
             try await owner.call(.post, "/api/chats/\(first)/stop", [:], expect: 204)
             let late = try await owner.object(.post, "/api/messages", question)
             XCTAssertEqual(late["id"] as? String, first)
