@@ -145,17 +145,17 @@ const fake = http.createServer((q, r) => {
   await p.getByLabel('Chat name').fill('Dinner plan');
   await p.keyboard.press('Enter');
   await row('Dinner plan').waitFor();
-  ok('renamed', (await p.locator('header h2').innerText()) === 'Dinner plan');
+  ok('renamed', (await p.locator('header h1').innerText()) === 'Dinner plan');
   await menu('Rename');
   await p.keyboard.press('Escape');
-  ok('escape cancels rename', (await p.locator('header h2').innerText()) === 'Dinner plan');
+  ok('escape cancels rename', (await p.locator('header h1').innerText()) === 'Dinner plan');
   ok('tab title private', (await p.title()) === 'localGPT Home');
   await fresh();
   await ask('Tell me about the lake');
   await p.getByText('Shop on Sunday').waitFor();
   await done();
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   await menu('Pin');
   await p.locator('nav h3', { hasText: 'Pinned' }).waitFor();
   ok('pinned first', (await p.locator('nav .list button').first().innerText()) === 'Dinner plan');
@@ -165,16 +165,16 @@ const fake = http.createServer((q, r) => {
   // drafts
   await box().fill('Half a thought');
   await row('Tell me about').click();
-  await p.locator('header h2', { hasText: 'Tell me' }).waitFor();
+  await p.locator('header h1', { hasText: 'Tell me' }).waitFor();
   ok('other chat has no draft', (await box().inputValue()) === '');
   await box().fill('Lake draft');
   await fresh();
   await box().fill('New draft');
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   ok('draft kept', (await box().inputValue()) === 'Half a thought');
   await p.reload();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   ok('reload reopens chat and draft', (await box().inputValue()) === 'Half a thought');
   ok('address stays private', new URL(p.url()).hash === '' && new URL(p.url()).pathname === '/');
   await fresh();
@@ -182,13 +182,13 @@ const fake = http.createServer((q, r) => {
   await box().fill('');
   // archive
   await row('Tell me about').click();
-  await p.locator('header h2', { hasText: 'Tell me' }).waitFor();
+  await p.locator('header h1', { hasText: 'Tell me' }).waitFor();
   await box().fill('');
   await menu('Archive');
   await btn('Restore to continue').waitFor();
   ok('archived is read-only', (await box().count()) === 0);
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   await p.getByText('Archived (1)').waitFor();
   // search
   await p.getByLabel('Search chats').fill('lake');
@@ -275,7 +275,7 @@ const fake = http.createServer((q, r) => {
   await p.getByLabel('Password').fill('correct horse battery');
   await btn('Sign in').click();
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   ok('draft gone after sign-in', (await box().inputValue()) === '');
   await box().fill('another');
   await btn('Sign out Sam').click();
