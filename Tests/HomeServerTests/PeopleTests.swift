@@ -66,6 +66,27 @@ final class PeopleTests: HomeTestCase {
         XCTAssertEqual(try store.people().map(\.name), ["Sam"])
     }
 
+    func testASignedOutBrowserGetsNoMoreOfAReply() async throws {
+        try await withHome { owner, server, _, provider in
+            let phone = Browser(owner.client)
+            try await phone.call(.post, "/api/session", ["name": "Sam", "password": "correct horse battery"])
+            let chat = try await owner.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"])
+            let id = try XCTUnwrap(chat["id"] as? String)
+            func follow(_ browser: Browser) async throws -> String {
+                String(buffer: try await browser.client.execute(uri: "/api/chats/\(id)/reply", method: .get,
+                                                                headers: [.authorization: "Bearer " + (browser.session ?? "")]) { $0 }.body)
+            }
+            async let ended = follow(phone)
+            async let kept = follow(owner)
+            try await Task.sleep(for: .milliseconds(200))
+            try await owner.call(.delete, "/api/sessions/others", expect: 204)
+            try await owner.call(.post, "/api/chats/\(id)/stop", [:], expect: 204)
+            let (left, whole) = try await (ended, kept)
+            XCTAssertFalse(left.contains("state"), left)
+            XCTAssertTrue(whole.contains(#""state":"stopped""#), whole)
+        }
+    }
+
     func testTurningAccessOffEndsEverythingAtOnce() async throws {
         try await withHome { owner, server, fake, provider in
             let kim = Browser(owner.client)
@@ -81,7 +102,7 @@ final class PeopleTests: HomeTestCase {
 
             try await owner.call(.patch, "/api/admin/people/\(id)", ["access": false])
             let stream = String(buffer: try await follower.body)
-            XCTAssertTrue(stream.contains(#""state":"stopped""#), stream)
+            XCTAssertFalse(stream.contains("state"), "nothing more reaches them: " + stream)
             // The page asks this first, and forgets the person when there is no account.
             let state = try await kim.object(.get, "/api/state")
             XCTAssertNil(state["account"] as? [String: Any])
@@ -103,6 +124,8 @@ final class PeopleTests: HomeTestCase {
             try await kim.call(.post, "/api/session", ["name": "Kim", "password": "a family password"])
             let chats = try await kim.call(.get, "/api/chats") as? [Any]
             XCTAssertEqual(chats?.count, 1)
+            let messages = try await kim.object(.get, "/api/chats/\(chatID)")["messages"] as? [[String: Any]]
+            XCTAssertEqual(messages?.last?["state"] as? String, "stopped")
         }
     }
 
