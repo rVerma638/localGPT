@@ -432,6 +432,8 @@ public final class HomeServer: Sendable {
         }
 
         struct Question: Decodable {
+            /// Chosen by the page. The same one again returns the chat instead of asking the provider twice.
+            let id: String?
             let chat: UUID?
             let provider: UUID?
             let model: String?
@@ -459,7 +461,7 @@ public final class HomeServer: Sendable {
             let instructions = ChatInstructions.forSend(text: try self.store.instructions(), at: Date(), in: zone)
             do {
                 return try Self.json(try await self.replies.start(
-                    person: account.id, store: chats, chat: chat?.id, prompt: text,
+                    form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     about: files.isEmpty ? nil : try self.question(about: files, for: account), client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id),
                     onTrial: { try? self.store.record($0, for: choice.id, of: chosen) }))
@@ -523,6 +525,8 @@ public final class HomeServer: Sendable {
     static func json(_ value: some Encodable, status: HTTPResponse.Status = .ok) throws -> Response {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        // Always in the same order, so the page can tell an unchanged answer from a changed one.
+        encoder.outputFormatting = .sortedKeys
         return Response(status: status, headers: [.contentType: "application/json; charset=utf-8"],
                         body: .init(byteBuffer: ByteBuffer(bytes: try encoder.encode(value))))
     }
