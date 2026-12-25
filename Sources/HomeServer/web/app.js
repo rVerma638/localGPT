@@ -21,9 +21,69 @@ const session = {
     opening++;
     state.reply?.abort();
     localStorage.removeItem("session");
+    kept.clear();
     Object.assign(state, { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
+    // The page's title and last notice can name people.
+    document.title = "localGPT Home";
+    tell("");
   },
 };
+
+// Kept outside the page that is redrawn, because a screen reader only follows a region that was already there.
+const notice = h("div", { className: "notice", role: "status" });
+const spoken = h("div", { className: "spoken", role: "status" });
+document.body.append(notice, spoken);
+let noticeTimer;
+
+/// Confirms that something worked. Problems stay beside the button that caused them instead.
+function tell(text) {
+  clearTimeout(noticeTimer);
+  notice.textContent = text;
+  if (text) noticeTimer = setTimeout(() => { notice.textContent = ""; }, 5000);
+}
+
+/// For screen readers only, about something already visible.
+function say(text) {
+  spoken.textContent = "";
+  setTimeout(() => { spoken.textContent = text; }, 50);
+}
+
+/// A page that couldn't be shown, with a way to go on.
+function trouble(error, retry, ...others) {
+  return h("div", { className: "column trouble" }, h("p", { role: "alert" }, error.message),
+    h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: retry }, "Try again"), others));
+}
+
+/// What this tab needs after a reload: unsent text and which chat was open. It never leaves the tab, belongs to one
+/// person, and goes when their session ends. A full or blocked storage only costs the reload.
+const kept = {
+  set(name, value) {
+    try {
+      sessionStorage.removeItem(name);
+      if (value) sessionStorage.setItem(name, value);
+    } catch { /* Still in the page. */ }
+  },
+  get(name) { try { return sessionStorage.getItem(name); } catch { return null; } },
+  clear() { try { sessionStorage.clear(); } catch { /* Nothing was kept. */ } },
+};
+
+/// Unsent text. A chat that hasn't started is `null`.
+function setDraft(chat, text) {
+  if (text) state.drafts.set(chat, text); else state.drafts.delete(chat);
+  kept.set("draft " + (chat ?? "new"), text);
+}
+
+/// Brings back this person's unsent text after a reload. Returns the chat that was open.
+function recall() {
+  if (kept.get("person") !== state.account.id) kept.clear();
+  kept.set("person", state.account.id);
+  for (const chat of [null, ...state.chats.map((chat) => chat.id)]) {
+    const text = kept.get("draft " + (chat ?? "new"));
+    if (text) state.drafts.set(chat, text);
+  }
+  const open = kept.get("open");
+  return state.chats.some((chat) => chat.id === open) ? open : null;
+}
 
 /// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
 function signedOut() {
@@ -50,7 +110,7 @@ async function api(method, path, body, headers = session.headers()) {
   }
   if (response.status === 401 && path !== "/session" && state.account) signedOut();
   const data = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.error ?? "Something went wrong. Reload the page and try again.");
+  if (!response.ok) throw Object.assign(new Error(data?.error ?? "Something went wrong on the home Mac. Try again in a moment."), { status: response.status });
   return data;
 }
 
@@ -65,6 +125,7 @@ function gate(title, intro, fields, action, submit) {
     onsubmit: async (event) => {
       event.preventDefault();
       button.disabled = true;
+      button.textContent = "One moment…";
       problem.hidden = true;
       try {
         await submit(Object.fromEntries(new FormData(form)));
@@ -72,10 +133,13 @@ function gate(title, intro, fields, action, submit) {
         problem.textContent = error.message;
         problem.hidden = false;
         button.disabled = false;
+        button.textContent = action;
+        // A disabled button loses the keyboard's place. Someone still in a field keeps typing there.
+        if (document.activeElement === document.body) button.focus();
       }
     },
   }, fields, problem, button);
-  root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), h("p", { className: "quiet" }, intro), form)));
+  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), h("p", { className: "quiet" }, intro), form)));
   form.querySelector("input")?.focus();
 }
 
@@ -83,7 +147,7 @@ const field = (label, props) => h("label", {}, label, h("input", { required: tru
 
 function setUp(code) {
   if (!code) {
-    root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, "Finish setting up"),
+    root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Finish setting up"),
       h("p", {}, "Open the localGPT Home app on the Mac and choose Open in Browser. That link lets you create the owner account."))));
     return;
   }
@@ -119,7 +183,7 @@ const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("join");
 
 /// Opens an invitation or a link for a new password. The code stays in the address until it is used, so a reload keeps it.
 async function join(code) {
-  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), ...content)));
+  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), ...content)));
   let holder;
   try {
     holder = await api("POST", "/join/check", { code });
@@ -175,42 +239,58 @@ let frame, list, main;
 
 /// Shows the pages this person's role has a use for.
 function offerPages() {
-  for (const id of ["admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
+  for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
   for (const id of ["files", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
   document.querySelector("#backup").hidden = state.account.role !== "owner";
 }
 
 async function openHome() {
   Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
-  list = h("div", { className: "list", "aria-label": "Chats" });
+  list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
   main = h("main");
-  const go = (action) => () => { frame.classList.remove("open"); action(); };
-  frame = h("div", { className: "frame", onkeydown: (event) => { if (event.key === "Escape") frame.classList.remove("open"); } },
+  const go = (action) => () => { openMenu(false); action(); };
+  frame = h("div", { className: "frame",
+    onkeydown: (event) => { if (event.key === "Escape" && frame.classList.contains("open")) { openMenu(false); main.querySelector(".menu")?.focus(); } },
+    // While the menu is open the page behind it takes no clicks, so they arrive here.
+    onclick: (event) => { if (event.target === frame) openMenu(false); } },
+    h("button", { type: "button", className: "skip", onclick: () => (main.querySelector("textarea") ?? main.querySelector("h1"))?.focus() }, "Skip to the page"),
     h("nav", { "aria-label": "Main" },
       h("strong", {}, "localGPT Home"),
-      h("button", { type: "button", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
+      h("button", { type: "button", id: "new", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
+      chatSearch(),
       list,
       h("div", { className: "foot" },
         h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
         h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests"),
+        h("p", { id: "manage", className: "quiet" }, "Manage this home"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
         h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
         h("button", { type: "button", id: "backup", className: "plain", onclick: go(openBackup) }, "Backup"),
-        h("button", { type: "button", id: "you", className: "plain", onclick: go(openYou) }, "Your account"),
+        h("button", { type: "button", id: "you", className: "plain apart", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
   frame.addEventListener("keydown", (event) => {
     // Browsers keep Command N for a new window. The key's place is used, because Option changes the letter it types.
     if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") { event.preventDefault(); go(() => openChat(null))(); }
   });
-  main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
   offerPages();
   [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  const open = recall();
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
-  else await openChat(null);
+  else await openChat(open);
 }
+
+/// On a narrow window the menu covers the page, which can't be reached until the menu closes.
+function openMenu(open) {
+  if (!frame) return;
+  frame.classList.toggle("open", open);
+  main.inert = open;
+  main.querySelector(".menu")?.setAttribute("aria-expanded", String(open));
+  if (open) frame.querySelector("nav button").focus();
+}
+matchMedia("(max-width: 760px)").addEventListener("change", () => openMenu(false));
 
 function leave() {
   // Kept until the server confirms, so a sign-out that fails can be finished later, even after a restart.
@@ -221,7 +301,7 @@ function leave() {
 
 /// Shows no private content. Signing in is offered only once the server has ended the old session.
 async function finishLeaving() {
-  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), ...content)));
+  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), ...content)));
   page("Signing out…");
   try {
     await api("DELETE", "/session", undefined, { Authorization: "Bearer " + localStorage.getItem("signingOut") });
@@ -237,12 +317,60 @@ async function finishLeaving() {
 }
 
 function drawList(current) {
-  list.replaceChildren(...state.chats.map((chat) => h("button", {
-    type: "button", title: chat.title, "aria-current": String(chat.id === current),
-    onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
-  }, chat.title)));
-  for (const page of ["files", "digests", "admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  const row = (chat) => h("button", {
+    type: "button", title: chat.title, "aria-current": chat.id === current ? "page" : null,
+    onclick: () => { openMenu(false); openChat(chat.id); },
+  }, chat.title);
+  const group = (title, chats) => chats.length ? [h("h3", {}, title), ...chats.map(row)] : [];
+  const active = state.chats.filter((chat) => !chat.archived), archived = state.chats.filter((chat) => chat.archived);
+  const pinned = active.filter((chat) => chat.pinned), others = active.filter((chat) => !chat.pinned);
+  const open = list.querySelector("details")?.open || archived.some((chat) => chat.id === current);
+  const place = list.scrollTop;
+  list.replaceChildren(...group("Pinned", pinned), ...pinned.length ? group("Chats", others) : others.map(row),
+    ...archived.length ? [h("details", { open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
+    ...state.chats.length ? [] : [h("p", { className: "quiet" }, "Your chats will appear here.")]);
+  list.scrollTop = place;
+  document.title = "localGPT Home";
+  for (const page of ["new", "files", "digests", "admin", "people", "usage", "backup", "you"]) {
+    const button = document.getElementById(page);
+    if ((current ?? "new") === page) {
+      button.setAttribute("aria-current", "page");
+      if (current) document.title = button.textContent + " · localGPT Home";
+    } else button.removeAttribute("aria-current");
+  }
   offerPages();
+}
+
+/// Finds chats by their name or what was said in them. While there are words in the box, results replace the list.
+function chatSearch() {
+  const found = h("div", { className: "list found", hidden: true });
+  let turn = 0, timer;
+  const look = async () => {
+    const mine = ++turn, text = input.value.trim();
+    found.hidden = !text;
+    list.hidden = Boolean(text);
+    if (!text) { found.replaceChildren(); return; }
+    let content;
+    try {
+      const matches = await api("POST", "/chats/search", { text });
+      content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat")), ...matches.map((match) => h("button", { type: "button", title: match.title,
+        onclick: () => { openMenu(false); openChat(match.chat, match.message); } },
+      h("span", {}, match.title), h("small", {}, [match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
+        : [h("p", { className: "quiet", role: "status" }, "No chats have these words.")];
+    } catch (error) { content = [h("p", { className: "bad" }, error.message)]; }
+    if (mine === turn) found.replaceChildren(...content);
+  };
+  const input = h("input", { type: "search", "aria-label": "Search chats", placeholder: "Search chats", maxLength: 500, autocomplete: "off",
+    oninput: () => { clearTimeout(timer); timer = setTimeout(look, input.value.trim() ? 250 : 0); },
+    onkeydown: (event) => {
+      if (event.key !== "Escape" || !input.value) return;
+      event.stopPropagation();
+      event.preventDefault();
+      input.value = "";
+      clearTimeout(timer);
+      look();
+    } });
+  return [input, found];
 }
 
 /// Brings an open page up to date after someone else changed a role or turned off access.
@@ -256,7 +384,7 @@ async function lookAgain() {
     if (turn !== opening || state.account?.id !== id) return;
     if (state.account.role === role) { await refreshPage?.(turn); return; }
     offerPages();
-    const page = frame.querySelector(".foot [aria-current=true]")?.id;
+    const page = frame.querySelector(".foot [aria-current=page]")?.id;
     if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
     else if (page && document.getElementById(page).hidden) openChat(null);
     else await refreshPage?.(turn);
@@ -265,10 +393,19 @@ async function lookAgain() {
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
-  main.replaceChildren(h("header", {},
-    h("button", { type: "button", className: "menu", onclick: () => frame.classList.add("open") }, "Menu"),
-    h("h2", {}, title), detail && h("span", { className: "quiet" }, detail), actions), ...content);
+  main.replaceChildren(heading(title, detail, actions), ...content);
 }
+
+function heading(title, detail, actions) {
+  return h("header", {},
+    h("button", { type: "button", className: "menu", "aria-expanded": "false", onclick: () => openMenu(true) }, "Menu"),
+    h("div", { className: "title" }, h("h1", { tabIndex: -1 }, title), detail && h("p", { className: "quiet" }, detail)), actions);
+}
+
+/// Closes an open menu when something else is pressed.
+addEventListener("click", (event) => {
+  for (const menu of document.querySelectorAll("details.more[open]")) if (!menu.contains(event.target)) menu.open = false;
+});
 
 // Chat
 
@@ -291,25 +428,40 @@ function chatModelName(chat) {
 }
 
 let opening = 0;
+// Opens the current page again. A chat has none.
+let reopen = null;
 
-async function openChat(id) {
+/// Says that a page is on its way, unless it arrives at once. The result takes the message back.
+function expect(turn, title) {
+  const timer = setTimeout(() => {
+    if (turn === opening && state.account) show(title, null, null, h("div", { className: "scroll" }, h("p", { className: "column quiet", role: "status" }, "Opening…")));
+  }, 250);
+  return () => clearTimeout(timer);
+}
+
+/// `message` is a search result to bring into view.
+async function openChat(id, message) {
   const turn = ++opening;
   state.reply?.abort();
   state.reply = null;
+  reopen = null;
   let saved = null;
   if (id) {
+    const arrived = expect(turn, "Chat");
     try {
       saved = await api("GET", "/chats/" + id);
     } catch (error) {
-      if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, h("p", { className: "column" }, error.message)));
+      if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, trouble(error, () => openChat(id),
+        h("button", { type: "button", onclick: () => openChat(null) }, "New chat"))));
       return;
-    }
+    } finally { arrived(); }
   } else {
     // A failed reply may have changed what is known about a model.
     state.models = await api("GET", "/models").catch(() => state.models);
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
+  kept.set("open", id);
   drawList(id);
 
   const column = h("div", { className: "column" });
@@ -317,7 +469,7 @@ async function openChat(id) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const input = h("textarea", {
     rows: 1, "aria-label": "Message", placeholder: "Message", maxLength: 200000, value: state.drafts.get(id) ?? "",
-    oninput: () => { state.drafts.set(id, input.value); fit(); update(); },
+    oninput: () => { setDraft(id, input.value); fit(); update(); },
     onkeydown: (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     },
@@ -340,33 +492,71 @@ async function openChat(id) {
     details();
     update();
   });
-  const button = h("button", { type: "button", className: "main", onclick: () => state.reply ? stop() : send() }, "Send");
+  const button = h("button", { type: "button", className: "main", onclick: () => { if (state.reply) stop(); else send(); } }, "Send");
   const ready = () => input.value.trim() && (state.chat || picker.value !== "");
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
     button.disabled = !state.reply && !ready();
   };
 
-  const heading = () => show(state.chat?.title ?? "New chat", state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName),
-    state.chat && askTwice("Delete", "Delete for good?", () => remove(), "plain danger"),
-    scroll, compose);
-  const remove = async () => {
-    try {
-      await api("DELETE", "/chats/" + state.chat.id);
-      state.chats = state.chats.filter((chat) => chat.id !== state.chat.id);
-      openChat(null);
-    } catch (error) { fail(error); }
+  const model = () => state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName);
+  const drawHeading = () => {
+    main.querySelector(":scope > header")?.replaceWith(heading(state.chat.title, model(), options()));
+    // The button that was used is gone, so the keyboard goes on from the menu it was in.
+    if (document.activeElement === document.body) main.querySelector(".more > summary")?.focus();
+  };
+  /// Applies a change to this chat and shows it, without disturbing a reply that is arriving.
+  const change = async (values) => {
+    const chat = await api("PATCH", "/chats/" + id, values);
+    state.chats = state.chats.map((other) => other.id === id ? chat : other);
+    if (turn !== opening) { drawList(state.chat?.id); return; }
+    state.chat = chat;
+    drawList(id);
+    if ("archived" in values) openChat(id); else drawHeading();
+  };
+  const options = () => {
+    const act = (values, done) => (event) => run(event.currentTarget, problem, () => change(values), done);
+    const { pinned, archived } = state.chat;
+    const menu = h("details", { className: "more", onkeydown: (event) => {
+      if (event.key === "Escape" && menu.open) { event.stopPropagation(); menu.open = false; menu.firstChild.focus(); }
+    } }, h("summary", { "aria-label": "Chat options", title: "Chat options" }, "•••"), h("div", { className: "options" },
+      h("button", { type: "button", onclick: rename }, "Rename"),
+      !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }, pinned ? "Chat unpinned." : "Chat pinned.") }, pinned ? "Unpin" : "Pin"),
+      h("button", { type: "button", onclick: act({ archived: !archived }, archived ? "Chat restored." : "Chat archived. Find it under Archived in the menu.") }, archived ? "Restore" : "Archive"),
+      sureButton("Delete", "Delete for good?", problem, async () => {
+        await api("DELETE", "/chats/" + id);
+        setDraft(id, "");
+        state.chats = state.chats.filter((chat) => chat.id !== id);
+        if (turn === opening) openChat(null); else drawList(state.chat?.id);
+      }, "Chat deleted.")));
+    return menu;
+  };
+  const rename = () => {
+    const wrong = h("p", { className: "bad", role: "alert", hidden: true });
+    const name = h("input", { name: "title", "aria-label": "Chat name", required: true, maxLength: 100, value: state.chat.title });
+    const save = h("button", { type: "submit", className: "main" }, "Save");
+    const form = h("form", { className: "rename", onsubmit: (event) => {
+      event.preventDefault();
+      run(save, wrong, () => change({ title: name.value }), "Chat renamed.");
+    }, onkeydown: (event) => { if (event.key === "Escape") { event.stopPropagation(); drawHeading(); } } },
+    name, save, h("button", { type: "button", onclick: drawHeading }, "Cancel"), wrong);
+    main.querySelector(":scope > header").replaceChildren(form);
+    name.focus();
+    name.select();
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
   // The files are chosen before the first question and stay with the chat, like its model.
   const about = state.chat ? null : filePicker(turn);
   const lost = saved && saved.files.length < saved.chat.files.length;
+  const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
-  if (lost) {
-    compose = h("div", { className: "compose" }, h("p", { className: "column quiet" }, "A file or fact this chat asks about was removed, so it can’t be continued. Start a new chat to go on."));
+  if (saved?.chat.archived) {
+    compose = closed("This chat is archived. ", h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, () => change({ archived: false })) }, "Restore to continue"));
+  } else if (lost) {
+    compose = closed("A file or fact this chat asks about was removed, so it can’t be continued. Start a new chat to go on.");
   } else if (saved && !saved.available) {
-    compose = h("div", { className: "compose" }, h("p", { className: "column quiet" }, "This chat’s model is no longer available. Start a new chat to continue."));
+    compose = closed("This chat’s model is no longer available. Start a new chat to continue.");
   } else if (!saved && !state.models.length) {
     compose = null;
   } else {
@@ -378,26 +568,28 @@ async function openChat(id) {
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   const toEnd = () => { scroll.scrollTop = scroll.scrollHeight; };
 
-  const send = async () => {
-    const text = input.value.trim();
-    if (!ready() || state.reply) return;
+  /// Sends what is in the message box, or an earlier question that someone chose to send again.
+  const send = async (earlier) => {
+    const text = earlier ?? input.value.trim();
+    if (state.reply || !(earlier || ready())) return;
     problem.hidden = true;
     const waiting = new AbortController();
     state.reply = waiting;
     button.disabled = true;
+    input.readOnly = !earlier; // So nothing typed meanwhile is lost with the sent text.
     const model = state.models[picker.value];
     try {
       const chat = await api("POST", "/messages", {
         chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
       });
-      state.drafts.delete(id);
+      if (!earlier) setDraft(id, "");
       if (about) state.asking = new Set();
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(state.chat?.id); return; }
       if (!state.chat) { openChat(chat.id); return; }
       drawList(chat.id);
-      input.value = "";
+      if (!earlier) input.value = "";
       fit();
       clearRetry();
       column.append(bubble({ role: "user", text }));
@@ -407,7 +599,7 @@ async function openChat(id) {
       state.reply = null;
       fail(error);
       update();
-    }
+    } finally { input.readOnly = false; }
   };
 
   const stop = () => api("POST", `/chats/${state.chat.id}/stop`, {}).catch(fail);
@@ -452,10 +644,10 @@ async function openChat(id) {
         const last = (await api("GET", "/chats/" + chat)).messages.at(-1);
         if (turn !== opening) return;
         ending = last.state === "pending"
-          ? { state: "failed", note: "The connection dropped. Reopen this chat to see the reply." }
+          ? { state: "failed", note: "The connection dropped. The reply may still be arriving.", unknown: true }
           : { state: last.state, note: last.note };
         text = last.text || text;
-      } catch (error) { ending = { state: "failed", note: error.message }; }
+      } catch (error) { ending = { state: "failed", note: error.message, unknown: true }; }
     }
     // Turning off someone's access stops their reply.
     if (ending.state === "stopped") await checkAccount().catch(() => {});
@@ -464,56 +656,71 @@ async function openChat(id) {
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations }));
-    if (ending.state !== "done") showRetry([...column.querySelectorAll(".message.user")].at(-1)?.textContent);
-    if (ending.state === "failed") await offerAnother(chat);
-    if (turn !== opening) return;
+    say(ending.state === "done" ? "The reply is finished." : ending.note);
+    if (ending.unknown) showReload();
+    else if (ending.state !== "done") {
+      const latest = await api("GET", "/chats/" + chat).catch(() => null);
+      if (turn !== opening) return;
+      showRetry(latest?.messages.at(-2)?.text, latest?.notFound);
+    }
     if (stay) toEnd();
     state.reply = null;
     update();
   };
 
-  /// After the provider couldn't find the model. This chat keeps its model, and nothing is sent again.
-  const showAnother = () => column.append(h("p", {}, h("button", { type: "button", onclick: () => openChat(null) }, "New chat with another model")));
-  const offerAnother = async (chat) => {
-    const latest = await api("GET", "/chats/" + chat).catch(() => null);
-    if (latest?.notFound && turn === opening) showAnother();
-  };
+  const next = (...content) => column.append(h("div", { className: "next", "data-retry": "" }, ...content));
+  /// The reply may still finish on the home Mac, so sending again isn't offered yet.
+  const showReload = () => next(h("button", { type: "button", onclick: () => openChat(id) }, "Check for the reply"));
 
-  /// A question without a full answer is never sent again by itself. This puts it back in the message box to edit and send.
-  const showRetry = (question) => {
-    if (!question || !saved?.available) return;
-    const again = h("p", {}, h("button", { type: "button", onclick: () => {
-      if (input.value.trim() && input.value !== question) { fail(new Error("Send or clear what you’ve written first.")); return; }
-      input.value = question;
-      input.dispatchEvent(new Event("input"));
-      input.focus();
-    } }, "Copy question to the message box"));
-    again.dataset.retry = "";
-    column.append(again);
+  /// What someone can do about a question without a full answer. Nothing is sent until they choose to.
+  const showRetry = (question, notFound) => {
+    if (!question || saved.chat.archived) return;
+    const place = (chat, text) => { // Never replaces other unsent text.
+      const draft = state.drafts.get(chat)?.trim();
+      if (draft && draft !== text) throw new Error(chat ? "Send or clear what you’ve written first." : "Your new chat already has unsent text. Send or clear it first.");
+      setDraft(chat, text);
+    };
+    const attempt = (action) => () => { problem.hidden = true; try { action(); } catch (error) { fail(error); } };
+    const open = saved.available && !lost;
+    next(h("div", { className: "row" },
+      open && !notFound && h("button", { type: "button", onclick: () => send(question) }, "Send again"),
+      open && h("button", { type: "button", onclick: attempt(() => {
+        place(id, question);
+        input.value = question;
+        fit();
+        update();
+        input.focus();
+      }) }, "Edit question"),
+      h("button", { type: "button", onclick: attempt(() => {
+        place(null, question);
+        state.asking = new Set(lost ? [] : saved.chat.files);
+        openChat(null);
+      }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
+    open && !notFound && h("p", { className: "quiet" }, "Sending again is a new message to the provider, and may be charged."));
   };
   const clearRetry = () => column.querySelectorAll("[data-retry]").forEach((node) => node.remove());
 
   if (saved) {
     const pending = saved.messages.at(-1)?.state === "pending";
-    column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map(bubble));
+    column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map((message) => bubble(message)));
     if (saved.files.length) column.prepend(h("p", { className: "quiet about" }, "Answers in this chat come from ", saved.files.flatMap(({ entry }, index) =>
       [index > 0 && ", ", h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title)]), "."));
-    if (!lost && ["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text);
-    if (saved.notFound && !pending && saved.messages.at(-1)?.state === "failed") showAnother();
-    heading();
-    toEnd();
+    if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text, saved.notFound && saved.messages.at(-1).state === "failed");
+    show(state.chat.title, model(), options(), scroll, compose);
+    const match = message && column.querySelector(`[data-id="${Number(message)}"]`);
+    if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
     if (pending) follow(id, new AbortController());
   } else {
     if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
     problem.hidden = !problem.textContent;
-    column.append(h("div", {}, h("h1", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
+    column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
       h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
       state.models.length > 0 && best === undefined && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
     column.classList.add("empty");
-    heading();
+    show("New chat", null, null, scroll, compose);
   }
   fit();
   update();
@@ -521,12 +728,13 @@ async function openChat(id) {
 }
 
 function bubble(message) {
-  if (message.role === "user") return h("div", { className: "message user" }, message.text);
+  if (message.role === "user") return h("div", { className: "message user", "data-id": message.id }, message.text);
   const note = message.note && h("div", { className: "note" + (message.state === "failed" ? " bad" : "") }, message.note);
   const waiting = message.state === "pending" && h("span", { className: "waiting", role: "status" }, "Thinking…");
-  const holder = h("div", { className: "message" }, message.text ? markdown(message.text) : [], waiting);
+  const holder = h("div", { className: "message", "data-id": message.id }, message.text ? markdown(message.text) : [], waiting);
   if (message.citations && message.text) holder.append(...cite(holder, message));
   if (note) holder.append(note);
+  if (message.text && !waiting) holder.append(copyButton("Copy reply", message.text));
   return holder;
 }
 
@@ -584,6 +792,7 @@ function filePicker(turn) {
     panel.hidden = !panel.hidden;
     button.setAttribute("aria-expanded", String(!panel.hidden));
     if (panel.hidden) return;
+    if (!panel.childNodes.length) panel.append(h("p", { className: "quiet", role: "status" }, "Opening your files…"));
     try {
       const { files } = await api("GET", "/files");
       if (turn !== opening) return;
@@ -609,7 +818,7 @@ async function openReader(id, ordinal = 0, fingerprint) {
   const body = h("div", { className: "reading" }, h("p", { className: "quiet", role: "status" }, "Opening…"));
   const title = h("h2", {}, "");
   const tools = h("div", { className: "row" });
-  const dialog = h("dialog", { onclose: () => dialog.remove() }, h("div", { className: "head" }, title, h("button", { type: "button", onclick: () => dialog.close() }, "Close")), tools, body);
+  const dialog = h("dialog", { "aria-label": "Reading a file or fact", onclose: () => dialog.remove() }, h("div", { className: "head" }, title, h("button", { type: "button", onclick: () => dialog.close() }, "Close")), tools, body);
   root.append(dialog);
   dialog.showModal();
   const passage = (item, marked) => h("section", { className: marked ? "cited" : "" }, h("p", { className: "quiet" }, item.place, item.heading && " · " + item.heading), h("p", {}, item.text));
@@ -675,11 +884,11 @@ const openDigests = () => openPage("digests", "Digests", async () => {
     const now = JSON.stringify([view.runs, view.schedules, view.digests]);
     if (now === shown) return;
     shown = now;
-    results.replaceChildren(list(view.runs.map((run) => runRow(run, take)), "No results yet."));
-    schedules.replaceChildren(list(view.schedules.map((schedule) => scheduleRow(schedule, take)), "Nothing is scheduled."));
-    digests.replaceChildren(list(view.digests.map((digest) => digestRow(digest, view.files, take)), view.files.length ? "No digests yet." : "Add a text file in Files and facts first."));
+    results.replaceChildren(list(view.runs.map((run) => runRow(run, take)), "No results yet. They appear here after a digest runs."));
+    schedules.replaceChildren(list(view.schedules.map((schedule) => scheduleRow(schedule, take)), view.digests.length ? "Nothing is scheduled. Choose Schedule beside a digest below." : "Nothing is scheduled."));
+    digests.replaceChildren(list(view.digests.map((digest) => digestRow(digest, view.files, take)), view.files.length ? "No digests yet. Make one below." : "Digests are made from your text files, and there are none yet."));
   };
-  const drawForm = () => adding.replaceChildren(...view.files.length ? [digestForm(view.files, take)] : []);
+  const drawForm = () => adding.replaceChildren(view.files.length ? digestForm(view.files, take) : h("div", { className: "row" }, h("button", { type: "button", onclick: openFiles }, "Add a text file")));
   draw();
   drawForm();
   const timer = setInterval(async () => {
@@ -702,7 +911,7 @@ function runRow(run, take) {
   const late = new Date(run.finished) - new Date(run.due) > 120000;
   return h("li", {}, h("div", { className: "head" },
     h("div", {}, h("strong", {}, run.name), h("small", {}, (run.scheduled ? "Scheduled for " : "Run by hand, ") + moment(run.due) + (late ? `, ran ${moment(run.finished)}` : ""))),
-    sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)))), problem,
+    sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)), "Result removed.")), problem,
   run.problem ? h("p", { className: "bad" }, run.problem) : !run.lines.length ? h("p", { className: "quiet" }, "Nothing open. Every checklist item is done.")
     : h("ul", { className: "lines" }, run.lines.map((line) => h("li", {}, line.text === undefined ? h("span", { className: "quiet" }, "This text was removed or changed.")
       : [h("span", {}, line.text.trim()), " ", h("button", { type: "button", className: "link", onclick: () => openReader(line.source, line.ordinal ?? 0) }, `${line.title}, line ${line.line}`)]))));
@@ -712,12 +921,12 @@ const stateName = { active: "", paused: "Paused after moving to this Mac", stopp
 
 function scheduleRow(schedule, take) {
   const problem = rowProblem();
-  const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })));
+  const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })), active ? "Schedule started." : "Schedule stopped.");
   const again = ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
   return h("li", {}, h("div", { className: "head" },
     h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
     h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"),
-      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id))))), problem);
+      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem);
 }
 
 function digestRow(digest, files, take) {
@@ -725,11 +934,11 @@ function digestRow(digest, files, take) {
   const row = h("li", {}, h("div", { className: "head" },
     h("div", {}, h("strong", {}, digest.name), h("small", {}, [...digest.files.map(({ entry }) => entry.title), digest.missing > 0 && `${digest.missing} removed`].filter(Boolean).join(", "))),
     h("div", { className: "row" },
-      ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {}))) }, "Run now"),
+      ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {})), "Done. The result is at the top.") }, "Run now"),
         h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(scheduleForm(digest, take)); } }, "Schedule"),
         h("button", { type: "button", onclick: () => { state.asking = new Set(digest.files.map(({ entry }) => entry.id)); openChat(null); } }, "Ask")],
       files.length > 0 && h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(digestForm(files, take, digest)); } }, "Edit"),
-      sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id))))), problem);
+      sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id)), "Digest removed."))), problem);
   return row;
 }
 
@@ -758,7 +967,7 @@ function scheduleForm(digest, take) {
       const [hour, minute] = (values.time ?? "0:0").split(":").map(Number);
       take(await api("POST", `/digests/${digest.id}/schedules`, { frequency: values.frequency, zone: zone(), hour, minute, weekday: Number(values.weekday),
         at: values.at ? new Date(values.at).getTime() / 1000 : undefined }));
-    });
+    }, "Schedule saved.");
   } }, h("label", {}, "Run", frequency), day, time, at, h("p", { className: "quiet" }, `Times are in ${zone()}.`), problem,
   h("div", { className: "row" }, save, h("button", { type: "button", onclick: () => form.remove() }, "Cancel")));
   return form;
@@ -774,7 +983,7 @@ function digestForm(files, take, old) {
     run(save, problem, async () => {
       const data = new FormData(form);
       take(await api(old ? "PUT" : "POST", old ? "/digests/" + old.id : "/digests", { name: data.get("name"), files: data.getAll("file") }));
-    });
+    }, old ? "Digest changed." : "Digest saved.");
   } }, field("Name", { name: "name", maxLength: 60, value: old?.name ?? "" }),
   h("fieldset", {}, h("legend", {}, "Texts to cover, up to 4"), h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id, checked: covered.has(entry.id) }),
     h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))), problem,
@@ -808,7 +1017,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
     for (const [holder, isShared] of [[own, false], [shared, true]]) {
       const items = view.files.filter((file) => file.shared === isShared);
       holder.replaceChildren(items.length ? h("ul", { className: "files" }, items.map((file) => fileRow(file, !isShared || view.canShare, take)))
-        : h("p", { className: "quiet" }, isShared ? "Nothing is shared yet." : "Nothing here yet."));
+        : h("p", { className: "quiet" }, isShared ? "Nothing is shared yet." : "Nothing here yet. Files you add above and facts you add below appear here."));
     }
   };
   draw();
@@ -830,7 +1039,7 @@ function fileRow({ entry }, canChange, take) {
         const text = await (await download(`/files/${entry.id}/original`)).text();
         row.append(factForm({ title: entry.title, text }, "Save correction", (form) => api("PUT", "/facts/" + entry.id, form), take));
       }) }, "Edit"),
-      sureButton("Remove", "Remove it for good?", problem, async () => take(await api("DELETE", "/files/" + entry.id))))), problem);
+      sureButton("Remove", "Remove it for good?", problem, async () => take(await api("DELETE", "/files/" + entry.id)), "Removed."))), problem);
   return row;
 }
 
@@ -844,7 +1053,7 @@ function factForm(old, label, save, take, extra) {
       const next = await save({ title, text, shared: Boolean(shared) });
       form.reset();
       take(next);
-    });
+    }, "Fact saved.");
   } }, field("Name", { name: "title", maxLength: 200, value: old.title }),
   h("label", {}, "Fact", h("textarea", { name: "text", rows: 3, required: true, maxLength: 60000, defaultValue: old.text })), extra, problem, h("div", { className: "row" }, button));
   return form;
@@ -859,7 +1068,7 @@ function factSection(canShare, take) {
 }
 
 function uploadSection(canShare, take) {
-  const results = h("ul", { className: "results", role: "status" });
+  const results = h("ul", { className: "results" });
   const share = shareChoice(canShare);
   const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf", onchange: async () => {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
@@ -884,13 +1093,13 @@ function uploadSection(canShare, take) {
     input.disabled = false;
   } });
   return h("section", { className: "section" }, h("h2", {}, "Add files"), h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. Scanned pages can’t be read yet. Files stay encrypted on the home Mac."),
-    share, h("label", {}, "Choose files", input), results);
+    share, h("label", {}, "Choose files", input), h("div", { role: "status" }, results));
 }
 
 function searchSection() {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const results = h("div", { role: "status" });
-  const button = h("button", { type: "submit" }, "Search");
+  const button = h("button", { type: "submit", "data-busy": "Searching…" }, "Search");
   const input = h("input", { type: "search", name: "text", required: true, maxLength: 500, "aria-label": "Search files and facts", placeholder: "Search files and facts" });
   const chosen = new Set();
   const summary = h("summary", {}), choices = h("ul", { className: "models" });
@@ -926,20 +1135,47 @@ function searchSection() {
 
 // A small Markdown reader that builds elements directly. Unknown syntax stays as plain text.
 
+const inlinePattern = new RegExp([
+  /\\([!-/:-@[-`{-~])/, // 1: an escaped mark
+  /(`+)([^`]|[^`][\s\S]*?[^`])\2(?!`)/, // 3: code
+  /\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/, // 4: strong
+  /(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])/, // 5: emphasis
+  /(?<!\w)__([^\s_](?:[\s\S]*?[^\s_])?)__(?!\w)/, // 6: strong
+  /(?<!\w)_([^\s_](?:[^_]*[^\s_])?)_(?!\w)/, // 7: emphasis
+  /~~([^\s~](?:[^~]*[^\s~])?)~~/, // 8: struck out
+  /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/, // 9, 10: a link
+  /<?(https?:\/\/[^\s<>"]*[^\s<>"'.,;:!?)\]*_~])>?/, // 11: a bare address
+  /<br\s*\/?>/, // a line break, which models use in tables
+].map((part) => part.source).join("|"), "g");
+
+const webLink = (address, content) => h("a", { href: address, target: "_blank", rel: "noopener noreferrer", title: address }, content);
+
 function inline(text) {
   const nodes = [];
-  const pattern = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*|(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
   let end = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(inlinePattern)) {
     if (match.index > end) nodes.push(text.slice(end, match.index));
     end = match.index + match[0].length;
-    if (match[2] !== undefined) nodes.push(h("code", {}, match[2].trim() || match[2]));
-    else if (match[3] !== undefined) nodes.push(h("strong", {}, inline(match[3])));
-    else if (match[4] !== undefined) nodes.push(h("em", {}, inline(match[4])));
-    else nodes.push(h("a", { href: match[6], target: "_blank", rel: "noopener noreferrer", title: match[6] }, inline(match[5])));
+    if (match[1] !== undefined) nodes.push(match[1]);
+    else if (match[3] !== undefined) nodes.push(h("code", {}, match[3].trim() || match[3]));
+    else if (match[4] ?? match[6]) nodes.push(h("strong", {}, inline(match[4] ?? match[6])));
+    else if (match[5] ?? match[7]) nodes.push(h("em", {}, inline(match[5] ?? match[7])));
+    else if (match[8] !== undefined) nodes.push(h("s", {}, inline(match[8])));
+    else if (match[10] !== undefined) nodes.push(webLink(match[10], inline(match[9])));
+    else if (match[11] !== undefined) nodes.push(webLink(match[11], match[11]));
+    else nodes.push(h("br"));
   }
   if (end < text.length) nodes.push(text.slice(end));
   return nodes;
+}
+
+/// Splits a table row at its bars, but not at escaped ones or those inside code.
+function cells(line) {
+  const parts = [""];
+  for (const [piece] of line.trim().replace(/^\||(?<!\\)\|$/g, "").matchAll(/\\\||(`+)[^`]+\1(?!`)|[\s\S]/g)) {
+    if (piece === "|") parts.push(""); else parts[parts.length - 1] += piece === "\\|" ? "|" : piece;
+  }
+  return parts.map((cell) => cell.trim());
 }
 
 const item = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
@@ -949,17 +1185,18 @@ function markdown(text, depth = 0) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
   let at = 0;
-  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
   const starts = (line) => /^\s*(```|~~~)|^#{1,6}\s|^\s*>|^\s*([-*_])(\s*\2){2,}\s*$/.test(line) || item.test(line);
   while (at < lines.length) {
     const line = lines[at];
-    const fence = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)/);
+    const fence = line.match(/^(\s*)(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/);
     if (!line.trim()) { at++; continue; }
     if (fence) {
       const code = [];
-      for (at++; at < lines.length && !lines[at].trim().startsWith(fence[1]); at++) code.push(lines[at]);
+      const [, indent, marks, language] = fence;
+      const closes = (line) => { const end = line.trim(); return end.length >= marks.length && end === marks[0].repeat(end.length); };
+      for (at++; at < lines.length && !closes(lines[at]); at++) code.push(lines[at].startsWith(indent) ? lines[at].slice(indent.length) : lines[at].trimStart());
       at++;
-      blocks.push(codeBlock(code.join("\n"), fence[2]));
+      blocks.push(codeBlock(code.join("\n"), language));
     } else if (/^#{1,6}\s/.test(line)) {
       const [, marks, title] = line.match(/^(#+)\s+(.*?)\s*#*$/) ?? [null, "#", line];
       blocks.push(h(marks.length < 3 ? "h3" : "h4", {}, inline(title)));
@@ -989,17 +1226,22 @@ function markdown(text, depth = 0) {
         else entries.at(-1).push(lines[at]);
       }
       const contents = entries.map((entry) => {
+        const task = entry[0].match(/^\[([ xX])\]\s+(.*)$/);
+        if (task) entry[0] = task[2];
         const inside = markdown(entry.join("\n"), depth + 1);
+        if (task) inside.unshift(h("input", { type: "checkbox", checked: task[1] !== " ", disabled: true, "aria-label": task[1] !== " " ? "Done" : "Not done" }));
+        if (task) return h("li", { className: "task" }, inside[1]?.tagName === "P" ? [inside[0], h("span", {}, ...inside[1].childNodes), ...inside.slice(2)] : inside);
         return h("li", {}, inside[0]?.tagName === "P" ? [...inside[0].childNodes, ...inside.slice(1)] : inside);
       });
       blocks.push(bullet ? h("ul", {}, contents) : h("ol", { start: Number(number) }, contents));
     } else if (line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[at + 1] ?? "") && lines[at + 1].includes("|")) {
       const head = cells(line);
+      const sides = cells(lines[at + 1]).map((mark) => /^:-+:$/.test(mark) ? "center" : /^-+:$/.test(mark) ? "right" : "");
       const rows = [];
       for (at += 2; at < lines.length && lines[at].includes("|"); at++) rows.push(cells(lines[at]));
-      blocks.push(h("div", { className: "table" }, h("table", {},
-        h("thead", {}, h("tr", {}, head.map((cell) => h("th", {}, inline(cell))))),
-        h("tbody", {}, rows.map((row) => h("tr", {}, head.map((_, index) => h("td", {}, inline(row[index] ?? "")))))))));
+      blocks.push(h("div", { className: "table", tabIndex: 0, role: "region", "aria-label": "Table" }, h("table", {},
+        h("thead", {}, h("tr", {}, head.map((cell, index) => h("th", { scope: "col", className: sides[index] ?? "" }, inline(cell))))),
+        h("tbody", {}, rows.map((row) => h("tr", {}, head.map((_, index) => h("td", { className: sides[index] ?? "" }, inline(row[index] ?? "")))))))));
     } else {
       const paragraph = [];
       do paragraph.push(lines[at++]); while (at < lines.length && lines[at].trim() && !starts(lines[at]));
@@ -1009,12 +1251,44 @@ function markdown(text, depth = 0) {
   return blocks;
 }
 
+/// A button that copies text exactly as it was written, and says whether that worked.
+function copyButton(label, text) {
+  const said = h("span", { "aria-live": "polite" }, label);
+  const button = h("button", { type: "button", className: "plain copy", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); said.textContent = "Copied"; } catch { said.textContent = "Couldn’t copy"; }
+    setTimeout(() => { said.textContent = label; }, 1500);
+  } }, said);
+  return button;
+}
+
+const codeWords = new Set(("abstract as async await bool boolean break case catch char class const continue def default defer del do double elif else enum except export "
+  + "extends extension false False final finally float fn for foreach from func function global go guard if implements import in init int interface is lambda let long "
+  + "match mut namespace new nil None not null or and override package pass private protected protocol pub public raise return self Self short static string struct super "
+  + "switch then this throw throws true True try type typeof undefined union unless until use using var virtual void where while with yield echo fi done esac local "
+  + "SELECT FROM WHERE INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE JOIN LEFT INNER ON GROUP ORDER BY LIMIT AND OR NOT NULL AS").split(" "));
+const hashComments = /^(python|py|ruby|rb|bash|sh|shell|zsh|yaml|yml|toml|r|perl|make|makefile|dockerfile|elixir)$/;
+const plainText = /^(|text|txt|plain|plaintext|markdown|md|output|console|diff|html|xml|css|scss)$/;
+
+/// Colors comments, strings, numbers and common keywords. It only sorts text into spans, so the code stays as written.
+function colored(code, language) {
+  const name = language.toLowerCase();
+  if (plainText.test(name) || code.length > 50000) return [code];
+  const comment = hashComments.test(name) ? "(?<![^\\s])#.*" : name === "sql" || name === "lua" ? "--.*" : "(?<!:)\\/\\/.*|\\/\\*[\\s\\S]*?(?:\\*\\/|$)";
+  const pattern = new RegExp(`(${comment})|("""[\\s\\S]*?"""|"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\`(?:\\\\.|[^\`\\\\])*\`)|\\b(\\d[\\w.]*)|([A-Za-z_]\\w*)`, "g");
+  const nodes = [];
+  let end = 0;
+  for (const match of code.matchAll(pattern)) {
+    const kind = match[1] !== undefined ? "comment" : match[2] !== undefined ? "string" : match[3] !== undefined ? "number" : codeWords.has(match[4]) ? "word" : null;
+    if (!kind) continue;
+    nodes.push(code.slice(end, match.index), h("span", { className: "code-" + kind }, match[0]));
+    end = match.index + match[0].length;
+  }
+  return [...nodes, code.slice(end)];
+}
+
 function codeBlock(code, language) {
-  const copy = h("button", { type: "button", className: "plain", onclick: async () => {
-    try { await navigator.clipboard.writeText(code); copy.textContent = "Copied"; } catch { copy.textContent = "Couldn’t copy"; }
-    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-  } }, "Copy");
-  return h("div", { className: "code" }, h("div", {}, h("span", { className: "quiet" }, language), copy), h("pre", {}, h("code", {}, code)));
+  return h("div", { className: "code" }, h("div", {}, h("span", { className: "quiet" }, language), copyButton("Copy code", code)),
+    h("pre", { tabIndex: 0, role: "region", "aria-label": language ? `Code, ${language}` : "Code" }, h("code", {}, colored(code, language))));
 }
 
 // Providers
@@ -1027,20 +1301,8 @@ const presets = [
   { label: "Other (OpenAI-compatible)", kind: "compatible", address: "", other: true },
 ];
 
-async function openAdmin() {
-  const turn = ++opening;
-  state.reply?.abort();
-  state.reply = null;
-  state.chat = null;
-  let providers, instructions;
-  try {
-    [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
-  } catch (error) {
-    if (turn === opening && state.account) show("Providers and models", null, null, h("div", { className: "scroll" }, h("p", { className: "column bad" }, error.message)));
-    return;
-  }
-  if (turn !== opening) return;
-  drawList("admin");
+const openAdmin = () => openPage("admin", "Providers and models", async () => {
+  let [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
   const refreshModels = async () => { state.models = await api("GET", "/models"); };
   const sections = h("div", {});
   const draw = () => sections.replaceChildren(...providers.map((provider) => providerSection(provider, async (changed) => {
@@ -1049,27 +1311,31 @@ async function openAdmin() {
     if (!changed) draw();
   })));
   draw();
-  show("Providers and models", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
-    h("p", { className: "quiet" }, "Keys are encrypted on this Mac and never shown again. Only the models you turn on appear in chat."),
+  return [h("p", { className: "quiet" }, "Keys are encrypted on this Mac and never shown again. Only the models you turn on appear in chat."),
     sections,
     addSection(async (provider) => { providers.push(provider); await refreshModels(); draw(); }, !providers.length),
-    instructionsSection(instructions))));
-}
+    instructionsSection(instructions)];
+});
 
-/// Runs an action with its button disabled, and shows what went wrong beside it.
-async function run(button, problem, action) {
+/// Runs an action with its button disabled, and shows what went wrong beside it. `done` confirms a change that is easy to miss.
+async function run(button, problem, action, done) {
   const label = button.textContent;
   button.disabled = true;
   problem.hidden = true;
   if (button.dataset.busy) button.textContent = button.dataset.busy;
   try {
     await action();
+    if (done && state.account) tell(done);
   } catch (error) {
     problem.textContent = error.message;
+    // What this button acts on is gone, so the page is out of date.
+    if (error.status === 404 && reopen && main.contains(problem)) problem.append(" ", h("button", { type: "button", className: "link", onclick: reopen }, "Show the latest"));
     problem.hidden = false;
   }
   button.textContent = label;
   button.disabled = false;
+  // A disabled button loses the keyboard's place. It returns there, or to the top if the button is gone.
+  if (document.activeElement === document.body) (button.isConnected && !button.closest("[hidden]") ? button : main?.querySelector("h1"))?.focus({ preventScroll: true });
 }
 
 function addSection(added, open) {
@@ -1237,7 +1503,7 @@ function askTwice(label, question, action, className = "danger") {
   return button;
 }
 
-const sureButton = (label, question, problem, action) => askTwice(label, question, (button) => run(button, problem, action));
+const sureButton = (label, question, problem, action, done) => askTwice(label, question, (button) => run(button, problem, action, done));
 
 /// Leaves the chat and shows a page once its content has loaded.
 async function openPage(id, title, load) {
@@ -1245,15 +1511,20 @@ async function openPage(id, title, load) {
   state.reply?.abort();
   state.reply = null;
   state.chat = null;
+  reopen = () => openPage(id, title, load);
+  const arrived = expect(turn, title);
   let content;
   try {
     await checkAccount();
     if (turn !== opening) return;
     content = await load();
-  } catch (error) { content = [h("p", { className: "bad", role: "alert" }, error.message)]; }
+  } catch (error) { content = trouble(error, reopen); }
+  arrived();
   if (turn !== opening || !state.account) return;
   drawList(id);
   show(title, null, null, h("div", { className: "scroll" }, h("div", { className: "column" }, content)));
+  // Says which page this is, and lets the keyboard go on from its top.
+  main.querySelector("h1").focus();
 }
 
 const roleNames = { owner: "Owner", admin: "Admin", member: "Member", child: "Child" };
@@ -1285,19 +1556,19 @@ function personSection({ person, isYou, canManage, canChangeRole }, view, take) 
     : person.status === "invited" ? (person.linkExpires ? `Invited, not joined yet. The link works until ${day(person.linkExpires)}.` : "Invited, but the link has expired.")
       : person.linkExpires && `A link for a new password works until ${day(person.linkExpires)}.`;
   const change = (method, end, body) => async () => take(await api(method, path + end, body));
-  const button = (label, action) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action) }, label); return control; };
+  const button = (label, action, done) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action, done) }, label); return control; };
   const other = person.role === "admin" ? "member" : "admin";
   return h("section", { className: "section" },
     h("div", { className: "head" }, h("h2", {}, person.name + (isYou ? " (you)" : "")), h("span", { className: "quiet" }, roleNames[person.role])),
     status && h("p", { className: "quiet" }, status), problem,
     view.linkFor === person.id && linkPanel(view.link, person),
     canManage && h("div", { className: "row" },
-      person.status === "off" && button("Turn on access", change("PATCH", "", { access: true })),
+      person.status === "off" && button("Turn on access", change("PATCH", "", { access: true }), `${person.name} can sign in again.`),
       person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
       person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
-      canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other })),
-      person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false })),
-      person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""))));
+      canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other }), `${person.name} is now ${other === "admin" ? "an admin" : "a member"}.`),
+      person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false }), `${person.name} is signed out and can’t sign in.`),
+      person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""), "Invitation cancelled.")));
 }
 
 function linkPanel(code, person) {
@@ -1336,6 +1607,7 @@ const messages = (count) => count.toLocaleString() + (count === 1 ? " message" :
 
 function meter({ used, limit }) {
   const total = used.input + used.output;
+  if (!used.messages && limit === undefined) return [h("p", { className: "quiet" }, "No messages this month.")];
   return [h("p", {}, `${amount(total)} in ${messages(used.messages)}` + (limit === undefined ? "" : `, of ${amount(limit)} allowed`)),
     limit !== undefined && h("progress", { max: Math.max(limit, 1), value: limit ? Math.min(total, limit) : 1, "aria-label": "Share of the monthly limit" })];
 }
@@ -1358,7 +1630,7 @@ function usageSection(person, take) {
   const form = h("form", { className: "limit", onsubmit: (event) => {
     event.preventDefault();
     run(save, problem, async () => take(await api("PUT", `/admin/people/${person.id}/limit`,
-      { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })));
+      { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })), "Limit saved.");
   } }, h("label", {}, "Monthly limit, in thousands of tokens", input), save);
   return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean),
     person.models.length > 0 && h("details", {}, h("summary", {}, "By model"), h("ul", {}, person.models.map((entry) =>
@@ -1506,5 +1778,5 @@ else try {
     if (account) await openHome(); else signIn();
   }
 } catch (error) {
-  root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), h("p", {}, error.message))));
+  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), trouble(error, () => location.reload()))));
 }
