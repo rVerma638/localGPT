@@ -45,6 +45,7 @@ const kept = {
     } catch { /* Still in the page. */ }
   },
   get(name) { try { return sessionStorage.getItem(name); } catch { return null; } },
+  names() { try { return Object.keys(sessionStorage); } catch { return []; } },
   clear() { try { sessionStorage.clear(); } catch { /* Nothing was kept. */ } },
 };
 
@@ -58,12 +59,10 @@ function setDraft(chat, text) {
 function recall() {
   if (kept.get("person") !== state.account.id) kept.clear();
   kept.set("person", state.account.id);
-  for (const chat of [null, ...state.chats.map((chat) => chat.id)]) {
-    const text = kept.get("draft " + (chat ?? "new"));
-    if (text) state.drafts.set(chat, text);
+  for (const name of kept.names()) {
+    if (name.startsWith("draft ")) state.drafts.set(name === "draft new" ? null : name.slice(6), kept.get(name));
   }
-  const open = kept.get("open");
-  return state.chats.some((chat) => chat.id === open) ? open : null;
+  return kept.get("open");
 }
 
 /// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
@@ -233,6 +232,8 @@ document.addEventListener("keydown", (event) => {
 
 async function openHome() {
   Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
+  // Before anything can be opened or typed.
+  const last = recall();
   list = h("div", { className: "list", "aria-label": "Chats" });
   main = h("main");
   const go = (action) => () => { frame.classList.remove("open"); action(); };
@@ -255,10 +256,18 @@ async function openHome() {
   main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
   offerPages();
-  [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
-  const open = recall();
+  const turn = opening;
+  const [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  if (turn !== opening) {
+    // Someone already opened a page or sent a question. That stays in view, and a chat they started stays in the list.
+    if (!state.account) return;
+    state.chats = [...state.chats, ...chats.filter((chat) => !state.chats.some((other) => other.id === chat.id))];
+    drawList(frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id);
+    return;
+  }
+  Object.assign(state, { chats, models });
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
-  else await openChat(open);
+  else await openChat(chats.some((chat) => chat.id === last) ? last : null);
 }
 
 function leave() {
