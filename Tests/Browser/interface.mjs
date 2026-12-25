@@ -277,12 +277,17 @@ await check("Signing out clears the notice and the page's name", async () => {
   assert.equal(await page.locator(".notice").textContent(), "");
 });
 
-await check("A wrong password is explained and the button comes back", async () => {
+await check("A wrong password is explained and can be typed again at once", async () => {
   await page.getByLabel("Name").fill("Sam");
   await page.getByLabel("Password").fill("not the password");
-  await button(page, "Sign in").click();
+  await page.keyboard.press("Enter");
   await page.getByText("don’t match").waitFor();
   assert.ok(await button(page, "Sign in").isEnabled());
+  // Typing goes on in the field, so the next Return sends the corrected password.
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type(password);
+  await page.keyboard.press("Enter");
+  await button(page, "Sign out Sam").waitFor();
 });
 
 await check("No script errors", async () => assert.deepEqual(problems, []));
