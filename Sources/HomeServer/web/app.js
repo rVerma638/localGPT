@@ -16,9 +16,12 @@ function h(tag, props = {}, ...children) {
 const session = {
   headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
   start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
+  /// Forgets everything of this person, so nothing of theirs stays on the page or arrives late.
   end() {
+    opening++;
+    state.reply?.abort();
     localStorage.removeItem("session");
-    state.account = null;
+    Object.assign(state, { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -50,6 +53,18 @@ function trouble(error, retry, ...others) {
     h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: retry }, "Try again"), others));
 }
 
+/// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
+function signedOut() {
+  session.end();
+  signIn("You’ve been signed out. Sign in to continue.");
+}
+
+/// Reads the account again, because a role or access can change while the page is open.
+async function checkAccount() {
+  const { account } = await api("GET", "/state");
+  if (account) state.account = account; else if (state.account) signedOut();
+}
+
 async function api(method, path, body, headers = session.headers()) {
   let response;
   try {
@@ -61,10 +76,7 @@ async function api(method, path, body, headers = session.headers()) {
   } catch {
     throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac.");
   }
-  if (response.status === 401 && path !== "/session" && state.account) {
-    session.end();
-    signIn("You’ve been signed out. Sign in to continue.");
-  }
+  if (response.status === 401 && path !== "/session" && state.account) signedOut();
   const data = response.status === 204 ? null : await response.json().catch(() => null);
   if (!response.ok) throw Object.assign(new Error(data?.error ?? "Something went wrong on the home Mac. Try again in a moment."), { status: response.status });
   return data;
@@ -193,10 +205,10 @@ const managesHome = () => ["owner", "admin"].includes(state.account?.role);
 let frame, list, main;
 
 /// Shows the pages this person's role has a use for.
-function offerPages(within = document) {
-  for (const id of ["manage", "admin", "people", "usage"]) within.querySelector("#" + id).hidden = !managesHome();
-  for (const id of ["files", "digests"]) within.querySelector("#" + id).hidden = state.account.role === "child";
-  within.querySelector("#backup").hidden = state.account.role !== "owner";
+function offerPages() {
+  for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
+  for (const id of ["files", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
+  document.querySelector("#backup").hidden = state.account.role !== "owner";
 }
 
 async function openHome() {
@@ -224,12 +236,12 @@ async function openHome() {
         h("button", { type: "button", id: "you", className: "plain apart", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
-  offerPages(frame);
   frame.addEventListener("keydown", (event) => {
     // Browsers keep Command N for a new window. The key's place is used, because Option changes the letter it types.
     if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") { event.preventDefault(); go(() => openChat(null))(); }
   });
   root.replaceChildren(frame);
+  offerPages();
   [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
   else await openChat(null);
@@ -246,12 +258,9 @@ function openMenu(open) {
 matchMedia("(max-width: 760px)").addEventListener("change", () => openMenu(false));
 
 function leave() {
-  opening++;
-  state.reply?.abort();
   // Kept until the server confirms, so a sign-out that fails can be finished later, even after a restart.
   localStorage.setItem("signingOut", localStorage.getItem("session") ?? "");
   session.end();
-  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
   finishLeaving();
 }
 
@@ -286,6 +295,24 @@ function drawList(current) {
     } else button.removeAttribute("aria-current");
   }
   offerPages();
+}
+
+/// Brings an open page up to date after someone else changed a role or turned off access.
+let looking = false, refreshPage = null;
+async function lookAgain() {
+  if (looking || document.hidden || !state.account) return;
+  looking = true;
+  try {
+    const { id, role } = state.account, turn = opening;
+    await checkAccount();
+    if (turn !== opening || state.account?.id !== id) return;
+    if (state.account.role === role) { await refreshPage?.(turn); return; }
+    offerPages();
+    const page = frame.querySelector(".foot [aria-current=page]")?.id;
+    if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
+    else if (page && document.getElementById(page).hidden) openChat(null);
+    else await refreshPage?.(turn);
+  } catch { /* The server isn't answering. The next action says so. */ } finally { looking = false; }
 }
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
@@ -386,16 +413,9 @@ async function openChat(id) {
   };
 
   const heading = () => show(state.chat?.title ?? "New chat", state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName),
-    state.chat && h("button", { type: "button", className: "plain danger", onclick: (event) => remove(event.currentTarget) }, "Delete"),
+    state.chat && askTwice("Delete", "Delete for good?", () => remove(), "plain danger"),
     scroll, compose);
-  // A second press confirms, so nothing is deleted by accident.
-  const remove = async (control) => {
-    if (control.textContent === "Delete") {
-      control.textContent = "Delete for good?";
-      control.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
-      control.addEventListener("blur", () => { control.textContent = "Delete"; }, { once: true });
-      return;
-    }
+  const remove = async () => {
     try {
       await api("DELETE", "/chats/" + state.chat.id);
       state.chats = state.chats.filter((chat) => chat.id !== state.chat.id);
@@ -503,6 +523,8 @@ async function openChat(id) {
         text = last.text || text;
       } catch (error) { ending = { state: "failed", note: error.message }; }
     }
+    // Turning off someone's access stops their reply.
+    if (ending.state === "stopped") await checkAccount().catch(() => {});
     let citations;
     if (saved?.files.length) citations = await api("GET", "/chats/" + chat).then((latest) => latest.messages.at(-1).citations, () => undefined);
     if (turn !== opening) return;
@@ -1182,15 +1204,7 @@ function providerSection(provider, changed) {
       drawKey();
     });
   } }, keyInput, h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: () => { keyForm.reset(); keyForm.hidden = true; } }, "Cancel")));
-  const remove = h("button", { type: "button", className: "danger", onclick: () => {
-    if (remove.textContent === "Remove") {
-      remove.textContent = "Remove it and its key?";
-      remove.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
-      remove.addEventListener("blur", () => { remove.textContent = "Remove"; }, { once: true });
-      return;
-    }
-    run(remove, problem, async () => { await api("DELETE", path); await changed(null); });
-  } }, "Remove");
+  const remove = sureButton("Remove", "Remove it and its key?", problem, async () => { await api("DELETE", path); await changed(null); });
   draw();
   drawKey();
   return h("section", { className: "section" },
@@ -1230,19 +1244,35 @@ function instructionsSection({ text, standard }) {
 // People
 
 /// A button that asks once more before it acts, so nothing happens by accident.
-function sureButton(label, question, problem, action, done) {
-  const button = h("button", { type: "button", className: "danger", onclick: () => {
-    if (button.textContent === label) {
-      button.textContent = question;
-      button.focus(); // Safari doesn't focus a clicked button, and losing focus is what takes the question back.
-      button.addEventListener("blur", () => { button.textContent = label; }, { once: true });
+/// Going elsewhere takes the question back. The button losing focus doesn't count, because in Safari pressing it does that.
+function askTwice(label, question, action, className = "danger") {
+  const calm = (event) => {
+    if (event.type === "keydown" && event.key !== "Escape") return;
+    // A press on the button itself, or focus passing to something around it.
+    if (event.type === "pointerdown" && button.contains(event.target)) return;
+    if (event.type === "focusin" && event.target.contains(button)) return;
+    reset();
+  };
+  const reset = () => {
+    button.textContent = label;
+    delete button.dataset.asking;
+    for (const type of ["pointerdown", "focusin", "keydown"]) document.removeEventListener(type, calm, true);
+  };
+  const button = h("button", { type: "button", className, onclick: () => {
+    if (button.textContent === question) {
+      reset();
+      action(button);
     } else {
-      button.textContent = label;
-      run(button, problem, action, done);
+      button.textContent = question;
+      button.dataset.asking = "";
+      button.focus(); // Safari doesn't focus a clicked button, and Return should confirm.
+      for (const type of ["pointerdown", "focusin", "keydown"]) document.addEventListener(type, calm, true);
     }
   } }, label);
   return button;
 }
+
+const sureButton = (label, question, problem, action, done) => askTwice(label, question, (button) => run(button, problem, action, done));
 
 /// Leaves the chat and shows a page once its content has loaded.
 async function openPage(id, title, load) {
@@ -1254,8 +1284,7 @@ async function openPage(id, title, load) {
   const arrived = expect(turn, title);
   let content;
   try {
-    // A role can change while the page is open.
-    state.account = (await api("GET", "/state")).account ?? state.account;
+    await checkAccount();
     if (turn !== opening) return;
     content = await load();
   } catch (error) { content = trouble(error, reopen); }
@@ -1270,11 +1299,19 @@ async function openPage(id, title, load) {
 const roleNames = { owner: "Owner", admin: "Admin", member: "Member", child: "Child" };
 
 const openPeople = () => openPage("people", "People", async () => {
+  const mine = opening;
   let view = await api("GET", "/admin/people");
   const list = h("div", {});
   const draw = () => list.replaceChildren(...view.people.map((entry) => personSection(entry, view, take)));
   const take = (next) => { view = next; draw(); };
   draw();
+  refreshPage = async (turn) => {
+    // Never under someone's hands: a new link is shown only once, and a question may be waiting for its answer.
+    const busy = () => mine !== turn || turn !== opening || view.linkFor || list.querySelector("[data-asking], :disabled");
+    if (busy()) return;
+    const before = view, next = await api("GET", "/admin/people");
+    if (!busy() && view === before && JSON.stringify(next) !== JSON.stringify(view)) take(next);
+  };
   return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. No page here shows another person’s chats."),
     list, inviteSection(view.canInviteAdmins, take)];
 });
@@ -1489,6 +1526,10 @@ function takeOverSection() {
 }
 
 // Start
+
+setInterval(lookAgain, 10_000);
+addEventListener("focus", lookAgain);
+document.addEventListener("visibilitychange", lookAgain);
 
 // Another tab signed in or out.
 // A link pasted into an open tab changes only the part after "#".

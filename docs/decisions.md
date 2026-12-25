@@ -44,13 +44,13 @@
 
 **24 December 2026 · First half of step 2b, on a branch, pending checks on the owner's Mac.** Schedules and other devices need a server that doesn't depend on an open app.
 
-- **A login agent.** SMAppService registers an agent bundled in the app, as ADR 001 proposed. It is the same signed program started with an argument, so the login Keychain sees one program. No administrator rights are used.
+- **A login agent.** Turning the service on writes `~/Library/LaunchAgents/com.localgpt.home.server.plist`, which names the app's program by its full path, and turning it off removes that file. It is the same signed program started with an argument, so the login Keychain sees one program. No administrator rights are used.
+- **Why not SMAppService,** which ADR 001 proposed. On about 1 in 10 of GitHub's Intel Macs, macOS registered the bundled agent without the app's location and could not launch it (`spawn failed`, code 78). Registering again, announcing or opening the app, restarting the system services and moving the app to Applications did not repair it. The file did, on both Macs where all of these were tried. The app must be opened once after it is moved, so the file gets its new path.
 - **The owner's choice.** It is off until the owner turns it on in the app window, and macOS lists it under Login Items. With it off, the server runs inside the app as before.
 - **Limits.** The agent starts after someone logs in to the Mac, not before. It can't run while the Mac sleeps, and Home doesn't keep the Mac awake.
 - **One server at a time.** A lock on the data folder, taken before any file is opened and held until the server ends, stops two servers from using the same data. Schedules will rely on it.
 - **Finding the server.** The app sends a random challenge and the server answers with a code made from the home's key, so the app never opens a setup link on another program's page. The setup code is also derived from the key, and is worthless once there is an owner.
 - **Stopping.** When macOS asks it to stop, the server saves replies in progress first. After a crash macOS starts it again, and unfinished replies are marked, never resent.
-- **Repair.** macOS can accept the agent and then refuse to launch it, which GitHub's Macs showed twice. If no process starts within about 6 seconds, the app registers it again, at most twice. A service that is running but slow is left alone. If it still doesn't answer, the window says so.
 - **Moving later.** The server knows only its folder, key and port. Nothing in it depends on the window, so it can move to another Mac once backup covers the key.
 
 ## ADR 015 · People, access and recovery
