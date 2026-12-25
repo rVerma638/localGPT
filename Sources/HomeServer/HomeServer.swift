@@ -478,6 +478,8 @@ public final class HomeServer: Sendable {
             guard let events = await self.replies.watch(chat.id) else { return Response(status: .noContent) }
             return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init { writer in
                 for await event in events {
+                    // The reply goes on for the person's other browsers, but not for one that was signed out.
+                    guard (try? self.account(request)) != nil else { break }
                     let line = try JSONEncoder().encode(Update(event))
                     try await writer.write(ByteBuffer(string: "data: " + String(decoding: line, as: UTF8.self) + "\n\n"))
                 }
