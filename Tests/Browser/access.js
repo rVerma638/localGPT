@@ -83,7 +83,7 @@ const fake = http.createServer((request, response) => {
   await k.getByText('What would you like').waitFor();
   await k.getByLabel('Message').fill('Kims own secret');
   await k.keyboard.press('Enter');
-  await k.getByRole('button', { name: 'Delete', exact: true }).waitFor();
+  await k.getByLabel('Chat options').waitFor();
   await k.waitForTimeout(1500);
   // Click away and Tab away both take the question back.
   await btn(p, 'People').click();
