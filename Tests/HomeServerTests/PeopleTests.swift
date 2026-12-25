@@ -82,6 +82,10 @@ final class PeopleTests: HomeTestCase {
             try await owner.call(.patch, "/api/admin/people/\(id)", ["access": false])
             let stream = String(buffer: try await follower.body)
             XCTAssertTrue(stream.contains(#""state":"stopped""#), stream)
+            // The page asks this first, and forgets the person when there is no account.
+            let state = try await kim.object(.get, "/api/state")
+            XCTAssertNil(state["account"] as? [String: Any])
+            XCTAssertEqual(state["needsSetup"] as? Bool, false)
             try await kim.call(.get, "/api/chats", expect: 401)
             try await kim.call(.post, "/api/messages", ["chat": chatID, "text": "Still here?"], expect: 401)
             try await kim.call(.post, "/api/join", ["code": link, "password": "a way back in"], expect: 404)

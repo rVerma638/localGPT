@@ -135,7 +135,9 @@ public final class HomeServer: Sendable {
 
     private func addAccounts(to router: Router<BasicRequestContext>) {
         router.get("/api/state") { request, _ in
-            let account = try? self.account(request)
+            // Only a missing session means signed out. The page forgets everything then, so trouble must not look like it.
+            let account: Account?
+            do { account = try self.account(request) } catch HomeError.signIn { account = nil }
             return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account))
         }
 
