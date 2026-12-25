@@ -23,15 +23,19 @@ actor ReplyCenter {
     }
 
     private var running: [UUID: Running] = [:]
+    /// Questions that were accepted lately, so one that a page sends again isn't sent to the provider again.
+    private var accepted: [(person: UUID, id: String, chat: UUID)] = []
+    private static let acceptedLimit = 500
 
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
 
-    /// Saves the question, then sends it once. `chat` is created by the caller only after the limits pass.
-    func start(person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
+    /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
+    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
                model: ProviderModel, instructions: String,
                permitted: @Sendable () throws -> Void, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
         // Checked here because stopping a person's replies runs on this actor too, so none can slip in after it.
         try permitted()
+        if let id, let earlier = accepted.last(where: { $0.person == person && $0.id == id }) { return try store.chat(earlier.chat) }
         if let existing, running[existing] != nil {
             throw HomeError.busy("Wait for the current reply to finish, or stop it.")
         }
@@ -43,6 +47,7 @@ actor ReplyCenter {
                                               instructions: instructions)
         let chat = try existing.map(store.chat) ?? store.create(provider: client.provider, model: model.id, prompt: prompt)
         let reply = try store.begin(prompt, in: chat.id)
+        if let id { accepted = accepted.suffix(Self.acceptedLimit - 1) + [(person, id, chat.id)] }
         running[chat.id] = Running(person: person, reply: reply, store: store)
         running[chat.id]?.task = Task {
             do {
