@@ -19,7 +19,7 @@ workflow("A new owner adds a provider after a wrong key", async (home) => {
   await owner.turnOnModel();
   await owner.ask("Hello");
   await owner.text("Hello from the stand-in.").waitFor();
-  await owner.page.reload();
+  await owner.reload();
   await owner.button("Hello", owner.chatList).waitFor();
 });
 

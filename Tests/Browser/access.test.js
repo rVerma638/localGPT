@@ -21,7 +21,7 @@ workflow("Turning access off ends a reply and every session", async (home) => {
   assert.equal(await kim.text("and the last part.").count(), 0);
   assert.equal(home.provider.requests.length, 1);
 
-  await kim.page.reload();
+  await kim.reload();
   await kim.signInPage.waitFor();
   await kim.signIn();
   await kim.text("access is turned off").waitFor();

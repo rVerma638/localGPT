@@ -13,7 +13,7 @@ workflow("A hostile reply shows as text and runs nothing", async (home) => {
     assert.equal(await main.getByRole("link").count(), 1);
     assert.match(await main.getByRole("link").getAttribute("rel"), /noopener/);
     // The same reply, now from the saved chat.
-    await page.reload();
+    await owner.reload();
     await owner.openChat("Show it [markdown]");
     await owner.text("The end.").waitFor();
   }

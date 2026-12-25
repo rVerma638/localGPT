@@ -7,7 +7,7 @@ workflow("A crash during a reply marks it as failed and sends nothing twice", as
   await home.server.kill();
   await owner.text("isn’t answering").waitFor();
   await home.server.start();
-  await owner.page.reload();
+  await owner.reload();
   await owner.openChat("Tell me [hold]");
   await owner.text("The server stopped before this reply finished").waitFor();
   assert.equal((await owner.savedChat()).messages.at(-1).state, "failed");

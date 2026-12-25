@@ -9,7 +9,7 @@ workflow("Two people see nothing of each other", async (home) => {
     await person.text("Hello from the stand-in.").waitFor();
   }
   for (const [person, other, theirs] of [[owner, kim, "Secret garden"], [kim, owner, "Birthday surprise"]]) {
-    await person.page.reload();
+    await person.reload();
     for (const page of ["New chat", "Files and facts", "Digests", "Your account"]) {
       await person.goTo(page);
       assert.equal(await person.page.getByText(theirs).count(), 0, `${person.name} sees ${theirs} in ${page}`);

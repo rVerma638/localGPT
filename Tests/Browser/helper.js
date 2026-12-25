@@ -196,6 +196,12 @@ class Person {
     await this.send(text);
   }
 
+  /// WebKit calls requests that a reload cuts off page errors. Only those are set aside, and only until the page is back.
+  async reload() {
+    this.reloading = ENGINE === "webkit";
+    try { await this.page.reload(); } finally { this.reloading = false; }
+  }
+
   openChat(title) { return this.button(title, this.chatList).click(); }
   stopReply() { return this.button("Stop").click(); }
 
@@ -269,7 +275,10 @@ class Home {
     const person = new Person(this, name, page);
     this.people.push(person);
     const report = (what) => this.problems.push(`${name}: ${what}`);
-    page.on("pageerror", (error) => report("page error: " + error));
+    page.on("pageerror", (error) => {
+      if (person.reloading && /^Fetch API cannot load http.* due to access control checks\.$/.test(String(error))) return;
+      report("page error: " + error);
+    });
     page.on("dialog", (dialog) => { report("dialog: " + dialog.message()); dialog.dismiss(); });
     // Refused requests are logged by the browser itself, and each workflow checks the ones it expects.
     page.on("console", (line) => { if (line.type() === "error" && !/Failed to load resource/.test(line.text())) report("console: " + line.text()); });

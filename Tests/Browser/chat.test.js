@@ -5,7 +5,7 @@ workflow("A reply arrives in parts and survives a reload", async (home) => {
   await owner.ask("Tell me [hold]");
   await owner.text("The first part").waitFor();
   assert.equal(await owner.text("and the last part.").count(), 0);
-  await owner.page.reload();
+  await owner.reload();
   await owner.openChat("Tell me [hold]");
   await owner.text("The first part").waitFor();
   home.provider.release();
@@ -25,7 +25,7 @@ workflow("A stopped reply stays stopped", async (home) => {
   await eventually("the server saved it as stopped", async () => (await owner.savedChat()).messages.at(-1).state === "stopped");
   home.provider.release();
   await sleep(500);
-  await owner.page.reload();
+  await owner.reload();
   await owner.openChat("Tell me [hold]");
   await owner.text("The first part").waitFor();
   assert.equal(await owner.text("last part").count(), 0);
