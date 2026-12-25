@@ -67,3 +67,27 @@ workflow("A page opened while the home is still loading stays open", async (home
   await finish();
   assert.equal(await owner.page.getByRole("main").getByRole("heading", { name: "People", exact: true }).isVisible(), true);
 });
+
+workflow("A question sent while a new chat is still opening stays in view", async (home) => {
+  const owner = await home.furnish();
+  await owner.goTo("New chat");
+  let arrive, asked;
+  const held = new Promise((done) => { arrive = done; }), sent = new Promise((done) => { asked = done; });
+  await owner.page.route("**/api/models", async (route) => { await held; await route.continue(); });
+  // The answer to the question comes back only after the new chat has opened.
+  await owner.page.route("**/api/messages", async (route) => {
+    const response = await route.fetch();
+    asked();
+    await sleep(500);
+    await route.fulfill({ response });
+  });
+  await owner.button("New chat").click();
+  await owner.message.fill("Tell me [hold]");
+  await owner.message.press("Enter");
+  await sent;
+  arrive();
+  await owner.text("The first part").waitFor();
+  assert.equal(await owner.questions.filter({ hasText: "Tell me [hold]" }).count(), 1);
+  assert.equal(await owner.message.inputValue(), "", "the question isn't left in the box to be sent twice");
+  assert.equal(home.provider.requests.length, 1);
+});
