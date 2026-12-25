@@ -279,6 +279,23 @@ const fake = http.createServer((q, r) => {
   ok('Send again after seeing the outcome does send', asked === sent + 1);
   await btn('Stop').click();
   await btn('Send again').waitFor();
+  // The same when the reply finished normally.
+  await p.route('**/api/messages', lose);
+  await box().fill('Asked twice on purpose');
+  await enter();
+  await p.unroute('**/api/messages', lose);
+  await row('Dinner plan').click();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
+  await row('Tell me about').click();
+  await p.locator('.message.user', { hasText: 'Asked twice' }).waitFor();
+  await btn('Send').waitFor();
+  sent = asked;
+  await box().fill('Asked twice on purpose');
+  await p.keyboard.press('Enter');
+  await p.locator('.message.user', { hasText: 'Asked twice' }).nth(1).waitFor();
+  await p.waitForTimeout(300);
+  ok('asking the same again after its reply does send', asked === sent + 1);
+  await done();
   // A reload while a question is on its way keeps its text.
   const stall = () => {};
   await p.route('**/api/messages', stall);
