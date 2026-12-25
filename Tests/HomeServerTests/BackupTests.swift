@@ -133,6 +133,23 @@ final class BackupTests: HomeTestCase {
         XCTAssertEqual(try HomeStore.prepareRestore(early, code: first, in: target, key: newKey).install().people().map(\.name), ["Sam"])
     }
 
+    func testABackupFromANewerVersionSaysSo() throws {
+        let store = try HomeStore(folder: folder, key: key)
+        let owner = try store.createOwner(name: "Sam", password: try PasswordHash("correct horse battery"))
+        let code = try store.backupCode(for: owner.id, password: try XCTUnwrap(try store.account(named: "Sam")).password, replace: false)
+        try store.db.locked { try store.db.execute("PRAGMA user_version = 99") }
+        let made = try store.prepareBackup()
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: target) }
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let file = target.appendingPathComponent("backup")
+        try (try made.files.reduce(made.header) { $0 + (try Data(contentsOf: $1)) }).write(to: file)
+        XCTAssertThrowsError(try HomeStore.prepareRestore(file, code: code, in: target, key: Data(repeating: 9, count: 32))) {
+            XCTAssertTrue(($0 as? HomeError)?.localizedDescription.contains("newer") == true, "\($0)")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), ["backup"], "nothing is left behind")
+    }
+
     func testOnlyKnownFileNamesAreUnpacked() {
         XCTAssertEqual(HomeStore.purpose(ofFile: "home.v1.db"), "home")
         XCTAssertNotNil(HomeStore.purpose(ofFile: HomeStore.chatFile(UUID())))
