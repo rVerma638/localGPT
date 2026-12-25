@@ -5,72 +5,80 @@ import os
 import ServiceManagement
 
 enum ServiceProblem: LocalizedError {
-    case approval, silent
+    case approval, silent, stuck
 
     var errorDescription: String? {
         switch self {
         case .approval: return "macOS needs your permission. In System Settings, open Login Items and allow localGPT Home in the background."
+        case .stuck: return "The background service didn’t stop. Try again in a moment."
         case .silent: return "The background service isn’t answering. Try again, or turn off the background option to run Home in this app."
         }
     }
 }
 
 /// Runs the home server as a login agent of this Mac user. macOS starts it at login and again if it fails.
+///
+/// The agent is a file that names this program by its full path. `SMAppService` would keep it inside the app, but on
+/// some Macs it registers the agent without the app's location, can't launch it, and nothing short of this repairs that.
 enum BackgroundService {
     static let argument = "--serve"
+    private static let label = "com.localgpt.home.server"
     private static let log = Logger(subsystem: "com.localgpt.home", category: "service")
-    private static let agent = SMAppService.agent(plistName: "com.localgpt.home.server.plist")
+    private static let domain = "gui/\(getuid())"
+    private static let file = URL.libraryDirectory.appending(path: "LaunchAgents/\(label).plist")
 
-    static var isOn: Bool { agent.status == .enabled }
-    static var needsApproval: Bool { agent.status == .requiresApproval }
+    static var isOn: Bool { launchctl("print", "\(domain)/\(label)") }
+    /// The owner can refuse any agent in System Settings.
+    static var needsApproval: Bool { SMAppService.statusForLegacyPlist(at: file) == .requiresApproval }
 
-    static func turnOn() throws {
-        guard agent.status != .enabled else { return }
-        do { try agent.register() } catch where agent.status == .requiresApproval {
-            // The window explains how to allow it.
-        }
-    }
-
-    /// Turns the service on and waits until it answers.
-    /// macOS sometimes accepts the service but refuses to launch it (`launchctl print` says "spawn failed", code 78),
-    /// for example after the app was replaced. It stays that way until the service is registered again.
+    /// Turns the service on and waits until it answers. One from an earlier build or place is replaced.
     static func start(key: Data) async throws {
-        var repairs = 0
-        while true {
-            try turnOn()
-            guard !needsApproval else { throw ServiceProblem.approval }
-            var absent = 0
-            for _ in 0..<60 {
-                if await HomePresence.find(key: key)?.build == HomeFiles.build { return }
-                try await Task.sleep(for: .milliseconds(500))
-                // One that is running may be waiting for the Keychain or opening its data, so it is left alone.
-                absent = isRunning ? 0 : absent + 1
-                if absent == 12, repairs < 2 { break }
-            }
-            guard absent >= 12, repairs < 2 else { throw ServiceProblem.silent }
-            repairs += 1
-            log.error("Registered but not started. Registering it again.")
-            try await turnOff()
-            try await Task.sleep(for: .seconds(1))
+        if await HomePresence.find(key: key)?.build == HomeFiles.build, isOn { return }
+        try await turnOff()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try agent().write(to: file, options: .atomic)
+        let accepted = launchctl("bootstrap", domain, file.path)
+        guard !needsApproval else { throw ServiceProblem.approval }
+        guard accepted else { throw ServiceProblem.silent }
+        for _ in 0..<60 {
+            if await HomePresence.find(key: key)?.build == HomeFiles.build { return }
+            try await Task.sleep(for: .milliseconds(500))
         }
+        throw ServiceProblem.silent
     }
 
-    /// Whether macOS has started the service: another process of this same program.
-    private static var isRunning: Bool {
-        func path(_ process: pid_t) -> String? {
-            var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
-            let length = proc_pidpath(process, &buffer, UInt32(buffer.count))
-            return length > 0 ? String(decoding: buffer.prefix(Int(length)), as: UTF8.self) : nil
-        }
-        var processes = [pid_t](repeating: 0, count: Int(max(0, proc_listallpids(nil, 0))) + 100)
-        _ = proc_listallpids(&processes, Int32(processes.count * MemoryLayout<pid_t>.stride))
-        let program = path(getpid())
-        return processes.contains { $0 > 0 && $0 != getpid() && path($0) == program }
-    }
-
+    /// Returns once the service has saved its replies and ended.
     static func turnOff() async throws {
-        guard agent.status == .enabled || agent.status == .requiresApproval else { return }
-        try await agent.unregister()
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        guard isOn else { return }
+        _ = launchctl("bootout", "\(domain)/\(label)")
+        for _ in 0..<100 where isOn { try await Task.sleep(for: .milliseconds(250)) }
+        guard !isOn else { throw ServiceProblem.stuck }
+    }
+
+    private static func agent() throws -> Data {
+        guard let program = Bundle.main.executablePath else { throw ServiceProblem.silent }
+        return try PropertyListSerialization.data(fromPropertyList: [
+            "Label": label,
+            "ProgramArguments": [program, argument],
+            "AssociatedBundleIdentifiers": "com.localgpt.home",
+            "RunAtLoad": true,
+            "KeepAlive": ["SuccessfulExit": false],
+            "ThrottleInterval": 10,
+            "ExitTimeOut": 20,
+            "ProcessType": "Interactive"
+        ] as [String: Any], format: .xml, options: 0)
+    }
+
+    private static func launchctl(_ arguments: String...) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
     }
 
     static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
@@ -126,7 +134,7 @@ enum BackgroundService {
                     }
                 default: break
                 }
-                print(["not registered", "enabled", "requires approval", "not found"][min(agent.status.rawValue, 3)])
+                print(needsApproval ? "requires approval" : isOn ? "enabled" : "not registered")
                 exit(0)
             } catch {
                 print("failed: \(error.localizedDescription)")
