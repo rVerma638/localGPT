@@ -209,7 +209,8 @@ class Person {
   async exportChat(kind) {
     await this.page.getByLabel("Chat options").click();
     const [file] = await Promise.all([this.page.waitForEvent("download"), this.button("Export as " + kind).click()]);
-    return { name: file.suggestedFilename(), text: fs.readFileSync(await file.path(), "utf8") };
+    // WebKit on a Mac hands the name over in decomposed form, as the file system there would.
+    return { name: file.suggestedFilename().normalize("NFC"), text: fs.readFileSync(await file.path(), "utf8") };
   }
 
   openChat(title) { return this.button(title, this.chatList).click(); }
