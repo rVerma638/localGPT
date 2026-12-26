@@ -246,6 +246,9 @@ extension HomeStore {
                 try db.execute("UPDATE account SET role = 'admin' WHERE role = 'owner'")
                 try db.execute("UPDATE account SET role = 'owner' WHERE id = ?", [.text(admin.uuidString)])
                 try set("recovery", to: "")
+                // The earlier owner knows the backup code, so it must not open what is backed up from now on. The new
+                // owner makes their own, and until then there is no backup that they could open.
+                try db.execute("DELETE FROM setting WHERE name IN ('backupCode', 'lastBackup')")
                 try endStrayLinks()
                 let owner = try active(admin)
                 try note(.tookOver, by: owner)
