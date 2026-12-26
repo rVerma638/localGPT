@@ -68,7 +68,8 @@ workflow("Scheduled questions show what ran, what was skipped and what failed", 
   await page.setViewportSize({ width: 320, height: 640 });
   const wide = await page.evaluate(() => { const node = document.querySelector(".scroll"); return node.scrollWidth - node.clientWidth; });
   assert.equal(wide, 0, "it fits a small phone");
-  if (process.env.SCREENSHOTS) { await section(owner, "Question history").scrollIntoViewIfNeeded(); await page.screenshot({ path: process.env.SCREENSHOTS + "/tasks-phone.png" }); }
+  await section(owner, "Question history").scrollIntoViewIfNeeded();
+  await owner.picture("tasks-phone");
   await page.getByRole("button", { name: /^Open the chat of Morning news/ }).press("Enter");
   await page.getByRole("heading", { level: 1, name: "What is on today? <b>" }).waitFor();
   await owner.text("Hello from the stand-in.").waitFor();
