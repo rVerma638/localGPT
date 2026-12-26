@@ -10,6 +10,7 @@
 - **A yes covers one exact task:** its question, provider, model, files with their contents, times, missed-run choice and limits. If any of that changes, the yes no longer counts. Its name isn't part of it.
 - **The page sends back what it showed.** The list gives each task a `scope`, and approving needs the same one. Someone can't approve a version they didn't see.
 - **Checked last.** Access, the task, its model, the approval and the limits are read again right before each run is sent. A yes replaces none of the other checks.
+- **By the clock at that moment.** Earlier tasks or a backup can hold up a run. So its approval and its month follow the time it is sent, not the time it was due, and the approval is checked once more when the request leaves. A run held up past its missed-run choice isn't sent.
 - **A run without a yes is skipped and says why.** The task stays on, so approving is all it takes.
 - **A restored home has no approvals.**
 

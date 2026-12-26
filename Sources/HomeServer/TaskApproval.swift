@@ -78,10 +78,11 @@ extension HomeServer {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Asked right before sending, with the task as it is saved at that moment.
-    func checkApproval(of task: UUID, for person: UUID, now: Date) throws {
+    /// Asked right before sending, with the task as it is saved at that moment. `now` is read last, after everything that can take time.
+    func checkApproval(of task: UUID, for person: UUID, now: @autoclosure () -> Date) throws {
         let (saved, account) = try store.db.locked { (try store.ownTask(task, of: person), try store.active(person)) }
-        switch TaskApproval.standing(try store.approval(of: task), scope: try scope(of: saved, for: account), now: now) {
+        let scope = try scope(of: saved, for: account), approval = try store.approval(of: task)
+        switch TaskApproval.standing(approval, scope: scope, now: now()) {
         case .given: return
         case .missing: throw HomeError.unapproved("This task isn’t approved, so nothing was sent. Review it and approve it to let it run.")
         case .expired: throw HomeError.unapproved("The approval for this task has ended, so nothing was sent. Review it and approve it again.")

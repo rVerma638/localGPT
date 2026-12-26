@@ -53,6 +53,8 @@ struct ReplyBill: Sendable {
     let reserve: @Sendable (_ bytes: Int, _ output: Int) throws -> Booking
     /// Replaces the estimate once the reply has ended.
     let settle: @Sendable (_ entry: Int, _ outcome: Outcome) -> Void
+    /// Asked once more when everything is saved and the request is about to leave. A reason means it isn't sent.
+    var refusal: @Sendable () -> String? = { nil }
 
     struct Booking: Equatable {
         let entry: Int
@@ -94,9 +96,12 @@ extension HomeStore {
     /// The check and the booking are one transaction, so messages sent at the same moment can't use the same tokens.
     /// The longest reply is booked too, and the provider is asked not to write more than that. A task's own limit is
     /// checked in the same transaction, and the reply is as long as both limits allow.
-    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, task: PromptTask? = nil, now: Date = Date()) throws -> ReplyBill.Booking {
+    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, task: PromptTask? = nil,
+                 now clock: @autoclosure () -> Date = Date()) throws -> ReplyBill.Booking {
         try db.locked {
             try db.transaction {
+                // Read here, because waiting for the database can take us into the next month.
+                let now = clock()
                 let estimate = Self.tokens(inBytes: bytes)
                 var output = output
                 if let limit = try limit(of: person) {
