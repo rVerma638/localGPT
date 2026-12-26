@@ -33,7 +33,7 @@ extension HomeStore {
     // MARK: Who is in
 
     /// Call it inside `locked`. Nil for someone who isn't in it.
-    private func isManager(_ person: UUID, of project: UUID) throws -> Bool? {
+    func isManager(_ person: UUID, of project: UUID) throws -> Bool? {
         try db.rows("""
         SELECT m.manager FROM project_member m JOIN project p ON p.id = m.project_id JOIN account a ON a.id = m.account_id
         WHERE m.project_id = ? AND m.account_id = ? AND p.deleted = 0 AND a.status = 'active' AND a.role != 'child'
@@ -180,7 +180,7 @@ extension HomeStore {
             try db.transaction {
                 try checkManager(person, of: id)
                 try db.execute("UPDATE project SET deleted = 1, name = '' WHERE id = ?", [.text(id.uuidString)])
-                try db.execute("DELETE FROM setting WHERE name = ?", [.text(Self.settingsName(id))])
+                try db.execute("DELETE FROM setting WHERE name IN (?, ?)", [.text(Self.settingsName(id)), .text(Self.collectionsName(id))])
                 return try db.rows("SELECT chat_id FROM project_chat WHERE project_id = ?", [.text(id.uuidString)]) { try $0.uuid(0) }
             }
         }

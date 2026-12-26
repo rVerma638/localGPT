@@ -695,11 +695,16 @@ function openProject(id) {
     models = models.filter((model) => model.available);
 
     const files = h("div", {}), people = h("div", {}), adding = h("div", {}), settings = h("div", {}), search = searchSection(id);
+    const sorting = collectionSection(id, (next) => takeFiles(next), () => drawFiles());
     const takeFiles = (next) => { view = next; drawFiles(); };
+    // Something new is in no collection yet, so it would be missing from what is shown.
+    const takeNew = (next) => { sorting.showAll(); takeFiles(next); };
     const drawFiles = () => {
-      search.offer(view.files);
-      files.replaceChildren(view.files.length ? h("ul", { className: "files" }, view.files.map((file) => fileRow(file, true, takeFiles)))
-        : h("p", { className: "quiet" }, "Nothing here yet. Files and facts that anyone in the project adds appear here."));
+      const chosen = sorting.offer(view), shown = chosen ? view.files.filter(({ entry }) => chosen.files.includes(entry.id)) : view.files;
+      const places = ({ entry }) => view.collections.filter((each) => each !== chosen && each.files.includes(entry.id)).map((each) => each.name).join(", ");
+      search.offer(shown, chosen);
+      files.replaceChildren(shown.length ? h("ul", { className: "files" }, shown.map((file) => fileRow(file, true, takeFiles, places(file))))
+        : h("p", { className: "quiet" }, chosen ? "Nothing is in this collection yet." : "Nothing here yet. Files and facts that anyone in the project adds appear here."));
     };
     /// Each part is drawn again only when it changed, and never under someone's hands.
     const shown = new Map(), typed = new Set();
@@ -724,7 +729,7 @@ function openProject(id) {
     drawFiles();
     draw();
     refreshPage = async (turn) => {
-      const busy = () => mine !== turn || turn !== opening || files.querySelector("[data-asking], :disabled, form") || files.contains(document.activeElement);
+      const busy = () => mine !== turn || turn !== opening || sorting.busy() || files.querySelector("[data-asking], :disabled, form") || files.contains(document.activeElement);
       if (mine !== turn || turn !== opening) return;
       draw();
       if (busy()) return;
@@ -733,7 +738,7 @@ function openProject(id) {
     };
     return [h("p", { className: "quiet" }, "Everyone in this project can use, add, correct and remove its files and facts. They work only in chats that start here. Your chats here are yours alone."),
       h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: () => openChat(null) }, "New chat in this project")),
-      h("section", { className: "section" }, h("h2", {}, "Files and facts"), search.form, files), uploadSection(false, takeFiles, id), factSection(false, takeFiles, id),
+      h("section", { className: "section" }, h("h2", {}, "Files and facts"), sorting.part, search.form, files), uploadSection(false, takeNew, id), factSection(false, takeNew, id),
       h("section", { className: "section" }, h("h2", {}, "People"),
         h("p", { className: "quiet" }, "Managers choose who is here and can delete the project. Someone who leaves or is removed can’t see it, its files or their own chats here. Their chats come back if they do."), people, adding), h("section", { className: "section" }, h("h2", {}, "Settings"), settings)];
   });
@@ -1794,11 +1799,11 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
     factSection(view.canShare, take)];
 });
 
-function fileRow({ entry }, canChange, take) {
+function fileRow({ entry }, canChange, take, places) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const row = h("li", { "data-row": entry.id }, h("div", { className: "head" },
     h("div", {}, h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title),
-      h("small", {}, describe(entry) + (entry.unreadPages ? ` · ${count(entry.unreadPages, "page")} without readable text` : ""))),
+      h("small", {}, describe(entry) + (entry.unreadPages ? ` · ${count(entry.unreadPages, "page")} without readable text` : "") + (places ? " · In " + places : ""))),
     canChange && h("div", { className: "row" },
       entry.kind === "fact" && h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => {
         if (row.querySelector("form")) return;
@@ -1865,6 +1870,65 @@ function uploadSection(canShare, take, project) {
     share, h("label", {}, "Choose files", input), h("div", { role: "status" }, results));
 }
 
+/// A project's collections: which one is shown, and the form to make or change one. `take` gets the files after a change,
+/// and `draw` shows them after another choice.
+function collectionSection(project, take, draw) {
+  const path = `/projects/${project}/collections`, problem = rowProblem(), holder = h("div", {});
+  let chosen = "", view;
+  const now = () => view.collections.find((each) => each.id === chosen);
+  const choice = h("select", { onchange: () => { chosen = choice.value; holder.replaceChildren(); problem.hidden = true; draw(); say(now() ? `${count(now().files.length, "file")} in ${now().name}` : "All files"); } });
+  /// For the keyboard, when what it was on is gone.
+  const near = () => (label.hidden ? add : choice).focus();
+  const close = (button) => { holder.replaceChildren(); if (button.hidden) near(); else button.focus(); };
+  const change = h("button", { type: "button", onclick: () => open(now(), change) }, "Change collection");
+  const remove = sureButton("Delete collection", "Delete it? Its files stay.", problem, async () => {
+    const next = await api("DELETE", `${path}/${chosen}`);
+    chosen = "";
+    holder.replaceChildren();
+    take(next);
+    near();
+  }, "Collection deleted. Its files are still here.");
+  const add = h("button", { type: "button", onclick: () => open(null, add) }, "New collection");
+  const open = (old, button) => {
+    const problem = rowProblem(), save = h("button", { type: "submit", className: "main" }, old ? "Save collection" : "Create collection");
+    const name = field("Collection name", { name: "name", maxLength: 60, autocomplete: "off", value: old?.name ?? "" });
+    const boxes = view.files.map(({ entry }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", value: entry.id, defaultChecked: Boolean(old?.files.includes(entry.id)) }), h("span", {}, entry.title, h("small", {}, describe(entry))))));
+    const form = h("form", { className: "panel", onsubmit: (event) => {
+      event.preventDefault();
+      run(save, problem, async () => {
+        // Only what changed here, because someone else may be sorting too.
+        const files = [...form.querySelectorAll("[type=checkbox]")].filter((box) => box.checked !== box.defaultChecked), ids = (on) => files.filter((box) => box.checked === on).map((box) => box.value);
+        const next = await (old ? api("PATCH", `${path}/${old.id}`, { name: name.lastChild.value, add: ids(true), remove: ids(false) }) : api("POST", path, { name: name.lastChild.value, files: ids(true) }));
+        if (!old) chosen = next.collections.find((each) => !view.collections.some((other) => other.id === each.id))?.id ?? "";
+        take(next);
+        close(button);
+      }, old ? "Collection saved." : "Collection created.");
+    } }, name, boxes.length > 0 && h("fieldset", {}, h("legend", {}, "Files and facts in it"), h("ul", { className: "models" }, boxes)), problem,
+    h("div", { className: "row" }, save, h("button", { type: "button", onclick: () => close(button) }, "Cancel")));
+    holder.replaceChildren(form);
+    name.lastChild.focus();
+  };
+  const label = h("label", {}, "Show", choice);
+  return {
+    part: h("div", { className: "sorting" }, label, h("div", { className: "row" }, change, remove, add), problem, holder),
+    busy: () => holder.childNodes.length > 0 || change.parentNode.querySelector("[data-asking], :disabled"),
+    showAll: () => { chosen = ""; },
+    /// Returns the collection to show, or nothing for all files.
+    offer(next) {
+      view = next;
+      const held = document.activeElement;
+      if (chosen && !now()) { chosen = ""; tell("This collection was deleted. All files are shown."); }
+      const options = [["", `All files (${view.files.length})`], ...view.collections.map((each) => [each.id, `${each.name} (${each.files.length})`])];
+      if (JSON.stringify(options) !== JSON.stringify([...choice.options].map((each) => [each.value, each.textContent]))) choice.replaceChildren(...options.map(([value, text]) => h("option", { value }, text)));
+      choice.value = chosen;
+      label.hidden = !view.collections.length;
+      change.hidden = remove.hidden = !chosen;
+      if ([choice, change, remove].includes(held) && held.closest("[hidden]")) near();
+      return now();
+    },
+  };
+}
+
 /// Searches this person's own and shared files, or only a project's.
 function searchSection(project) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
@@ -1879,7 +1943,13 @@ function searchSection(project) {
     ask.hidden = !chosen.size;
   };
   const scope = h("details", {}, summary, choices, ask);
-  const offer = (files) => {
+  // A project's collection, whose files are then the only ones here.
+  let within;
+  const offer = (files, collection) => {
+    if (within?.id !== collection?.id) results.replaceChildren();
+    within = collection;
+    input.placeholder = collection ? "Search in " + collection.name : "Search files and facts";
+    input.setAttribute("aria-label", input.placeholder);
     for (const id of chosen) if (!files.some(({ entry }) => entry.id === id)) chosen.delete(id);
     scope.hidden = !files.length;
     choices.replaceChildren(...files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", checked: chosen.has(entry.id), onchange: (event) => {
@@ -1893,7 +1963,7 @@ function searchSection(project) {
   const form = h("form", { className: "search", onsubmit: (event) => {
     event.preventDefault();
     run(button, problem, async () => {
-      const found = await api("POST", "/files/search", { text: input.value, files: chosen.size ? [...chosen] : undefined, project });
+      const found = await api("POST", "/files/search", { text: input.value, files: chosen.size ? [...chosen] : within?.files, project });
       results.replaceChildren(found.length ? h("ul", { className: "files" }, found.map((item) => h("li", {},
         h("button", { type: "button", className: "link", onclick: () => openReader(item.source, item.ordinal, undefined) }, `${item.title}, ${item.place}`),
         h("small", {}, item.text.slice(0, 240) + (item.text.length > 240 ? "…" : "")))))
