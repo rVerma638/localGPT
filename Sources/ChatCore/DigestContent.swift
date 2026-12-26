@@ -10,7 +10,7 @@ public enum DigestContent {
                 var openTasks: [KnowledgeMatch] = []
                 var excerpts: [KnowledgeMatch] = []
                 for (index, line) in note.lines.enumerated() {
-                    let text = line.trimmingCharacters(in: .whitespaces)
+                    let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty, !text.hasPrefix("#") else { continue }
                     let citation = KnowledgeMatch(sourceID: note.id, fingerprint: note.fingerprint, line: index + 1)
                     let prefix = text.prefix(6).lowercased()

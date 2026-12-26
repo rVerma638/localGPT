@@ -109,7 +109,7 @@ extension HomeServer {
                let shelf = shelves.first(where: { $0.2.contains { $0.id == match.sourceID } }),
                let entry = shelf.2.first(where: { $0.id == match.sourceID }) {
                 let source = KnowledgeSource(id: entry.id, kind: .note, title: entry.title, text: String(decoding: try shelf.0.original(of: entry.id), as: UTF8.self),
-                                             fingerprint: entry.fingerprint)
+                                             fingerprint: entry.fingerprint, length: entry.length)
                 texts[entry.id] = (source, source.lines, shelf.0)
             }
             guard let found = texts[match.sourceID], found.source.fingerprint == match.fingerprint,

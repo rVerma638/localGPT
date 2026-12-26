@@ -196,7 +196,7 @@ extension HomeStore {
                 try library.entries().first { $0.id == id && Self.canDigest($0) }.map { (library, $0) }
             }).first else { return ([], "A file this digest covers was removed. Edit the digest to leave it out.") }
             notes.append(KnowledgeSource(id: id, kind: .note, title: entry.title,
-                                         text: String(decoding: try library.original(of: id), as: UTF8.self), fingerprint: entry.fingerprint))
+                                         text: String(decoding: try library.original(of: id), as: UTF8.self), fingerprint: entry.fingerprint, length: entry.length))
         }
         return (DigestContent.citations(from: notes, scope: Set(digest.files)), "")
     }
