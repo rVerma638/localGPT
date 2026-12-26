@@ -36,6 +36,7 @@ actor ReplyCenter {
     private static let acceptedLimit = 500
 
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
+    var count: Int { running.count }
 
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
     func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, client: ProviderClient,

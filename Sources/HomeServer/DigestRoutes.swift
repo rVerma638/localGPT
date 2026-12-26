@@ -7,7 +7,10 @@ extension HomeServer {
     /// Looks every few seconds rather than sleeping until the next run, because the Mac can sleep and its clock can change.
     func runSchedules() async {
         while !Task.isCancelled {
-            try? store.runDue()
+            do {
+                try store.runDue()
+                pulse.looked(failed: false)
+            } catch { pulse.looked(failed: true) }
             try? await Task.sleep(for: .seconds(5))
         }
     }

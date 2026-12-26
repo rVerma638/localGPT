@@ -2,6 +2,16 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 032 · Diagnostics without private details
+
+**26 December 2026 · [#58](https://github.com/rVerma638/localGPT/issues/58), on a branch, pending checks on the owner's Mac.** Someone who helps with a problem needs to know how Home is doing, not what is in it.
+
+- **Nothing typed by a person can get in.** The report holds numbers, dates, yes or no, and words from fixed lists. It has no field for free text, so names, addresses, model names, folder paths and error messages have no place to go. The build is kept only as a number.
+- **What it says.** Build, macOS version, processor and running time. Database version, count and size, and whether space is low. For each provider its kind, last problem, models turned on and days since a reply. The age of the last backup. Whether the scheduler looks, what is overdue, and how recent runs went.
+- **Seen before it is saved.** The server returns the report with the exact words to pass on. The page shows those words and saves the same ones to a file when the owner chooses to. No address sends them anywhere, and asking changes nothing and contacts no provider.
+- **For the owner only,** like backups.
+- **Not covered.** Crash logs, checking every database for damage, and backups made by a schedule until ADR 025 is merged.
+
 ## ADR 021 · Provider status and model tests
 
 A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
