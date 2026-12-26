@@ -115,10 +115,12 @@ final class PreparedBackup: Sendable {
     let header: Data
     let files: [URL]
     let size: Int
+    /// The code that opens it. It can be replaced while the backup is on its way.
+    let code: String
     private let folder: URL
 
-    init(header: Data, files: [URL], size: Int, folder: URL) {
-        (self.header, self.files, self.size, self.folder) = (header, files, size, folder)
+    init(header: Data, files: [URL], size: Int, code: String, folder: URL) {
+        (self.header, self.files, self.size, self.code, self.folder) = (header, files, size, code, folder)
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
@@ -217,7 +219,7 @@ extension HomeStore {
             let contents = BackupFormat.Contents(key: fileKey.withUnsafeBytes { Data($0) }, made: Date(), files: files)
             let header = try BackupFormat.header(contents, code: code)
             try check(header.count + size)
-            return PreparedBackup(header: header, files: names.map(scratch.appendingPathComponent), size: header.count + size, folder: scratch)
+            return PreparedBackup(header: header, files: names.map(scratch.appendingPathComponent), size: header.count + size, code: code, folder: scratch)
         } catch {
             try? FileManager.default.removeItem(at: scratch)
             throw error
@@ -288,6 +290,8 @@ extension HomeStore {
                     try restored.db.execute("DELETE FROM session; DELETE FROM link;")
                     // The old Mac may still be running these. Each person starts their own again here.
                     try restored.db.execute("UPDATE schedule SET state = 'paused' WHERE state = 'active'")
+                    // It may still be making backups too, and neither may delete the other's.
+                    try restored.db.execute("DELETE FROM setting WHERE name IN ('backupPlan', 'backupShelf')")
                     let owner = try restored.db.rows("SELECT id, name, role FROM account WHERE role = 'owner'", read: account)[0]
                     try restored.note(.restored, by: owner)
                 }
@@ -330,7 +334,7 @@ final class PreparedRestore {
 }
 
 /// Has a file, or the names in a folder, written to disk.
-private func flush(_ item: URL) throws {
+func flush(_ item: URL) throws {
     let file = open(item.path, O_RDONLY)
     guard file >= 0 else { throw HomeError.storage }
     defer { close(file) }
