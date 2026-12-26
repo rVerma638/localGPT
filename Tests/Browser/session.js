@@ -88,7 +88,9 @@ async function api(session, method, path, body) {
       const answer = before ? null : await route.fetch();
       arrived();
       await go;
-      const finished = page.waitForEvent('requestfinished', (request) => request === route.request());
+      // GitHub's Intel Mac once never reported the end of a held request. The check that follows decides, not this event.
+      const finished = page.waitForEvent('requestfinished', { predicate: (request) => request === route.request(), timeout: 3000 })
+        .catch(() => console.log(`note no end reported for ${method} ${path}`));
       await (answer ? route.fulfill({ response: answer }) : route.continue());
       await finished;
       // Time for the page to use what it got.

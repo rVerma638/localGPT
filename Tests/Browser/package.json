@@ -1,0 +1,7 @@
+{
+  "name": "localgpt-home-browser-tests",
+  "private": true,
+  "description": "Drives localGPT Home in a real browser with synthetic data",
+  "scripts": { "test": "node --test --test-concurrency=2" },
+  "devDependencies": { "playwright": "1.63.0" }
+}
