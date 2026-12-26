@@ -16,10 +16,39 @@ function h(tag, props = {}, ...children) {
 const session = {
   headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
   start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
-  end() { localStorage.removeItem("session"); state.account = null; },
+  // Counts the sessions that ended in this tab.
+  ended: 0,
+  /// Call it before waiting for an answer. What it returns throws if the session ended meanwhile, so nothing of one
+  /// person reaches the next.
+  same() {
+    const { ended } = session;
+    return () => { if (ended !== session.ended) throw new Error("You were signed out before this finished."); };
+  },
+  /// Forgets everything of this person, so nothing of theirs stays on the page or arrives late.
+  end() {
+    session.ended++;
+    opening++;
+    state.reply?.abort();
+    localStorage.removeItem("session");
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() });
+  },
 };
 
+/// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
+function signedOut() {
+  session.end();
+  signIn("You’ve been signed out. Sign in to continue.");
+}
+
+/// Reads the account again, because a role or access can change while the page is open.
+async function checkAccount() {
+  const { account } = await api("GET", "/state");
+  if (account) state.account = account; else if (state.account) signedOut();
+}
+
+/// Throws rather than return an answer to a session that has ended.
 async function api(method, path, body, headers = session.headers()) {
+  const same = session.same();
   let response;
   try {
     response = await fetch("/api" + path, {
@@ -30,16 +59,14 @@ async function api(method, path, body, headers = session.headers()) {
   } catch {
     throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac.");
   }
-  if (response.status === 401 && path !== "/session" && state.account) {
-    session.end();
-    signIn("You’ve been signed out. Sign in to continue.");
-  }
   const data = response.status === 204 ? null : await response.json().catch(() => null);
+  same();
+  if (response.status === 401 && path !== "/session" && state.account) signedOut();
   if (!response.ok) throw new Error(data?.error ?? "Something went wrong. Reload the page and try again.");
   return data;
 }
 
-const state = { account: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() };
+const state = { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() };
 
 // Setup and sign-in
 
@@ -72,10 +99,9 @@ function setUp(code) {
       h("p", {}, "Open the localGPT Home app on the Mac and choose Open in Browser. That link lets you create the owner account."))));
     return;
   }
-  gate("Create the owner account", "You’ll use this name and password to sign in. There’s no way to reset the password yet, so keep it in your password manager.", [
+  gate("Create the owner account", "You’ll use this name and password to sign in. Keep the password in your password manager. No one can reset it for you.", [
     field("Your name", { name: "name", autocomplete: "username", maxLength: 60 }),
-    field("Password, at least 10 characters", { name: "password", type: "password", autocomplete: "new-password", minLength: 10, maxLength: 256 }),
-    field("Password again", { name: "again", type: "password", autocomplete: "new-password" }),
+    ...passwordPair("Password"),
   ], "Create account", async ({ name, password, again }) => {
     if (password !== again) throw new Error("The two passwords don’t match.");
     session.start(await api("POST", "/setup", { code, name, password }));
@@ -83,6 +109,49 @@ function setUp(code) {
     await openHome();
   });
 }
+
+const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("join");
+
+/// Opens an invitation or a link for a new password. The code stays in the address until it is used, so a reload keeps it.
+async function join(code) {
+  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), ...content)));
+  let holder;
+  try {
+    holder = await api("POST", "/join/check", { code });
+  } catch (error) {
+    page("This link can’t be opened", h("p", { role: "alert" }, error.message),
+      h("button", { type: "button", className: "main", onclick: () => location.assign("/") }, "Go to localGPT Home"));
+    return;
+  }
+  if (state.account) {
+    const problem = h("p", { className: "bad", role: "alert", hidden: true });
+    const go = h("button", { type: "button", className: "main", onclick: () => run(go, problem, async () => {
+      await api("DELETE", "/session");
+      session.end();
+      await join(code);
+    }) }, `Sign out ${state.account.name} and continue`);
+    page(`This link is for ${holder.name}`, h("p", {}, `${state.account.name} is signed in to this browser. Sign out first, or open the link in another browser.`),
+      problem, h("div", { className: "row" }, go, h("button", { type: "button", onclick: () => location.assign("/") }, "Cancel")));
+    return;
+  }
+  gate(holder.isNew ? `Welcome, ${holder.name}` : `New password for ${holder.name}`,
+    holder.isNew ? "Choose a password. You’ll sign in with it and the name shown here." : "This replaces your old password and signs you out everywhere else.", [
+      field("Name", { name: "name", autocomplete: "username", value: holder.name, readOnly: true }),
+      ...passwordPair("Password"),
+      holder.isNew && h("p", { className: "quiet" }, "Your chats are kept apart from everyone else’s, and admins have no page that shows them. Whoever manages your account can give out a new password link for it."),
+    ].filter(Boolean), holder.isNew ? "Join" : "Save password", async ({ password, again }) => {
+      if (password !== again) throw new Error("The two passwords don’t match.");
+      session.start(await api("POST", "/join", { code, password }));
+      history.replaceState(null, "", "/");
+      await openHome();
+    });
+  root.querySelector("input[type=password]").focus();
+}
+
+const passwordPair = (label) => [
+  field(label + ", at least 10 characters", { name: "password", type: "password", autocomplete: "new-password", minLength: 10, maxLength: 256 }),
+  field(label + " again", { name: "again", type: "password", autocomplete: "new-password" }),
+];
 
 function signIn(intro = "Use the name and password for this home.") {
   gate("Sign in", intro, [
@@ -96,7 +165,7 @@ function signIn(intro = "Use the name and password for this home.") {
 
 // Frame
 
-const managesHome = () => state.account?.role !== "member";
+const managesHome = () => ["owner", "admin"].includes(state.account?.role);
 let frame, list, main;
 
 async function openHome() {
@@ -110,23 +179,42 @@ async function openHome() {
       h("button", { type: "button", onclick: go(() => openChat(null)) }, "New chat"),
       list,
       h("div", { className: "foot" },
-        managesHome() && h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
+        h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
+        h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
+        h("button", { type: "button", id: "you", className: "plain", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
   main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
-  [state.chats, state.models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  showManaging();
+  const turn = opening;
+  let chats, models;
+  try {
+    [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+  } catch (error) {
+    if (turn === opening && state.account) {
+      show("Your chats couldn’t be loaded", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
+        h("p", { className: "bad", role: "alert" }, error.message), h("button", { type: "button", className: "main", onclick: openHome }, "Try again"))));
+    }
+    return;
+  }
+  if (turn !== opening) {
+    // Someone already opened a page or sent a question. That stays in view, and a chat they started stays in the list.
+    if (!state.account) return;
+    state.chats = [...state.chats, ...chats.filter((chat) => !state.chats.some((other) => other.id === chat.id))];
+    if (!state.models.length) state.models = models;
+    drawList(openNow());
+    return;
+  }
+  Object.assign(state, { chats, models });
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
   else await openChat(null);
 }
 
 function leave() {
-  opening++;
-  state.reply?.abort();
   // Kept until the server confirms, so a sign-out that fails can be finished later, even after a restart.
   localStorage.setItem("signingOut", localStorage.getItem("session") ?? "");
   session.end();
-  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map() });
   finishLeaving();
 }
 
@@ -144,15 +232,39 @@ async function finishLeaving() {
     return;
   }
   localStorage.removeItem("signingOut");
-  signIn();
+  if (linkCode()) await join(linkCode()); else signIn();
 }
+
+/// The page or chat in view, for drawing the menu again without opening anything.
+const openNow = () => frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id;
 
 function drawList(current) {
   list.replaceChildren(...state.chats.map((chat) => h("button", {
     type: "button", title: chat.title, "aria-current": String(chat.id === current),
     onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
   }, chat.title)));
-  document.getElementById("admin")?.setAttribute("aria-current", String(current === "admin"));
+  for (const page of ["admin", "people", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  showManaging();
+}
+
+const showManaging = () => { for (const page of ["admin", "people"]) document.getElementById(page).hidden = !managesHome(); };
+
+/// Brings an open page up to date after someone else changed a role or turned off access.
+let looking = false, refreshPage = null;
+async function lookAgain() {
+  if (looking || document.hidden || !state.account) return;
+  looking = true;
+  try {
+    const { id, role } = state.account, turn = opening;
+    await checkAccount();
+    if (turn !== opening || state.account?.id !== id) return;
+    if (state.account.role === role) { await refreshPage?.(turn); return; }
+    showManaging();
+    const page = frame.querySelector(".foot [aria-current=true]")?.id;
+    if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
+    else if (page && page !== "you" && !managesHome()) openChat(null);
+    else await refreshPage?.(turn);
+  } catch { /* The server isn't answering. The next action says so. */ } finally { looking = false; }
 }
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
@@ -183,9 +295,24 @@ function chatModelName(chat) {
 }
 
 let opening = 0;
+/// The new chat that is still opening. The page from before it stays in view until then.
+let starting = 0;
+
+/// Sends a question. When its answer was lost, sending the same one again uses the same ID, so the server sends it to
+/// the provider only once.
+async function sendOnce(question) {
+  const content = JSON.stringify(question);
+  if (state.unanswered?.content !== content) {
+    state.unanswered = { content, id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("") };
+  }
+  const sent = state.unanswered;
+  const chat = await api("POST", "/messages", { ...question, id: sent.id });
+  if (state.unanswered === sent) state.unanswered = null;
+  return chat;
+}
 
 async function openChat(id) {
-  const turn = ++opening;
+  let turn = ++opening;
   state.reply?.abort();
   state.reply = null;
   let saved = null;
@@ -198,7 +325,11 @@ async function openChat(id) {
     }
   } else {
     // A failed reply may have changed what is known about a model.
-    state.models = await api("GET", "/models").catch(() => state.models);
+    starting = turn;
+    const models = await api("GET", "/models").catch(() => state.models);
+    if (starting === turn) starting = 0;
+    // A page that stays in view keeps the models its picker was made from.
+    if (turn === opening || !state.models.length) state.models = models;
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
@@ -218,17 +349,21 @@ async function openChat(id) {
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
     h("option", { value: index }, modelName(model) + " · " + model.provider + (model.trial === 2 ? " (not found last time)" : ""))));
   const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
-  const remembered = state.models.findIndex((model) => model.providerID + model.model === localStorage.getItem("model"));
+  const chosen = localStorage.getItem("model");
+  const remembered = state.models.findIndex((model) => model.providerID + model.model === chosen);
+  // The chosen model was turned off or removed. Another one, perhaps from another provider, is never put in its place.
+  const gone = Boolean(chosen) && remembered < 0 && state.models.length > 0;
   // The person's own choice comes first, then a model known to answer, then one that hasn't failed.
-  const best = [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
+  const best = gone ? undefined : [state.models[remembered]?.trial !== 2 ? remembered : -1, state.models.findIndex((model) => model.trial === 1),
     state.models.findIndex((model) => model.trial !== 2)].find((index) => index >= 0);
-  // When every model has failed, sending waits for a deliberate choice.
+  // When the choice is gone or every model has failed, sending waits for a deliberate choice.
   if (best === undefined && state.models.length) picker.prepend(h("option", { value: "", disabled: true }, "Choose a model"));
   picker.value = best ?? "";
   details();
   picker.addEventListener("change", () => {
     const model = state.models[picker.value];
     localStorage.setItem("model", model.providerID + model.model);
+    if (gone) problem.hidden = true;
     details();
     update();
   });
@@ -240,20 +375,13 @@ async function openChat(id) {
   };
 
   const heading = () => show(state.chat?.title ?? "New chat", state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName),
-    state.chat && h("button", { type: "button", className: "plain danger", onclick: (event) => remove(event.currentTarget) }, "Delete"),
+    state.chat && askTwice("Delete", "Delete for good?", () => remove(), "plain danger"),
     scroll, compose);
-  // A second press confirms, so nothing is deleted by accident.
-  const remove = async (control) => {
-    if (control.textContent === "Delete") {
-      control.textContent = "Delete for good?";
-      control.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
-      control.addEventListener("blur", () => { control.textContent = "Delete"; }, { once: true });
-      return;
-    }
+  const remove = async () => {
     try {
-      await api("DELETE", "/chats/" + state.chat.id);
-      state.chats = state.chats.filter((chat) => chat.id !== state.chat.id);
-      openChat(null);
+      await api("DELETE", "/chats/" + id);
+      state.chats = state.chats.filter((chat) => chat.id !== id);
+      if (turn === opening) openChat(null); else drawList(openNow());
     } catch (error) { fail(error); }
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
@@ -275,26 +403,40 @@ async function openChat(id) {
     const text = input.value.trim();
     if (!ready() || state.reply) return;
     problem.hidden = true;
+    // A question asked here while another new chat is opening keeps this one in view.
+    if (!id && starting && starting === opening) turn = ++opening;
     const waiting = new AbortController();
     state.reply = waiting;
     button.disabled = true;
     const model = state.models[picker.value];
+    const question = {
+      chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
+    // Another page opened meanwhile doesn't offer the question again, unless sending it fails.
+    const drafts = state.drafts;
+    drafts.delete(id);
     try {
-      const chat = await api("POST", "/messages", {
-        chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      });
-      state.drafts.delete(id);
+      const chat = await sendOnce(question);
+      // Something typed meanwhile stays.
+      if (input.value.trim() === text) input.value = "";
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
-      if (turn !== opening) { drawList(state.chat?.id); return; }
+      if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
       drawList(chat.id);
-      input.value = "";
       fit();
+      clearRetry();
       column.append(bubble({ role: "user", text }));
       follow(chat.id, waiting);
     } catch (error) {
-      if (turn !== opening) return;
+      if (drafts !== state.drafts) return;
+      const back = !drafts.get(id);
+      if (back) drafts.set(id, text);
+      if (turn !== opening) {
+        // The same chat was opened again without the question, so it's drawn once more with it.
+        if (back && !starting && (openNow() ?? null) === (id ?? null)) openChat(id);
+        return;
+      }
       state.reply = null;
       fail(error);
       update();
@@ -348,9 +490,12 @@ async function openChat(id) {
         text = last.text || text;
       } catch (error) { ending = { state: "failed", note: error.message }; }
     }
+    // Turning off someone's access stops their reply.
+    if (ending.state === "stopped") await checkAccount().catch(() => {});
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note }));
+    if (ending.state !== "done") showRetry([...column.querySelectorAll(".message.user")].at(-1)?.textContent);
     if (ending.state === "failed") await offerAnother(chat);
     if (turn !== opening) return;
     if (stay) toEnd();
@@ -365,22 +510,39 @@ async function openChat(id) {
     if (latest?.notFound && turn === opening) showAnother();
   };
 
+  /// A question without a full answer is never sent again by itself. This puts it back in the message box to edit and send.
+  const showRetry = (question) => {
+    if (!question || !saved?.available) return;
+    const again = h("p", {}, h("button", { type: "button", onclick: () => {
+      if (input.value.trim() && input.value !== question) { fail(new Error("Send or clear what you’ve written first.")); return; }
+      input.value = question;
+      input.dispatchEvent(new Event("input"));
+      input.focus();
+    } }, "Copy question to the message box"));
+    again.dataset.retry = "";
+    column.append(again);
+  };
+  const clearRetry = () => column.querySelectorAll("[data-retry]").forEach((node) => node.remove());
+
   if (saved) {
     const pending = saved.messages.at(-1)?.state === "pending";
     column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map(bubble));
+    if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text);
     if (saved.notFound && !pending && saved.messages.at(-1)?.state === "failed") showAnother();
     heading();
     toEnd();
     if (pending) follow(id, new AbortController());
   } else {
-    if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
+    // The ID of the provider is 36 characters long.
+    if (gone) problem.textContent = `${friendly(chosen.slice(36))}, the model last chosen here, is no longer available. Choose another one.`;
+    else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
     problem.hidden = !problem.textContent;
     column.append(h("div", {}, h("h1", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
       h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
-      state.models.length > 0 && best === undefined && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
+      state.models.length > 0 && best === undefined && !gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
     column.classList.add("empty");
     heading();
   }
@@ -525,7 +687,7 @@ async function openAdmin() {
     h("p", { className: "quiet" }, "Keys are encrypted on this Mac and never shown again. Only the models you turn on appear in chat."),
     sections,
     addSection(async (provider) => { providers.push(provider); await refreshModels(); draw(); }, !providers.length),
-    instructionsSection(instructions.text))));
+    instructionsSection(instructions))));
 }
 
 /// Runs an action with its button disabled, and shows what went wrong beside it.
@@ -641,15 +803,7 @@ function providerSection(provider, changed) {
       drawKey();
     });
   } }, keyInput, h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: () => { keyForm.reset(); keyForm.hidden = true; } }, "Cancel")));
-  const remove = h("button", { type: "button", className: "danger", onclick: () => {
-    if (remove.textContent === "Remove") {
-      remove.textContent = "Remove it and its key?";
-      remove.focus(); // Safari doesn’t focus a clicked button, and the reset below needs it.
-      remove.addEventListener("blur", () => { remove.textContent = "Remove"; }, { once: true });
-      return;
-    }
-    run(remove, problem, async () => { await api("DELETE", path); await changed(null); });
-  } }, "Remove");
+  const remove = sureButton("Remove", "Remove it and its key?", problem, async () => { await api("DELETE", path); await changed(null); });
   draw();
   drawKey();
   return h("section", { className: "section" },
@@ -669,7 +823,7 @@ function about(model) {
   ].filter(Boolean).join(" · ");
 }
 
-function instructionsSection(text) {
+function instructionsSection({ text, standard }) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const input = h("textarea", { rows: 5, value: text, oninput: () => { saved.textContent = ""; } });
   const saved = h("span", { className: "quiet", role: "status" });
@@ -682,12 +836,203 @@ function instructionsSection(text) {
     });
   } }, h("label", {}, "Instructions for every chat", input),
   h("p", { className: "quiet" }, "Sent to the provider with each message, along with the date and time. Don’t put anything private here."),
-  problem, h("div", { className: "row" }, save, saved)));
+  problem, h("div", { className: "row" }, save,
+    h("button", { type: "button", onclick: () => { input.value = standard; saved.textContent = "Not saved yet."; } }, "Use the standard text"), saved)));
+}
+
+// People
+
+/// A button that asks once more before it acts, so nothing happens by accident.
+/// Going elsewhere takes the question back. The button losing focus doesn't count, because in Safari pressing it does that.
+function askTwice(label, question, action, className = "danger") {
+  const calm = (event) => {
+    if (event.type === "keydown" && event.key !== "Escape") return;
+    // A press on the button itself, or focus passing to something around it.
+    if (event.type === "pointerdown" && button.contains(event.target)) return;
+    if (event.type === "focusin" && event.target.contains(button)) return;
+    reset();
+  };
+  const reset = () => {
+    button.textContent = label;
+    delete button.dataset.asking;
+    for (const type of ["pointerdown", "focusin", "keydown"]) document.removeEventListener(type, calm, true);
+  };
+  const button = h("button", { type: "button", className, onclick: () => {
+    if (button.textContent === question) {
+      reset();
+      action(button);
+    } else {
+      button.textContent = question;
+      button.dataset.asking = "";
+      button.focus(); // Safari doesn't focus a clicked button, and Return should confirm.
+      for (const type of ["pointerdown", "focusin", "keydown"]) document.addEventListener(type, calm, true);
+    }
+  } }, label);
+  return button;
+}
+
+const sureButton = (label, question, problem, action) => askTwice(label, question, (button) => run(button, problem, action));
+
+/// Leaves the chat and shows a page once its content has loaded.
+async function openPage(id, title, load) {
+  const turn = ++opening;
+  state.reply?.abort();
+  state.reply = null;
+  state.chat = null;
+  let content;
+  try {
+    await checkAccount();
+    if (turn !== opening) return;
+    content = await load();
+  } catch (error) { content = [h("p", { className: "bad", role: "alert" }, error.message)]; }
+  if (turn !== opening || !state.account) return;
+  drawList(id);
+  show(title, null, null, h("div", { className: "scroll" }, h("div", { className: "column" }, content)));
+}
+
+const roleNames = { owner: "Owner", admin: "Admin", member: "Member", child: "Child" };
+
+const openPeople = () => openPage("people", "People", async () => {
+  const mine = opening;
+  let view = await api("GET", "/admin/people");
+  const list = h("div", {});
+  const draw = () => list.replaceChildren(...view.people.map((entry) => personSection(entry, view, take)));
+  const take = (next) => { view = next; draw(); };
+  draw();
+  refreshPage = async (turn) => {
+    // Never under someone's hands: a new link is shown only once, and a question may be waiting for its answer.
+    const busy = () => mine !== turn || turn !== opening || view.linkFor || list.querySelector("[data-asking], :disabled");
+    if (busy()) return;
+    const before = view, next = await api("GET", "/admin/people");
+    if (!busy() && view === before && JSON.stringify(next) !== JSON.stringify(view)) take(next);
+  };
+  return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. No page here shows another person’s chats."),
+    list, inviteSection(view.canInviteAdmins, take)];
+});
+
+const day = (date) => new Date(date).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+
+function personSection({ person, isYou, canManage, canChangeRole }, view, take) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const path = "/admin/people/" + person.id;
+  const status = person.status === "off" ? "Access turned off"
+    : person.status === "invited" ? (person.linkExpires ? `Invited, not joined yet. The link works until ${day(person.linkExpires)}.` : "Invited, but the link has expired.")
+      : person.linkExpires && `A link for a new password works until ${day(person.linkExpires)}.`;
+  const change = (method, end, body) => async () => take(await api(method, path + end, body));
+  const button = (label, action) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action) }, label); return control; };
+  const other = person.role === "admin" ? "member" : "admin";
+  return h("section", { className: "section" },
+    h("div", { className: "head" }, h("h2", {}, person.name + (isYou ? " (you)" : "")), h("span", { className: "quiet" }, roleNames[person.role])),
+    status && h("p", { className: "quiet" }, status), problem,
+    view.linkFor === person.id && linkPanel(view.link, person),
+    canManage && h("div", { className: "row" },
+      person.status === "off" && button("Turn on access", change("PATCH", "", { access: true })),
+      person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
+      person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
+      canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other })),
+      person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false })),
+      person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""))));
+}
+
+function linkPanel(code, person) {
+  const link = h("input", { readOnly: true, value: `${location.origin}/#join=${code}`, onfocus: () => link.select() });
+  const copy = h("button", { type: "button", className: "main", onclick: async () => {
+    try { await navigator.clipboard.writeText(link.value); copy.textContent = "Copied"; } catch { link.focus(); copy.textContent = "Press ⌘C to copy"; }
+  } }, "Copy link");
+  const here = ["127.0.0.1", "localhost"].includes(location.hostname);
+  return h("div", { className: "panel" }, h("label", {}, (person.status === "invited" ? "Invitation for " : "New password link for ") + person.name, link),
+    h("div", { className: "row" }, copy),
+    h("p", { className: "quiet" }, `It works once, for 3 days, and is shown only now. Anyone who has it can sign in as ${person.name}, so share it privately.`
+      + (here ? " Other devices can’t connect yet, so open it in a browser on this Mac." : "")));
+}
+
+function inviteSection(canInviteAdmins, take) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const save = h("button", { type: "submit", className: "main" }, "Create invitation");
+  const form = h("form", { className: "panel", onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      take(await api("POST", "/admin/people", Object.fromEntries(new FormData(form))));
+      form.reset();
+      root.querySelector("main .panel input[readonly]")?.focus();
+    });
+  } }, field("Name they’ll sign in with", { name: "name", maxLength: 60, autocomplete: "off" }),
+  h("label", {}, "Role", h("select", { name: "role" }, h("option", { value: "member" }, "Member"), canInviteAdmins && h("option", { value: "admin" }, "Admin"))),
+  problem, h("div", { className: "row" }, save));
+  return h("section", { className: "section" }, h("h2", {}, "Invite someone"), form);
+}
+
+const openYou = () => openPage("you", "Your account", async () => {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const done = h("span", { className: "quiet", role: "status" });
+  const save = h("button", { type: "submit", className: "main" }, "Change password");
+  const form = h("form", { className: "panel", onsubmit: (event) => {
+    event.preventDefault();
+    done.textContent = "";
+    run(save, problem, async () => {
+      const { current, password, again } = Object.fromEntries(new FormData(form));
+      if (password !== again) throw new Error("The two passwords don’t match.");
+      await api("POST", "/password", { current, new: password });
+      form.reset();
+      done.textContent = "Changed. You’re signed out everywhere else.";
+    });
+  } }, field("Current password", { name: "current", type: "password", autocomplete: "current-password" }), ...passwordPair("New password"),
+  problem, h("div", { className: "row" }, save, done));
+  const trouble = h("p", { className: "bad", role: "alert", hidden: true });
+  const ended = h("span", { className: "quiet", role: "status" });
+  const others = h("button", { type: "button", onclick: () => run(others, trouble, async () => {
+    await api("DELETE", "/sessions/others");
+    ended.textContent = "Done. Only this browser is signed in.";
+  }) }, "Sign out other browsers");
+  return [h("section", { className: "section" }, h("h2", {}, state.account.name), h("p", { className: "quiet" }, roleNames[state.account.role]), form),
+    h("section", { className: "section" }, trouble, h("div", { className: "row" }, others, ended)),
+    state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
+    state.account.role === "admin" && takeOverSection()].filter(Boolean);
+});
+
+/// The printed code lets an admin take over when the owner can't be reached.
+function recoverySection(exists) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const save = h("button", { type: "submit" }, exists ? "Make a new code" : "Make a recovery code");
+  const page = h("div", {});
+  const form = h("form", { onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      const { code } = await api("POST", "/recovery", Object.fromEntries(new FormData(form)));
+      form.hidden = true;
+      page.replaceChildren(h("div", { className: "panel paper" }, h("h3", {}, "localGPT Home recovery code"), h("p", { className: "recovery" }, code),
+        h("p", {}, "If the owner can’t be reached, an admin can sign in, open Your account and enter this code to become the owner. It works once. Keep this page somewhere safe, away from the Mac."),
+        h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: () => print() }, "Print")),
+        h("p", { className: "quiet" }, "The code is shown only now. Any earlier code no longer works.")));
+    });
+  } }, field("Current password", { name: "current", type: "password", autocomplete: "current-password" }), problem, h("div", { className: "row" }, save));
+  return h("section", { className: "section" }, h("h2", {}, "Recovery code"),
+    h("p", { className: "quiet" }, exists ? "A code has been made. Make a new one if the page is lost, which ends the earlier code."
+      : "Print a code that lets an admin take over if you can’t be reached. Without one, no one can."), form, page);
+}
+
+function takeOverSection() {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const code = field("Recovery code", { name: "code", autocomplete: "off", autocapitalize: "characters", spellcheck: false });
+  const take = sureButton("Become the owner", "Take over as owner?", problem, async () => {
+    if (!code.lastChild.value.trim()) throw new Error("Enter the code from the printed page.");
+    state.account = await api("POST", "/recovery/use", { code: code.lastChild.value });
+    openYou();
+  });
+  return h("section", { className: "section" }, h("h2", {}, "If the owner can’t be reached"),
+    h("p", { className: "quiet" }, "Enter the owner’s printed recovery code to become the owner. The earlier owner becomes an admin and keeps their chats."),
+    code, problem, h("div", { className: "row actions" }, take));
 }
 
 // Start
 
+setInterval(lookAgain, 10_000);
+addEventListener("focus", lookAgain);
+document.addEventListener("visibilitychange", lookAgain);
+
 // Another tab signed in or out.
+// A link pasted into an open tab changes only the part after "#".
+addEventListener("hashchange", () => { if (linkCode()) location.reload(); });
 addEventListener("storage", (event) => { if (event.key === "session" || event.key === null) location.reload(); });
 
 if (localStorage.getItem("signingOut") !== null) await finishLeaving();
@@ -695,6 +1040,7 @@ else try {
   const { needsSetup, account } = await api("GET", "/state");
   if (account) state.account = account; else session.end();
   if (needsSetup) setUp(new URLSearchParams(location.hash.slice(1)).get("setup"));
+  else if (linkCode()) await join(linkCode());
   else {
     if (location.hash) history.replaceState(null, "", "/");
     if (account) await openHome(); else signIn();

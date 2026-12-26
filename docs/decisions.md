@@ -2,7 +2,31 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 015 · People, access and recovery
+
+**24 December 2026 · Step 2a implemented on a branch, pending checks on the owner's Mac.** The owner approved a printed recovery code for when the owner can't be reached.
+
+- **Roles.** One owner. The owner manages everyone. Admins manage providers and members, and can't change the owner, another admin or themselves. Each change is checked again in the transaction that makes it, so a role that ends mid-request has no effect.
+- **Links.** Joining and replacing a forgotten password use the same one-time link. It carries 256 random bits after `#`, lasts 3 days and is shown once. Only a digest is stored. A new link, a new password or turning access off ends the old link. So does any change after which its maker may no longer manage that person. The old password keeps working until the link is used.
+- **Turning access off.** Sessions and links end in one transaction, then replies in progress stop. Sending checks access again at the last moment. Chats are kept. Deleting a person waits for backup in step 3.
+- **Recovery code.** 125 random bits, made by the owner with their password. An admin who is signed in and enters it becomes the owner, and the earlier owner becomes an admin. It works once. The code alone does nothing, so finding the page isn't enough. If the owner forgets the password and there is no admin, there is no way back.
+- **Children.** The database accepts a child role now, to avoid another change to the accounts table. No one can be given it, and it can't chat. See the [plan](backlog.md).
+- **What admins could still do.** Nobody has a page for someone else's chats. Whoever manages an account can replace its password and then sign in as that person. The person notices, because their own password stops working. The activity log in step 3 will record it.
+- **One Mac for now.** Links open only in a browser on the same Mac until step 2b. The page builds them from its own address, so nothing here depends on which Mac runs the server.
+
+## ADR 014 · localGPT Home becomes the only app
+
+**24 December 2026 · Approved by the owner.** Home replaces localGPT.app instead of running beside it, so each feature is built once. This supersedes the parts of ADR 013 that keep the two apps separate for good. The [plan](backlog.md) lists each feature that moves, its step and its check.
+
+- **Order.** Home gains people, limits and backup before files and schedules, because those features need owners, limits and a way back.
+- **Reuse.** Storage, import, search, citation and schedule timing code moves from ChatCore where practical. Every store and job gets an account. localGPT.app's desktop screens and per-user launch jobs are not carried over.
+- **Transition.** localGPT.app and its data stay as they are. Home never reads them unless the owner starts a move. The move copies, verifies and leaves the original in place.
+- **Schedules.** Home takes over a schedule only after localGPT.app's copy is confirmed off. If that cannot be confirmed, the schedule stays off in Home.
+- **Retirement.** localGPT.app is retired after Home passes the checks for its features and the move has been verified.
+
 ## ADR 013 · A home server for the family
+
+**Changed by [ADR 014](#adr-014--localgpt-home-becomes-the-only-app).** Home is no longer a separate product beside localGPT.app. ADR 015 adds other people.
 
 **24 December 2026 · Approved by the owner. Step 1 implemented on a branch, pending checks on the owner's Mac.** One Mac runs a server and each family member uses it from a browser. This changes two earlier rules at the owner's request: the app is no longer for one person only, and ADR 001's "no HTTP listener" no longer applies to localGPT Home. It still applies to localGPT.app.
 

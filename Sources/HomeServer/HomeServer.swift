@@ -13,6 +13,8 @@ public final class HomeServer: Sendable {
     let store: HomeStore
     let replies = ReplyCenter()
     let signIns = SignInGuard()
+    /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
+    let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
     let setupCode = Data.random(24).token
     private let port: Int
@@ -65,6 +67,7 @@ public final class HomeServer: Sendable {
         router.add(middleware: LocalOnly())
         addPages(to: router)
         addAccounts(to: router)
+        addPeople(to: router)
         addProviders(to: router)
         addChats(to: router)
         return router
@@ -89,26 +92,35 @@ public final class HomeServer: Sendable {
 
     /// The page keeps the session and sends it itself. A cookie would also go to other servers on this Mac,
     /// because browsers share cookies between ports.
-    private static func session(_ request: Request) -> String? {
+    static func session(_ request: Request) -> String? {
         guard let value = request.headers[.authorization], value.hasPrefix("Bearer ") else { return nil }
         return String(value.dropFirst(7))
     }
 
-    private func account(_ request: Request) throws -> Account {
+    func account(_ request: Request) throws -> Account {
         guard let token = Self.session(request), let account = try store.account(session: token) else {
             throw HomeError.signIn
         }
         return account
     }
 
-    private func admin(_ request: Request) throws -> Account {
+    func admin(_ request: Request) throws -> Account {
         let account = try account(request)
         guard account.role.managesHome else { throw HomeError.notAllowed }
         return account
     }
 
-    private func signedIn(_ account: Account) throws -> Response {
-        try Self.json(SignedIn(account: account, session: try store.createSession(for: account)))
+    /// Reads a form from an admin. The role is checked again after the form has arrived, because a slow request
+    /// could outlast it.
+    func adminForm<T: Decodable>(_ type: T.Type, _ request: Request) async throws -> T {
+        _ = try admin(request)
+        let form = try await Self.body(type, request)
+        _ = try admin(request)
+        return form
+    }
+
+    func signedIn(_ account: Account, password: PasswordHash) throws -> Response {
+        try Self.json(SignedIn(account: account, session: try store.createSession(for: account, password: password)))
     }
 
     private struct SignedIn: Encodable {
@@ -123,7 +135,9 @@ public final class HomeServer: Sendable {
 
     private func addAccounts(to router: Router<BasicRequestContext>) {
         router.get("/api/state") { request, _ in
-            let account = try? self.account(request)
+            // Only a missing session means signed out. The page forgets everything then, so trouble must not look like it.
+            let account: Account?
+            do { account = try self.account(request) } catch HomeError.signIn { account = nil }
             return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account))
         }
 
@@ -139,10 +153,8 @@ public final class HomeServer: Sendable {
                 throw HomeError.setupCode
             }
             let name = try ProviderRules.name(form.name)
-            guard PasswordHash.lengths.contains(form.password.count) else {
-                throw HomeError.invalid("Use a password of at least \(PasswordHash.lengths.lowerBound) characters.")
-            }
-            return try self.signedIn(try self.store.createOwner(name: name, password: PasswordHash(form.password)))
+            let password = try Self.newPassword(form.password)
+            return try self.signedIn(try self.store.createOwner(name: name, password: password), password: password)
         }
 
         struct SignIn: Decodable {
@@ -156,10 +168,11 @@ public final class HomeServer: Sendable {
             try await self.signIns.begin(name)
             // An unknown name does the same work, so timing does not reveal who has an account.
             let found = try self.store.account(named: name)
-            let hash = found?.1 ?? PasswordHash(salt: Data(count: 16), digest: Data(count: 32), rounds: PasswordHash.rounds)
-            guard try hash.matches(form.password), let account = found?.0 else { throw HomeError.credentials }
+            let hash = found?.password ?? PasswordHash(salt: Data(count: 16), digest: Data(count: 32), rounds: PasswordHash.rounds)
+            guard try hash.matches(form.password), let found else { throw HomeError.credentials }
             await self.signIns.succeeded(name)
-            return try self.signedIn(account)
+            guard found.status == .active else { throw HomeError.accessOff }
+            return try self.signedIn(found.account, password: hash)
         }
         router.delete("/api/session") { request, _ in
             if let token = Self.session(request) { try self.store.endSession(token) }
@@ -202,13 +215,13 @@ public final class HomeServer: Sendable {
             let key: String
         }
         router.post("/api/admin/providers") { request, _ in
-            _ = try self.admin(request)
-            let form = try await Self.body(NewProvider.self, request)
+            let form = try await self.adminForm(NewProvider.self, request)
             let address = try ProviderRules.address(form.address, kind: form.kind)
             let provider = Provider(id: UUID(), name: try ProviderRules.name(form.name), kind: form.kind,
                                     address: address, key: try ProviderRules.key(form.key, address: address))
             // Nothing is saved until the provider has answered.
             let models = try await self.listModels(provider)
+            _ = try self.admin(request)
             try self.store.add(provider)
             try self.store.refresh(models, of: provider.id)
             return try Self.json(try self.view(provider))
@@ -222,7 +235,7 @@ public final class HomeServer: Sendable {
         router.patch("/api/admin/providers/:id") { request, context in
             _ = try self.admin(request)
             let old = try self.store.provider(try Self.id(context))
-            let form = try await Self.body(Change.self, request)
+            let form = try await self.adminForm(Change.self, request)
             // Chats belong to a provider, so a new address would receive their history. It has to be a new provider.
             guard form.address == nil else {
                 throw HomeError.invalid("A provider’s address can’t be changed. Add the new address as another provider.")
@@ -232,6 +245,7 @@ public final class HomeServer: Sendable {
                                     key: try form.key.map { try ProviderRules.key($0, address: old.address) } ?? old.key)
             if provider.key != old.key {
                 let models = try await self.listModels(provider)
+                _ = try self.admin(request)
                 try self.store.replace(old, with: provider)
                 try self.store.refresh(models, of: provider.id)
             } else {
@@ -258,7 +272,7 @@ public final class HomeServer: Sendable {
         router.put("/api/admin/providers/:id/models") { request, context in
             _ = try self.admin(request)
             let provider = try self.store.provider(try Self.id(context))
-            let form = try await Self.body(ModelChoice.self, request)
+            let form = try await self.adminForm(ModelChoice.self, request)
             guard ProviderRules.validModel(form.model) else { throw HomeError.invalid("Enter the model’s exact ID.") }
             guard !form.enabled || ProviderRules.canChat(form.model) else {
                 throw HomeError.invalid("This model isn’t made for chat, so it can’t be turned on.")
@@ -269,14 +283,14 @@ public final class HomeServer: Sendable {
 
         struct Instructions: Codable {
             let text: String
+            var standard: String?
         }
         router.get("/api/admin/instructions") { request, _ in
             _ = try self.admin(request)
-            return try Self.json(Instructions(text: try self.store.instructions()))
+            return try Self.json(Instructions(text: try self.store.instructions(), standard: ChatInstructions.defaultText))
         }
         router.put("/api/admin/instructions") { request, _ in
-            _ = try self.admin(request)
-            let form = try await Self.body(Instructions.self, request)
+            let form = try await self.adminForm(Instructions.self, request)
             guard form.text.utf8.count <= ChatInstructions.byteLimit else {
                 throw HomeError.invalid("Keep the instructions under \(ChatInstructions.byteLimit) characters.")
             }
@@ -324,7 +338,7 @@ public final class HomeServer: Sendable {
 
     private func addChats(to router: Router<BasicRequestContext>) {
         router.get("/api/models") { request, _ in
-            _ = try self.account(request)
+            guard try self.account(request).role.canChat else { return try Self.json([Choice]()) }
             return try Self.json(try self.store.providers().flatMap { provider in
                 try self.store.models(of: provider.id).filter(\.enabled).map {
                     Choice(providerID: provider.id, provider: provider.name, model: $0.id, label: $0.label,
@@ -351,6 +365,8 @@ public final class HomeServer: Sendable {
         }
 
         struct Question: Decodable {
+            /// Chosen by the page. The same one again returns the chat instead of asking the provider twice.
+            let id: String?
             let chat: UUID?
             let provider: UUID?
             let model: String?
@@ -376,8 +392,10 @@ public final class HomeServer: Sendable {
             let instructions = ChatInstructions.forSend(text: try self.store.instructions(), at: Date(), in: zone)
             do {
                 return try Self.json(try await self.replies.start(
-                    person: account.id, store: chats, chat: chat?.id, prompt: text,
+                    form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
+                    // The form may have taken a while to arrive, and access can end in the meantime.
+                    permitted: { guard try self.account(request).role.canChat else { throw HomeError.childChat } },
                     onTrial: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
@@ -393,6 +411,8 @@ public final class HomeServer: Sendable {
             guard let events = await self.replies.watch(chat.id) else { return Response(status: .noContent) }
             return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init { writer in
                 for await event in events {
+                    // The reply goes on for the person's other browsers, but not for one that was signed out.
+                    guard (try? self.account(request)) != nil else { break }
                     let line = try JSONEncoder().encode(Update(event))
                     try await writer.write(ByteBuffer(string: "data: " + String(decoding: line, as: UTF8.self) + "\n\n"))
                 }
@@ -416,14 +436,14 @@ public final class HomeServer: Sendable {
 
     // MARK: Requests
 
-    private static func id(_ context: BasicRequestContext) throws -> UUID {
+    static func id(_ context: BasicRequestContext) throws -> UUID {
         guard let id = context.parameters.get("id").flatMap(UUID.init(uuidString:)) else {
             throw HomeError.missing("This item doesn’t exist.")
         }
         return id
     }
 
-    private static func body<T: Decodable>(_ type: T.Type, _ request: Request) async throws -> T {
+    static func body<T: Decodable>(_ type: T.Type, _ request: Request) async throws -> T {
         var request = request
         guard let buffer = try? await request.collectBody(upTo: 1024 * 1024) else {
             throw HomeError.invalid("This request is too large.")

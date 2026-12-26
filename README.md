@@ -1,5 +1,7 @@
 # localGPT
 
+**localGPT Home is the app being developed.** localGPT.app keeps working and gets only fixes that protect data, until Home covers everything it does. The [plan](docs/backlog.md) shows where each feature moves. See [localGPT Home](#localgpt-home-the-family-server-preview) below.
+
 A native macOS assistant for one owner. This local developer build supports NVIDIA Nemotron 3.5 Lightning, OpenAI Responses and a scripted offline demo. Each Send can finish after you quit the app. You can import PDF and text files and ask about them, with answers that cite the page or lines they came from. It can also run a scheduled offline digest after you quit the desktop. Multi-step agents and Bedrock are planned.
 
 ## Try the app
@@ -57,12 +59,22 @@ The worker can run while the app is closed and the Mac stays signed in. After lo
 
 ## localGPT Home, the family server (preview)
 
-localGPT Home is a separate app for a household. It runs a small server on this Mac, and you use it from a browser. It keeps its own data and does not open or change localGPT.app's history. Step 1 works on this Mac only, with one account.
+localGPT Home is a separate app for a household. It runs a small server on this Mac, and you use it from a browser. It keeps its own data and does not open or change localGPT.app's history. For now it works only in browsers on this Mac.
 
 1. Build it with `bash scripts/build-home.sh`, then open `.build/localGPT Home.app`. macOS may ask for Keychain access.
-2. Choose **Open in Browser** and create the owner account. There is no password reset yet.
+2. Choose **Open in Browser** and create the owner account.
 3. In **Providers and models**, add OpenAI, Anthropic, Google Gemini, NVIDIA or another OpenAI-compatible provider. The app asks for the provider's model list with the key, then encrypts the key on this Mac. Some providers do not check the key until the first message.
 4. Turn on the models you want. "Not tried yet" means a model is listed but has not answered here, so it may not chat or your account may not include it. Then choose **New chat** and ask something. You can close the page while a reply arrives.
+
+### People
+
+- **Invite.** In **People**, enter a name and choose **Create invitation**. Send the link privately. It works once, for 3 days, in a browser on this Mac. The person chooses their own password.
+- **Roles.** Members chat. Admins also manage providers, models and members. Only the owner makes admins.
+- **Forgotten password.** Choose **Link for a new password** beside the person's name. Anyone who has the link can sign in as them.
+- **Turn off access.** This signs the person out at once and stops their replies. Their chats are kept.
+- **If the owner can't be reached.** The owner makes a **Recovery code** in **Your account** and prints it. An admin who enters it in their own account becomes the owner. Without another admin, a forgotten owner password can't be replaced.
+
+Child accounts are planned and not available yet.
 
 Each message sends the chat so far, the shared instructions, and the date, time and time zone to the provider of the model you chose, and can incur charges. There is no spending limit in the app yet, so set one in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off.
 
@@ -76,6 +88,8 @@ bash scripts/test-background.sh  # separate offline quit-and-return test
 bash scripts/build-app.sh
 open .build/localGPT.app
 bash scripts/build-home.sh  # localGPT Home, the family server
+node Tests/Browser/access.js "<setup link>"  # page checks on an empty Home, needs Playwright
+node Tests/Browser/session.js "<setup link>"  # late answers after another person signs in, also on an empty Home
 ```
 
 The script builds a local ad hoc signed app. Third-party packages are the pinned SQLCipher build and, for localGPT Home, the pinned Hummingbird web server with its dependencies. No global installation is required. Only the current development Mac has been tested.

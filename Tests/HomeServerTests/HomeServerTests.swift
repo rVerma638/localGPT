@@ -5,10 +5,10 @@ import HummingbirdTesting
 import XCTest
 @testable import HomeServer
 
-private let secret = "synthetic-provider-key-7Q2"
+let secret = "synthetic-provider-key-7Q2"
 
 /// A stand-in AI provider on this machine. It speaks the OpenAI-compatible format and records what it receives.
-private actor FakeProvider {
+actor FakeProvider {
     private(set) var requests: [String] = []
     private var held: [CheckedContinuation<Void, Never>] = []
     private var open = false
@@ -66,7 +66,7 @@ private actor FakeProvider {
 }
 
 /// A browser-like caller that keeps the session and remembers every byte it was sent.
-private final class Browser {
+final class Browser {
     let client: any TestClientProtocol
     var session: String?
     var received = ""
@@ -95,6 +95,29 @@ private final class Browser {
         return try XCTUnwrap(reply as? [String: Any])
     }
 
+    /// Returns the secret part of the new person's link.
+    func invite(_ name: String, role: String = "member") async throws -> String {
+        let view = try await object(.post, "/api/admin/people", ["name": name, "role": role])
+        return try XCTUnwrap(view["link"] as? String)
+    }
+
+    func passwordLink(for id: String) async throws -> String {
+        let view = try await object(.post, "/api/admin/people/\(id)/link", [:])
+        return try XCTUnwrap(view["link"] as? String)
+    }
+
+    func join(_ link: String, password: String = "a family password") async throws {
+        session = nil
+        try await call(.post, "/api/join", ["code": link, "password": password])
+    }
+
+    /// The people an admin sees, by name.
+    func people() async throws -> [String: [String: Any]] {
+        let view = try await object(.get, "/api/admin/people")
+        let people = try XCTUnwrap(view["people"] as? [[String: Any]]).compactMap { $0["person"] as? [String: Any] }
+        return Dictionary(uniqueKeysWithValues: people.map { ($0["name"] as? String ?? "", $0) })
+    }
+
     /// Waits for the saved reply, as a page does after its stream ends.
     func finishedReply(in chat: String) async throws -> [String: Any] {
         for _ in 0..<200 {
@@ -108,20 +131,20 @@ private final class Browser {
     }
 }
 
-final class HomeServerTests: XCTestCase {
-    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    private let key = Data(repeating: 4, count: 32)
+class HomeTestCase: XCTestCase {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let key = Data(repeating: 4, count: 32)
 
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: folder) }
 
-    private func server() throws -> HomeServer { try HomeServer(folder: folder, key: key) }
+    func server() throws -> HomeServer { try HomeServer(folder: folder, key: key) }
 
-    private func setUp(_ browser: Browser, _ server: HomeServer) async throws {
+    func setUp(_ browser: Browser, _ server: HomeServer) async throws {
         try await browser.call(.post, "/api/setup", ["code": server.setupCode, "name": "Sam", "password": "correct horse battery"])
     }
 
     /// Runs with an owner signed in, one provider added and its "small" model turned on.
-    private func withHome(_ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
+    func withHome(_ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
         let fake = FakeProvider()
         let server = try server()
         try await Application(router: fake.router()).test(.live) { provider in
@@ -138,7 +161,9 @@ final class HomeServerTests: XCTestCase {
             await fake.release()
         }
     }
+}
 
+final class HomeServerTests: HomeTestCase {
     func testSetupNeedsTheCodeAndHappensOnce() async throws {
         let server = try server()
         XCTAssertTrue(try server.entrance().absoluteString.hasSuffix("#setup=" + server.setupCode))
@@ -471,9 +496,8 @@ final class HomeServerTests: XCTestCase {
             let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Private"])
             let id = try XCTUnwrap(chat["id"] as? String)
             _ = try await browser.finishedReply(in: id)
-            let member = try server.store.addAccount(name: "Kim", role: .member)
             let other = Browser(browser.client)
-            other.session = try server.store.createSession(for: member)
+            try await other.join(try await browser.invite("Kim"))
             try await other.call(.get, "/api/models")
             try await other.call(.get, "/api/admin/providers", expect: 403)
             try await other.call(.delete, "/api/admin/providers/\(provider)", expect: 403)
