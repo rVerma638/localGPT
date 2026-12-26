@@ -321,6 +321,8 @@ class Home {
 function workflow(name, body, options = {}) {
   test(name, { timeout: 120_000, ...options }, async () => {
     const home = new Home();
+    // The prototype for other devices, which no app turns on.
+    if (options.devices) home.server.env = { HOME_TEST_OTHER_DEVICES: "1" };
     try {
       await home.provider.start();
       await home.server.start();

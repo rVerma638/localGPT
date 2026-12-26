@@ -23,6 +23,7 @@ WebKit here is not Safari itself. Check clicks that ask for confirmation, printi
 ## Add or change one
 
 - [helper.js](helper.js) holds every shared step and selector in `Person`. When a label on the page changes, change it there.
+- [network.js](network.js) stands in for the private network that other devices come through. Its `browser` holds the options for `home.person`.
 - `workflow(name, body)` gives a test a home of its own. At the end it fails if a page reported an error, if the provider's key reached a browser, or if the server printed a key, a password or a question.
 - Put `[hold]` in a question to keep its reply open until `home.provider.release()`. `[markdown]` returns hostile Markdown.
 - `home.server.kill()` is a crash. `home.server.start()` then opens the same data again.

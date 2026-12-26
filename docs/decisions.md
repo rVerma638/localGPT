@@ -24,7 +24,16 @@
 
 `GET /api/state` adds `needsDevice: true` on a device that isn't enrolled. All of these answer 404 where the prototype is off, after the check of who asks.
 
-**Not part of it:** a page ([#44](https://github.com/rVerma638/localGPT/issues/44)), joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
+### On the page
+
+**Added for [#44](https://github.com/rVerma638/localGPT/issues/44), on a branch.** Shown only where `GET /api/devices` answers, so in neither app today.
+
+- **Your account lists a person's own devices** with name, day of last use and when each was added. An admin sees everyone else's under People. Either can remove one.
+- **Signing out and removing are different.** A device that signs out, or is signed out from the Mac, stays in the list and needs only the password. A removed one needs a new link from the Mac.
+- **A removed device clears itself** when its reply stops, at its next request, or within ten seconds. It then forgets its secret. The same happens when access is turned off, but the device keeps its secret, because Home keeps the device.
+- **What works only on the Mac isn't offered elsewhere:** links for devices, invitations and new passwords, the recovery code and Backup.
+
+**Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
 
 ## ADR 031 · Private access from other devices
 

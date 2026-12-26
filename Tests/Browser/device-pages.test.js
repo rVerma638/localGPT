@@ -1,0 +1,187 @@
+// The pages for other devices, in real browsers that reach Home through the stand-in for the private network.
+const { assert, eventually, workflow } = require("./helper");
+const { Network } = require("./network");
+
+const look = (person) => person.page.evaluate(() => { dispatchEvent(new Event("focus")); });
+const row = (person, name) => person.page.getByRole("listitem").filter({ hasText: name });
+const make = (person) => person.button("Make a link for a new device");
+const phone = { viewport: { width: 390, height: 780 } };
+/// Everything this page shows or keeps.
+const everything = (person) => person.page.evaluate(() => [document.title, document.body.innerText, ...[...document.querySelectorAll("input, textarea")].map((node) => node.value),
+  ...Object.entries(sessionStorage).flat(), ...Object.entries(localStorage).flat()].join("\n"));
+
+function setting(name, body) {
+  workflow(name, async (home) => {
+    const network = new Network();
+    try {
+      await network.start(home.server.port);
+      home.setAccess = async (owner, on) => assert.equal((await owner.api("PUT", "/admin/access", { on, network: "other", address: network.address })).status, 200);
+      home.device = (name, options) => home.person(name, { ...network.browser, ...options });
+      await body(home, network);
+    } finally { network.stop(); }
+  }, { devices: true });
+}
+
+/// Makes a link on the Mac.
+async function link(person) {
+  // Opening the same page again would draw it anew under the button.
+  if (!await make(person).isVisible()) await person.goTo("Your account");
+  await make(person).press("Enter");
+  const field = person.page.getByLabel("Link for a new device");
+  await field.waitFor();
+  await eventually("the keyboard is on the link", () => field.evaluate((node) => node === document.activeElement));
+  return field.inputValue();
+}
+
+/// Uses it in the device's browser, with the keyboard only.
+async function add(device, address, label, name = device.name) {
+  await device.page.goto(address);
+  const field = device.page.getByLabel("Name for this device");
+  await field.waitFor();
+  await eventually("the keyboard is on the first field", () => field.evaluate((node) => node === document.activeElement));
+  for (const text of [label, name, device.password]) {
+    await device.page.keyboard.type(text);
+    await device.page.keyboard.press(text === device.password ? "Enter" : "Tab");
+  }
+}
+
+setting("Two devices are listed apart, and removing one clears it while the other goes on", async (home, network) => {
+  const sam = await home.furnish();
+  await sam.goTo("Your account");
+  await sam.text("You haven’t added another device.").waitFor();
+  await make(sam).click();
+  await sam.text("Turn on access from other devices first.").waitFor();
+  await home.setAccess(sam, true);
+
+  // Without a link there is only an explanation. The password alone opens nothing.
+  const first = await home.device("Sam", phone), second = await home.device("Sam");
+  await first.page.goto(network.address);
+  await first.heading("Add this device first").waitFor();
+  assert.equal(await first.page.getByRole("textbox").count(), 0);
+  const address = await link(sam);
+  assert.ok(address.startsWith(network.address + "/#device="));
+  await add(first, address, "Phone");
+  await first.newChatPage.waitFor();
+  assert.equal(first.page.url(), network.address + "/", "the code leaves the address");
+  await look(sam);
+  await row(sam, "Phone").getByText(/^Used today · Added /).waitFor();
+  await sam.page.getByLabel("Link for a new device").waitFor({ state: "detached" });
+  await add(second, await link(sam), "Tablet");
+  await second.newChatPage.waitFor();
+  await look(sam);
+  await row(sam, "Tablet").waitFor();
+  assert.equal(await sam.page.getByRole("listitem").filter({ hasText: "Used today" }).count(), 2);
+
+  // A used link, and a wrong password.
+  const third = await home.device("Sam");
+  await add(third, address, "Third");
+  await third.text("The code, name or password isn’t right, or the code has expired.").waitFor();
+  assert.equal(await third.page.getByLabel("Name for this device").inputValue(), "Third", "the form stays filled in");
+
+  // On the device, what works only on the Mac isn't offered.
+  await second.goTo("Your account");
+  await row(second, "Tablet").getByText("This device", { exact: true }).waitFor();
+  assert.equal(await row(second, "Phone").getByText("This device", { exact: true }).count(), 0);
+  for (const name of ["Make a link for a new device", "Make a recovery code", "Backup"]) assert.equal(await second.button(name).isVisible(), false, name);
+  await second.goTo("People");
+  assert.equal(await second.button("Create invitation").count(), 0);
+  await second.reload();
+  await second.newChatPage.waitFor();
+
+  // Both wait for a reply. Only the removed one loses it.
+  await first.ask("[hold] The surprise party");
+  await second.ask("[hold] The holiday");
+  for (const device of [first, second]) await device.text("The first part").waitFor();
+  await first.message.fill("Unsent surprise");
+  await sam.pressTwice("Remove", "Remove Phone?", row(sam, "Phone"));
+  await row(sam, "Phone").waitFor({ state: "detached" });
+  await first.heading("This device was removed").waitFor();
+  assert.ok(!/surprise|party|first part|Sam/i.test(await everything(first)), "nothing of the person is left");
+  assert.equal(await first.page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+  home.provider.release();
+  await second.text("The last part").waitFor();
+  await second.send("Still here?");
+  await second.text("Hello from the stand-in.").waitFor();
+  const chats = (await sam.api("GET", "/chats")).body, stopped = chats.find((chat) => chat.title.includes("surprise"));
+  assert.equal((await sam.api("GET", "/chats/" + stopped.id)).body.messages.at(-1).state, "stopped");
+  await first.reload();
+  await first.heading("Add this device first").waitFor();
+
+  // A device can remove itself.
+  await second.goTo("Your account");
+  await second.pressTwice("Remove", "Remove and sign out here?", row(second, "Tablet"));
+  await second.heading("This device was removed").waitFor();
+  await look(sam);
+  await sam.text("You haven’t added another device.").waitFor();
+});
+
+setting("Signing out keeps a device, an admin can remove a lost one, and closing access clears them", async (home, network) => {
+  const sam = await home.furnish(), kim = await home.member(sam);
+  await home.setAccess(sam, true);
+  const phoneOfKim = await home.device("Kim", phone), laptopOfSam = await home.device("Sam");
+  await add(phoneOfKim, await link(kim), "Little phone");
+  await phoneOfKim.newChatPage.waitFor();
+  await add(laptopOfSam, await link(sam), "Laptop");
+  await laptopOfSam.newChatPage.waitFor();
+
+  // Each person sees their own here.
+  await look(kim);
+  await row(kim, "Little phone").waitFor();
+  assert.equal(await row(kim, "Laptop").count(), 0);
+  // Someone who signs out there needs only the password again.
+  await phoneOfKim.button("Menu").click();
+  await phoneOfKim.button("Sign out Kim").click();
+  await phoneOfKim.signInPage.waitFor();
+  await phoneOfKim.page.getByLabel("Name", { exact: true }).fill("Kim");
+  await phoneOfKim.page.getByLabel("Password", { exact: true }).fill(kim.password);
+  await phoneOfKim.button("Sign in").click();
+  await phoneOfKim.newChatPage.waitFor();
+  // The same after signing out other browsers on the Mac.
+  await kim.button("Sign out other browsers").click();
+  await kim.text("Done. Only this browser is signed in.").waitFor();
+  await look(phoneOfKim);
+  await phoneOfKim.text("You’ve been signed out. Sign in to continue.").waitFor();
+  await phoneOfKim.page.getByLabel("Name", { exact: true }).fill("Kim");
+  await phoneOfKim.page.getByLabel("Password", { exact: true }).fill(kim.password);
+  await phoneOfKim.button("Sign in").click();
+  await phoneOfKim.newChatPage.waitFor();
+  await phoneOfKim.message.fill("My secret plan");
+
+  // Access is turned off while both are open, and on again.
+  await home.setAccess(sam, false);
+  for (const device of [phoneOfKim, laptopOfSam]) {
+    await look(device);
+    await device.heading("Home isn’t open to this device").waitFor();
+    assert.ok(!/secret|Kim|Sam|What would you like/.test((await everything(device)).replace(/^[\w-]{40,}$/gm, "")));
+  }
+  await phoneOfKim.button("Try again").press("Enter");
+  await phoneOfKim.heading("Home isn’t open to this device").waitFor();
+  await home.setAccess(sam, true);
+  await phoneOfKim.button("Try again").press("Enter");
+  await phoneOfKim.signInPage.waitFor();
+  await phoneOfKim.page.getByLabel("Name", { exact: true }).fill("Kim");
+  await phoneOfKim.page.getByLabel("Password", { exact: true }).fill(kim.password);
+  await phoneOfKim.button("Sign in").click();
+  await phoneOfKim.newChatPage.waitFor();
+
+  // Kim lost the phone. An admin removes it, and it clears itself without anyone touching it.
+  await sam.goTo("People");
+  await row(sam, "Little phone").getByText(/^Kim · Used today · Added /).waitFor();
+  assert.equal(await row(sam, "Laptop").count(), 0, "Sam’s own are in Sam’s account");
+  await sam.pressTwice("Remove", "Remove Little phone?", row(sam, "Little phone"));
+  await sam.page.getByRole("heading", { name: "Other people’s devices" }).waitFor({ state: "detached" });
+  await phoneOfKim.heading("This device was removed").waitFor({ timeout: 15_000 });
+  await look(kim);
+  await kim.goTo("Your account");
+  await kim.text("You haven’t added another device.").waitFor();
+});
+
+workflow("Where Home lets no other devices in, nothing about them is shown", async (home) => {
+  const sam = await home.furnish();
+  await sam.goTo("Your account");
+  await sam.button("Sign out other browsers").waitFor();
+  assert.equal(await sam.page.getByRole("main").getByText(/device/i).count(), 0);
+  await sam.goTo("People");
+  await sam.button("Create invitation").waitFor();
+  assert.equal(await sam.page.getByRole("main").getByText(/people’s devices/i).count(), 0);
+});
