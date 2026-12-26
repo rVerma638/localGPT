@@ -935,6 +935,8 @@ async function openChat(id, message) {
   fit();
   update();
   if (matchMedia("(hover: hover)").matches) input.focus();
+  // A chat that can't be continued has no message box, and a phone would open its keyboard for one.
+  if (document.activeElement === document.body) main.querySelector("h1").focus({ preventScroll: true });
 }
 
 function bubble(message) {
@@ -1242,7 +1244,7 @@ function scheduleRow(schedule, take) {
   const problem = rowProblem();
   const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })), active ? "Schedule started." : "Schedule stopped.");
   const again = ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
-  return h("li", {}, h("div", { className: "head" },
+  return h("li", { "data-row": schedule.id }, h("div", { className: "head" },
     h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
     h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"),
       sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem);
@@ -1250,7 +1252,7 @@ function scheduleRow(schedule, take) {
 
 function digestRow(digest, files, take) {
   const problem = rowProblem();
-  const row = h("li", {}, h("div", { className: "head" },
+  const row = h("li", { "data-row": digest.id }, h("div", { className: "head" },
     h("div", {}, h("strong", {}, digest.name), h("small", {}, [...digest.files.map(({ entry }) => entry.title), digest.missing > 0 && `${digest.missing} removed`].filter(Boolean).join(", "))),
     h("div", { className: "row" },
       ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {})), "Done. The result is at the top.") }, "Run now"),
@@ -1346,7 +1348,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
 
 function fileRow({ entry }, canChange, take) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
-  const row = h("li", {}, h("div", { className: "head" },
+  const row = h("li", { "data-row": entry.id }, h("div", { className: "head" },
     h("div", {}, h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title),
       h("small", {}, describe(entry) + (entry.unreadPages ? ` · ${count(entry.unreadPages, "page")} without readable text` : ""))),
     canChange && h("div", { className: "row" },
@@ -1638,7 +1640,7 @@ const openAdmin = () => openPage("admin", "Providers and models", async () => {
 
 /// Runs an action with its button disabled, and shows what went wrong beside it. `done` confirms a change that is easy to miss.
 async function run(button, problem, action, done) {
-  const label = button.textContent;
+  const label = button.textContent, row = button.closest("[data-row]")?.dataset.row;
   button.disabled = true;
   problem.hidden = true;
   if (button.dataset.busy) button.textContent = button.dataset.busy;
@@ -1653,8 +1655,13 @@ async function run(button, problem, action, done) {
   }
   button.textContent = label;
   button.disabled = false;
-  // A disabled button loses the keyboard's place. It returns there, or to the top if the button is gone.
-  if (document.activeElement === document.body) (button.isConnected && !button.closest("[hidden]") ? button : main?.querySelector("h1"))?.focus({ preventScroll: true });
+  // A disabled button loses the keyboard's place. It returns there. If the button is gone, it goes to the same row of
+  // the list, or to the top. Only an open window can take it while there is one.
+  if (document.activeElement !== document.body) return;
+  const place = document.querySelector("dialog[open]") ?? main;
+  const same = row ? [...place?.querySelectorAll(`[data-row="${CSS.escape(row)}"] :is(input[readonly], button)`) ?? []] : [];
+  (button.isConnected && !button.closest("[hidden]") ? button
+    : same.find((other) => other.readOnly || other.textContent === label) ?? same[0] ?? place?.querySelector("h1, .head button"))?.focus({ preventScroll: true });
 }
 
 function addSection(added, open) {
@@ -1721,7 +1728,13 @@ function providerSection(provider, changed) {
   // Which models show their details, and what their last test said. Both outlast a redraw.
   const opened = new Set(), results = new Map();
   let all = false;
-  const more = h("button", { type: "button", className: "plain", onclick: () => { all = true; draw(); } });
+  const more = h("button", { type: "button", className: "plain", onclick: () => {
+    const before = models.children.length;
+    all = true;
+    draw();
+    // This button is gone now, so the keyboard goes on from the first model that wasn't there.
+    if (document.activeElement === document.body || document.activeElement === more) (models.children[before]?.querySelector("input:enabled, summary") ?? search).focus();
+  } });
   const hint = h("span", { className: "quiet" });
   const search = h("input", { type: "search", placeholder: "Find a model", "aria-label": "Find a model from " + provider.name, oninput: () => draw() });
   const path = "/admin/providers/" + provider.id;
@@ -1796,6 +1809,8 @@ function providerSection(provider, changed) {
       problem.hidden = false;
     }
     box.disabled = false;
+    // A disabled box loses the keyboard's place too.
+    if (document.activeElement === document.body) box.focus({ preventScroll: true });
   };
 
   // A failed attempt changes what is known about the provider too.
@@ -1810,24 +1825,25 @@ function providerSection(provider, changed) {
   const ending = h("span", { className: "quiet" });
   const drawKey = () => { ending.textContent = provider.address.replace("https://", "") + (provider.keyEnding ? " · key ending " + provider.keyEnding : " · no key"); };
   const saveKey = h("button", { type: "submit", className: "main", "data-busy": "Connecting…" }, "Replace key");
+  const replace = h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key");
+  const closeKey = () => { keyForm.reset(); keyForm.hidden = true; replace.focus(); };
   const keyForm = h("form", { className: "panel", hidden: true, onsubmit: (event) => {
     event.preventDefault();
     run(saveKey, problem, async () => {
       const next = await api("PATCH", path, { key: keyInput.lastChild.value });
       results.clear();
       await take(next);
-      keyForm.reset();
-      keyForm.hidden = true;
+      closeKey();
       drawKey();
     }, "Key replaced. Models need testing again.");
   } }, keyInput, h("p", { className: "quiet" }, "What was known about each model is cleared, because another key may not have the same access."),
-  h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: () => { keyForm.reset(); keyForm.hidden = true; } }, "Cancel")));
+  h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: closeKey }, "Cancel")));
   const remove = sureButton("Remove", "Remove it and its key?", problem, async () => { await api("DELETE", path); await changed(null); }, "Provider removed.");
   draw();
   drawKey();
   return h("section", { className: "section" },
     h("div", { className: "head" }, h("h2", {}, provider.name), h("div", { className: "row" }, refresh,
-      h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key"), remove)),
+      replace, remove)),
     ending, health, keyForm, problem,
     h("div", { className: "row" }, count), search, models, h("div", { className: "row" }, hint, more));
 }
@@ -1935,7 +1951,7 @@ function personSection({ person, isYou, canManage, canChangeRole }, view, take) 
   const change = (method, end, body) => async () => take(await api(method, path + end, body));
   const button = (label, action, done) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action, done) }, label); return control; };
   const other = person.role === "admin" ? "member" : "admin";
-  return h("section", { className: "section" },
+  return h("section", { className: "section", "data-row": person.id },
     h("div", { className: "head" }, h("h2", {}, person.name + (isYou ? " (you)" : "")), h("span", { className: "quiet" }, roleNames[person.role])),
     status && h("p", { className: "quiet" }, status), problem,
     view.linkFor === person.id && linkPanel(view.link, person),
@@ -2009,7 +2025,7 @@ function usageSection(person, take) {
     run(save, problem, async () => take(await api("PUT", `/admin/people/${person.id}/limit`,
       { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })), "Limit saved.");
   } }, h("label", {}, "Monthly limit, in thousands of tokens", input), save);
-  return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean),
+  return h("section", { className: "section", "data-row": person.id }, h("h2", {}, person.name), meter(person).filter(Boolean),
     person.models.length > 0 && h("details", {}, h("summary", {}, "By model"), h("ul", {}, person.models.map((entry) =>
       h("li", {}, `${friendly(entry.model)} · ${entry.provider}: ${amount(entry.usage.input + entry.usage.output)} in ${messages(entry.usage.messages)}`)))),
     problem, person.canLimit && form);
