@@ -12,7 +12,7 @@ const look = (page) => page.evaluate(() => {
   const edge = parent?.getBoundingClientRect();
   node.dataset.stop ??= document.querySelectorAll("[data-stop]").length;
   return {
-    stop: node.dataset.stop, tag: node.tagName,
+    stop: node.dataset.stop,
     name: (node.getAttribute("aria-label") || [...node.labels ?? []].map((label) => label.textContent).join(" ") || node.textContent).trim(),
     // The message box shows it on the frame around it.
     marked: ring >= 2 || node.matches(".box textarea"),
@@ -25,10 +25,10 @@ const look = (page) => page.evaluate(() => {
 /// The key that goes to the next control. Safari goes to every button only with Option held, unless a Mac's settings say otherwise.
 async function nextKey(person) {
   for (const key of ["Tab", "Alt+Tab"]) {
-    await person.button("New chat").focus();
+    // Two buttons in a row. Safari goes to fields and summaries with either key.
+    await person.button("Files and facts").focus();
     await person.page.keyboard.press(key);
-    await person.page.keyboard.press(key);
-    if (["BUTTON", "SUMMARY"].includes((await look(person.page))?.tag)) return key;
+    if ((await look(person.page))?.name.startsWith("Digests")) return key;
   }
   throw new Error("No key goes to the buttons.");
 }
