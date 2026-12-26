@@ -149,6 +149,13 @@ final class Browser {
     }
 
     /// The IDs of the files and facts this person sees, by title.
+    /// Approves every task as the page would, with what the list says.
+    func approveTasks(days: Int = 30) async throws {
+        for task in try await object(.get, "/api/tasks")["tasks"] as? [[String: Any]] ?? [] {
+            try await call(.post, "/api/tasks/\(task["id"] as? String ?? "")/approval", ["scope": task["scope"] as? String ?? "", "days": days])
+        }
+    }
+
     func files() async throws -> [String: String] {
         let view = try await object(.get, "/api/files")
         let entries = try XCTUnwrap(view["files"] as? [[String: Any]]).compactMap { $0["entry"] as? [String: Any] }

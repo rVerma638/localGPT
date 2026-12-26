@@ -1258,6 +1258,7 @@ const openDigests = () => openPage("digests", "Digests", async () => {
 const runWords = { done: ["Completed", "good"], running: ["In progress", ""], skipped: ["Skipped", "bad"], failed: ["Failed", "bad"], stopped: ["Stopped", ""],
   uncertain: ["Not known", "bad"], deleted: ["Chat deleted", ""] };
 const modelTrouble = { off: "Its model is turned off", removed: "Its model was removed", unknown: "Its model hasn’t answered here with the current key", unavailable: "Its model didn’t work last time", unsupported: "Its model doesn’t work here" };
+const approvalTrouble = { missing: "You haven’t approved it", expired: "Your approval has ended", changed: "It or one of its files changed after you approved it" };
 
 /// Questions that Home asks by itself, and what became of each run. Without any, and while Home can't ask, there is nothing to show.
 async function questionParts() {
@@ -1277,6 +1278,7 @@ async function questionParts() {
         stopped && view.available && !(task.state === "failed" && task.timing.frequency === "once") && h("button", { type: "button", onclick: set(true) }, "Start again"),
         sureButton("Remove", "Remove this question?", problem, async () => take(await api("DELETE", "/tasks/" + task.id)), "Question removed. Its answers are still in your chats."))),
     task.state === "active" && modelTrouble[task.standing] && h("p", { className: "bad" }, `${modelTrouble[task.standing]}, so the next run won’t be sent.`),
+    task.state === "active" && approvalTrouble[task.approval] && h("p", { className: "bad" }, `${approvalTrouble[task.approval]}, so its runs are skipped.`),
     h("details", {}, h("summary", { "aria-label": "What it asks: " + task.name }, "What it asks"), h("p", { className: "asked" }, task.prompt)), problem);
   };
   const runRow = (item) => {

@@ -57,7 +57,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 11
+    private static let version = 12
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -226,6 +226,17 @@ final class HomeStore: @unchecked Sendable {
                     ALTER TABLE task ADD COLUMN budget TEXT NOT NULL DEFAULT '{"tokens":0}';
                     CREATE INDEX usage_task ON usage(account_id, task_id, at);
                     PRAGMA user_version = 11;
+                    """)
+                }
+            }
+            if current < 12 {
+                try db.transaction {
+                    try db.execute("""
+                    CREATE TABLE approval(
+                        task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                        scope TEXT NOT NULL, given INTEGER NOT NULL, expires INTEGER NOT NULL
+                    );
+                    PRAGMA user_version = 12;
                     """)
                 }
             }

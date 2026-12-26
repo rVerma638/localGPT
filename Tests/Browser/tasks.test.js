@@ -28,6 +28,10 @@ workflow("Scheduled questions show what ran, what was skipped and what failed", 
   await add("Every morning", "Good morning", { frequency: "daily", hour: 8, minute: 0 });
   await add("Bins", "Which bins go out?", { frequency: "weekly", weekdays: [2, 5], weeks: 2, hour: 7, minute: 30 });
   await add("Rent", "Is the rent paid?", { frequency: "monthly", day: 31, hour: 9, minute: 0 });
+  await row(owner, "Scheduled questions", "Rent").getByText("You haven’t approved it, so its runs are skipped.").waitFor();
+  for (const { id, name, scope } of (await owner.api("GET", "/tasks")).body.tasks) {
+    if (name !== "Rent") assert.equal((await owner.api("POST", `/tasks/${id}/approval`, { scope, days: 30 })).status, 200);
+  }
   assert.equal((await owner.api("DELETE", "/files/" + file.id)).status, 200);
 
   // The page follows along by itself. What is being read stays as it is.
@@ -42,6 +46,7 @@ workflow("Scheduled questions show what ran, what was skipped and what failed", 
 
   const [, time] = (await row(owner, "Question history", "Morning news").textContent()).match(/For (.*?[AP]M)/);
   assert.ok((await row(owner, "Scheduled questions", "Morning news").textContent()).includes(`Once, ${time}`), "the same time in both lists: " + time);
+  assert.ok(!(await row(owner, "Scheduled questions", "Every morning").textContent()).includes("approved"));
   const daily = row(owner, "Scheduled questions", "Every morning");
   assert.match(await daily.textContent(), /Every day at .*Next: .*Family Large · Stand-in/);
   assert.match(await row(owner, "Scheduled questions", "Bins").textContent(), /Every 2 weeks on Monday, Thursday at 7:30.*Next: /);
