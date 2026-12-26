@@ -130,13 +130,13 @@ public final class Library: Sendable {
     public func sources() throws -> [KnowledgeSource] {
         try db.locked {
             try db.rows("""
-            SELECT s.id, s.kind, s.title, s.fingerprint, o.bytes FROM source s
+            SELECT s.id, s.kind, s.title, s.fingerprint, o.bytes, s.length FROM source s
             JOIN original o ON o.source_id = s.id WHERE s.kind IN ('note', 'fact') ORDER BY s.position
             """) { row in
                 guard let kind = KnowledgeSource.Kind(rawValue: row.text(1)),
                       let text = String(data: row.data(4), encoding: .utf8) else { throw LibraryError.unreadable }
                 return KnowledgeSource(id: try row.uuid(0), kind: kind, title: row.text(2),
-                                       text: text, fingerprint: row.text(3))
+                                       text: text, fingerprint: row.text(3), length: row.int(5))
             }
         }
     }
@@ -333,11 +333,29 @@ enum SearchTerms {
     static func match(_ query: String) -> String? {
         guard query.utf8.count <= Library.queryByteLimit else { return nil }
         var seen = Set<String>()
-        let terms = query.lowercased()
+        let terms = plain(query.lowercased())
             .split { !$0.isLetter && !$0.isNumber && $0 != "-" }
             .map(String.init)
             .filter { $0.contains { $0.isLetter || $0.isNumber } && !commonWords.contains($0) && seen.insert($0).inserted }
         guard !terms.isEmpty else { return nil }
-        return terms.map { "\"\($0)\"" }.joined(separator: " OR ")
+        // A long question has enough whole words, and every spelling costs a lookup.
+        return (terms + terms.filter(isWord).prefix(16).flatMap(spellings)).map { "\"\($0)\"" }.joined(separator: " OR ")
+    }
+
+    private static let joined = [("ffi", "\u{FB03}"), ("ffl", "\u{FB04}"), ("ff", "\u{FB00}"), ("fi", "\u{FB01}"), ("fl", "\u{FB02}")]
+
+    /// The words as someone types them, when they were copied from a PDF or a web page.
+    private static func plain(_ text: String) -> String {
+        joined.reduce(text.replacingOccurrences(of: "\u{AD}", with: "")) { $0.replacingOccurrences(of: $1.1, with: $1.0) }
+    }
+
+    private static func isWord(_ term: String) -> Bool { term.count <= 30 && term.allSatisfy(\.isLetter) }
+
+    /// Other ways a printed page writes a word: with joined letters, or divided over two lines. The index reads the two
+    /// parts of a divided word as two words in a row.
+    private static func spellings(_ word: String) -> [String] {
+        let printed = joined.reduce(word) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+        let divided = word.count < 6 ? [] : (2...word.count - 2).map { "\(word.prefix($0)) \(word.dropFirst($0))" }
+        return (printed == word ? [] : [printed]) + divided
     }
 }

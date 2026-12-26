@@ -47,8 +47,7 @@ public enum FileImport {
         if bytes.count <= KnowledgeSource.byteLimit {
             return .note(try KnowledgeSource(kind: .note, title: title, bytes: bytes))
         }
-        let sections = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .enumerated().map { TextSection(number: $0 + 1, text: String($1)) }
+        let sections = text.textLines.enumerated().map { TextSection(number: $0 + 1, text: String($1)) }
         return .document(document(title: title, format: .text, bytes: bytes, sections: sections,
                                   length: sections.count, unread: 0))
     }

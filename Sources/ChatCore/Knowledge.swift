@@ -13,6 +13,9 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
     public let title: String
     public let text: String
     public let fingerprint: String
+    /// True for a text that was saved when form feeds and Unicode separators still counted as line ends. Its citations
+    /// were numbered that way, so it keeps that until it is added again.
+    private var countsEveryBreak: Bool?
 
     public init(kind: Kind, title: String, bytes: Data) throws {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -30,13 +33,14 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
         fingerprint = SHA256.hash(data: bytes).description
     }
 
-    /// Restores a source that was validated when it was first added.
-    package init(id: UUID, kind: Kind, title: String, text: String, fingerprint: String) {
+    /// Restores a source that was validated when it was first added. `length` is how many lines were counted then.
+    package init(id: UUID, kind: Kind, title: String, text: String, fingerprint: String, length: Int? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
         self.text = text
         self.fingerprint = fingerprint
+        if let length, length != text.textLines.count { countsEveryBreak = true }
     }
 
     /// The same source with new words, so chats that use it follow the correction.
@@ -57,7 +61,14 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
     }
 
     package var lines: [Substring] {
-        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        countsEveryBreak == true ? text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) : text.textLines
+    }
+}
+
+extension String {
+    /// Lines as editors number them. They end at LF, CR or CR LF, and a form feed or Unicode separator is part of its line.
+    package var textLines: [Substring] {
+        split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
     }
 }
 

@@ -9,6 +9,8 @@ enum CitationCorpus {
         let place: Int
         /// What stands there.
         let fact: String
+        /// The heading above it, where that matters.
+        var heading: String?
     }
 
     struct File {
@@ -55,8 +57,8 @@ enum CitationCorpus {
             File(name: "long-line.txt", about: "one line longer than a passage", bytes: text([filler(1), long + "the gate code is Marigold " + long, filler(3)]),
                  questions: [Question(ask: "What is the gate code?", place: 2, fact: "the gate code is Marigold")]),
             File(name: "marked.md", about: "a byte order mark before a heading", bytes: text(headed),
-                 questions: [Question(ask: "When are bulbs planted in the garden?", place: 2, fact: "Bulbs are planted in October."),
-                             Question(ask: "When are hedges cut?", place: 32, fact: "Hedges are cut in Marchmonth.")]),
+                 questions: [Question(ask: "When are bulbs planted in the garden?", place: 2, fact: "Bulbs are planted in October.", heading: "Garden"),
+                             Question(ask: "When are hedges cut?", place: 32, fact: "Hedges are cut in Marchmonth.", heading: "Hedges")]),
             File(name: "ligatures.txt", about: "joined letters, as copied from a PDF", bytes: text(lines(60, [35: "The \u{FB01}replace is swept by the o\u{FB03}ce."])),
                  questions: [Question(ask: "fireplace", place: 35, fact: "is swept by the"), Question(ask: "office", place: 35, fact: "is swept by the")]),
             File(name: "soft-hyphens.txt", about: "invisible hyphens inside words", bytes: text(lines(60, [35: "The war\u{AD}ran\u{AD}ty covers the dishwasher."])),
