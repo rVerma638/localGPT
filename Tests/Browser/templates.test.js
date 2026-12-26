@@ -96,9 +96,9 @@ workflow("Templates fit a small phone", async (home) => {
   assert.ok(Math.abs(files.y - send.y) < 10 && Math.abs(templates.y - send.y) < 10, "one row of buttons");
   await owner.button("Edit " + "A".repeat(60)).click();
   assert.deepEqual(await outside(), []);
-  if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + "/template-dialog.png" });
+  await owner.picture("template-dialog");
   await page.keyboard.press("Escape");
-  if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + "/templates-phone.png" });
+  await owner.picture("templates-phone");
   await use(owner, "AAA").click();
   await eventually("the message fits the window", async () => (await owner.message.boundingBox()).height < 330);
   assert.ok(await owner.button("Send").isVisible());
