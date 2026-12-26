@@ -4,6 +4,21 @@ import XCTest
 @testable import HomeServer
 
 final class ProviderClientTests: XCTestCase {
+    func testOnlyRequestsThatCannotHaveArrivedAreFree() {
+        for code in [URLError.Code.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet] {
+            XCTAssertEqual(ProviderTransport.Receiver.failure(URLError(code)), .connection)
+        }
+        for code in [URLError.Code.timedOut, .networkConnectionLost, .badServerResponse] {
+            XCTAssertEqual(ProviderTransport.Receiver.failure(URLError(code)), .interrupted)
+        }
+        XCTAssertEqual(ProviderTransport.Receiver.failure(nil), .interrupted)
+    }
+
+    func testAbsurdCountsAreCapped() throws {
+        let event = #"{"choices":[],"usage":{"prompt_tokens":9200000000000000000,"completion_tokens":-5}}"#
+        XCTAssertEqual(try client(.compatible).pieces(event), [.usage(TokenUsage(input: 100_000_000, output: 0))])
+    }
+
     private func client(_ kind: Provider.Kind, address: String? = nil) throws -> ProviderClient {
         ProviderClient(provider: Provider(id: UUID(), name: "Test", kind: kind,
                                           address: try ProviderRules.address(address ?? (kind == .compatible ? "https://example.com/v1/" : nil), kind: kind),

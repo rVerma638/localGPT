@@ -2,13 +2,13 @@ import Foundation
 
 /// A problem that is safe to show in the browser. It never carries a key, a prompt or a provider's reply.
 enum HomeError: LocalizedError, Equatable {
-    case signIn, credentials, accessOff, childChat, wait(Int), notAllowed, notYours, setupDone, setupCode
+    case signIn, credentials, accessOff, childChat, monthlyLimit, wait(Int), notAllowed, notYours, setupDone, setupCode
     case invalid(String), missing(String), busy(String), storage
 
     var status: Int {
         switch self {
         case .signIn, .credentials: return 401
-        case .notAllowed, .notYours, .accessOff, .childChat, .setupCode: return 403
+        case .notAllowed, .notYours, .accessOff, .childChat, .monthlyLimit, .setupCode: return 403
         case .wait: return 429
         case .setupDone, .busy: return 409
         case .invalid: return 400
@@ -24,6 +24,7 @@ enum HomeError: LocalizedError, Equatable {
         case .wait(let seconds): return "Too many attempts. Try again in \(seconds) seconds."
         case .accessOff: return "Your access is turned off. Ask the person who runs this home."
         case .childChat: return "Chat isn’t available for child accounts yet."
+        case .monthlyLimit: return "This message would go over your limit for the month, so it wasn’t sent. The person who runs this home can raise the limit."
         case .notAllowed: return "Only an admin can do this."
         case .notYours: return "Only the owner can do this."
         case .setupDone: return "This home already has an owner. Sign in instead."

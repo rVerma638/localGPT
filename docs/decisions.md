@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 017 · Limits, activity and backup
+
+**24 December 2026 · Step 3 except the demo model, on a branch, pending checks on the owner's Mac.**
+
+- **Limits count tokens.** Providers report tokens, not prices, so a limit in money would need prices typed in by hand. A limit is per person and calendar month, on the server's clock. Set one in the provider's account too, because these counts can differ from the bill.
+- **Booked before sending.** The check and an estimate of the question are saved in one transaction before anything is sent. The provider's count replaces the estimate. Without a final count the estimate stands. A request the provider refused costs nothing. A reply that has begun may finish past the limit.
+- **Usage is separate from chats.** It holds amounts, providers and models, never text. Deleting a chat doesn't lower it.
+- **Activity.** Sign-ins and changes to people, providers, limits and codes, kept for a year. Admins see it. It holds names and settings, never messages, keys or links.
+- **One backup file.** It holds copies of the databases as they are, encrypted with the main key, and a sealed list with that key and a digest of every file. A printed code of 125 random bits seals the list. The owner can see the code again with their password. The Keychain isn't copied.
+- **Restoring only fills an empty home.** It needs the setup link from the app, so it can't replace a home in use. Every byte is checked, the files are encrypted again with the new Mac's own key, and the accounts file goes in last. Sessions and links are removed.
+- **Not covered.** Backups are made by hand, not on a schedule. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
+
 ## ADR 016 · Home runs as a background service
 
 **24 December 2026 · First half of step 2b, on a branch, pending checks on the owner's Mac.** Schedules and other devices need a server that doesn't depend on an open app.

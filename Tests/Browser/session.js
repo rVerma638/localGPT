@@ -269,6 +269,21 @@ async function api(session, method, path, body) {
   check('a slow delete removes the right chat', (await listed('A second question')) === 0 && (await listed('A first question')) === 1);
   check('and leaves the open one in view', await page.getByRole('heading', { name: 'A first question' }).isVisible());
 
+  // A backup is being prepared when its owner signs out.
+  await api(owner, 'POST', '/backup/code', { current: passwords.Sam });
+  page = await open();
+  await enter(page, 'Sam');
+  await ready(page);
+  let saved = 0;
+  page.on('download', () => saved++);
+  await button(page, 'Backup').click();
+  held = await hold(page, 'POST', '/backup');
+  await button(page, 'Download a backup').click();
+  await held.waiting;
+  await swap(page);
+  await held.release();
+  check('a backup is not saved after its owner signed out', !saved);
+
   page = await open();
   await page.route(home + 'api/chats', (route) => route.abort());
   await enter(page, 'Sam');

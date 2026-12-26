@@ -168,7 +168,7 @@ final class PeopleTests: HomeTestCase {
             do {
                 _ = try await server.replies.start(person: kim.id, store: chats, chat: nil, prompt: "Too late", client: ProviderClient(provider: chosen),
                                                    model: ProviderModel(id: "small", label: "small", maxOutput: nil), instructions: "",
-                                                   permitted: { throw Ended() }, onTrial: { _ in })
+                                                   bill: ReplyBill(reserve: { _ in throw Ended() }, settle: { _, _ in }), onTrial: { _ in })
                 XCTFail("The reply started.")
             } catch is Ended {}
             let sent = await fake.requests.count
@@ -280,7 +280,7 @@ final class PeopleTests: HomeTestCase {
             try store.db.locked {
                 try store.db.execute("""
                 PRAGMA foreign_keys = OFF;
-                DROP TABLE link;
+                DROP TABLE link; DROP TABLE usage; DROP TABLE allowance; DROP TABLE event;
                 DROP INDEX one_owner;
                 CREATE TABLE newer AS SELECT * FROM account;
                 DROP TABLE account;

@@ -20,6 +20,8 @@ actor ReplyCenter {
         var usage = TokenUsage()
         var watchers: [UUID: AsyncStream<ReplyEvent>.Continuation] = [:]
         var task: Task<Void, Never>?
+        let entry: Int
+        let bill: ReplyBill
     }
 
     private var running: [UUID: Running] = [:]
@@ -32,9 +34,7 @@ actor ReplyCenter {
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
     func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
                model: ProviderModel, instructions: String,
-               permitted: @Sendable () throws -> Void, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
-        // Checked here because stopping a person's replies runs on this actor too, so none can slip in after it.
-        try permitted()
+               bill: ReplyBill, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
         if let id, let earlier = accepted.last(where: { $0.person == person && $0.id == id }) { return try store.chat(earlier.chat) }
         if let existing, running[existing] != nil {
             throw HomeError.busy("Wait for the current reply to finish, or stop it.")
@@ -45,15 +45,25 @@ actor ReplyCenter {
         let history = try existing.map { ChatStore.history(try store.messages(in: $0)) } ?? []
         let request = try client.replyRequest(model: model, messages: history + [Message(role: "user", text: prompt)],
                                               instructions: instructions)
-        let chat = try existing.map(store.chat) ?? store.create(provider: client.provider, model: model.id, prompt: prompt)
-        let reply = try store.begin(prompt, in: chat.id)
+        // Booked here because stopping a person's replies runs on this actor too, so none can slip in after it.
+        let entry = try bill.reserve(request.httpBody?.count ?? 0)
+        let chat: ChatSummary, reply: Int
+        do {
+            chat = try existing.map(store.chat) ?? store.create(provider: client.provider, model: model.id, prompt: prompt)
+            reply = try store.begin(prompt, in: chat.id)
+        } catch {
+            bill.settle(entry, .notServed)
+            throw error
+        }
         if let id { accepted = accepted.suffix(Self.acceptedLimit - 1) + [(person, id, chat.id)] }
-        running[chat.id] = Running(person: person, reply: reply, store: store)
+        running[chat.id] = Running(person: person, reply: reply, store: store, entry: entry, bill: bill)
         running[chat.id]?.task = Task {
+            var served = false
             do {
                 let (status, body, cancel) = try await ProviderTransport.open(request)
                 defer { cancel() }
                 guard status == 200 else { throw ProviderFailure(status: status) }
+                served = true
                 var parser = EventParser()
                 var ending: String?
                 do {
@@ -76,7 +86,8 @@ actor ReplyCenter {
             } catch {
                 let failure = error as? ProviderFailure ?? .interrupted
                 if failure == .model { onTrial(.notFound) }
-                finish(chat.id, reply, .failed, note: failure.localizedDescription)
+                // A connection that broke before an answer may still have delivered the request.
+                finish(chat.id, reply, .failed, note: failure.localizedDescription, served: served || failure == .interrupted)
             }
         }
         return chat
@@ -99,9 +110,10 @@ actor ReplyCenter {
         }
     }
 
-    private func finish(_ chat: UUID, _ reply: Int, _ state: ChatMessage.State, note: String) {
+    private func finish(_ chat: UUID, _ reply: Int, _ state: ChatMessage.State, note: String, served: Bool = true) {
         guard let job = running[chat], job.reply == reply else { return }
         running[chat] = nil
+        job.bill.settle(job.entry, served ? .served(job.usage, bytes: job.text.utf8.count, complete: state == .done) : .notServed)
         var state = state, note = note
         do {
             try job.store.finish(job.reply, text: job.text, state: state, note: note, usage: job.usage)

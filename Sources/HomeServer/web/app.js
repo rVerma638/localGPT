@@ -66,6 +66,19 @@ async function api(method, path, body, headers = session.headers()) {
   return data;
 }
 
+/// Gets a file to save. Like `api`, it gives nothing to a session that has ended.
+async function download(path, options = {}) {
+  const same = session.same();
+  const response = await fetch("/api" + path, { ...options, headers: { ...session.headers(), ...options.headers } })
+    .catch(() => { throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac."); });
+  const file = response.ok ? await response.blob() : null;
+  const data = response.ok ? null : await response.json().catch(() => null);
+  same();
+  if (response.status === 401 && state.account) signedOut();
+  if (!response.ok) throw new Error(data?.error ?? "This couldn’t be loaded.");
+  return file;
+}
+
 const state = { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() };
 
 // Setup and sign-in
@@ -108,6 +121,23 @@ function setUp(code) {
     history.replaceState(null, "", "/");
     await openHome();
   });
+  root.querySelector(".gate > div").append(h("p", { className: "alternative" }, h("button", { type: "button", className: "plain", onclick: () => restore(code) }, "Restore a backup instead")));
+}
+
+/// Fills an empty home from a backup made on this Mac or another one.
+function restore(code) {
+  gate("Restore a backup", "Everyone’s accounts, chats and settings come back as they were. People sign in again with their own passwords. If Home is still on at another Mac, turn it off there first, so the two don’t drift apart.", [
+    field("Backup file", { name: "file", type: "file", accept: ".localgpthome" }),
+    field("Backup code", { name: "paper", autocomplete: "off", autocapitalize: "characters", spellcheck: false }),
+  ], "Restore", async ({ file, paper }) => {
+    const response = await fetch("/api/restore", { method: "POST", body: file,
+      headers: { "Content-Type": "application/octet-stream", "X-Setup-Code": code, "X-Backup-Code": paper.replace(/[^\x20-\x7e]/g, "") } })
+      .catch(() => { throw new Error("The home server stopped answering. Check that localGPT Home is open on the Mac, then try again."); });
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "The backup couldn’t be restored.");
+    history.replaceState(null, "", "/");
+    signIn("The backup is restored. Sign in with the name and password you used before.");
+  });
+  root.querySelector(".gate > div").append(h("p", { className: "alternative" }, h("button", { type: "button", className: "plain", onclick: () => setUp(code) }, "Start a new home instead")));
 }
 
 const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("join");
@@ -168,6 +198,12 @@ function signIn(intro = "Use the name and password for this home.") {
 const managesHome = () => ["owner", "admin"].includes(state.account?.role);
 let frame, list, main;
 
+/// Shows the pages this person's role has a use for.
+function offerPages() {
+  for (const id of ["admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
+  document.querySelector("#backup").hidden = state.account.role !== "owner";
+}
+
 async function openHome() {
   Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map() });
   list = h("div", { className: "list", "aria-label": "Chats" });
@@ -181,12 +217,14 @@ async function openHome() {
       h("div", { className: "foot" },
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
+        h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
+        h("button", { type: "button", id: "backup", className: "plain", onclick: go(openBackup) }, "Backup"),
         h("button", { type: "button", id: "you", className: "plain", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
   main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
-  showManaging();
+  offerPages();
   const turn = opening;
   let chats, models;
   try {
@@ -243,11 +281,9 @@ function drawList(current) {
     type: "button", title: chat.title, "aria-current": String(chat.id === current),
     onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
   }, chat.title)));
-  for (const page of ["admin", "people", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
-  showManaging();
+  for (const page of ["admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  offerPages();
 }
-
-const showManaging = () => { for (const page of ["admin", "people"]) document.getElementById(page).hidden = !managesHome(); };
 
 /// Brings an open page up to date after someone else changed a role or turned off access.
 let looking = false, refreshPage = null;
@@ -259,10 +295,10 @@ async function lookAgain() {
     await checkAccount();
     if (turn !== opening || state.account?.id !== id) return;
     if (state.account.role === role) { await refreshPage?.(turn); return; }
-    showManaging();
+    offerPages();
     const page = frame.querySelector(".foot [aria-current=true]")?.id;
     if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
-    else if (page && page !== "you" && !managesHome()) openChat(null);
+    else if (page && document.getElementById(page).hidden) openChat(null);
     else await refreshPage?.(turn);
   } catch { /* The server isn't answering. The next action says so. */ } finally { looking = false; }
 }
@@ -962,6 +998,96 @@ function inviteSection(canInviteAdmins, take) {
   return h("section", { className: "section" }, h("h2", {}, "Invite someone"), form);
 }
 
+// Usage
+
+/// Providers count in tokens. A thousand is about 750 English words.
+const amount = (tokens) => tokens.toLocaleString(undefined, { notation: tokens >= 10000 ? "compact" : "standard", maximumFractionDigits: 1 }) + " tokens";
+const messages = (count) => count.toLocaleString() + (count === 1 ? " message" : " messages");
+
+function meter({ used, limit }) {
+  const total = used.input + used.output;
+  return [h("p", {}, `${amount(total)} in ${messages(used.messages)}` + (limit === undefined ? "" : `, of ${amount(limit)} allowed`)),
+    limit !== undefined && h("progress", { max: Math.max(limit, 1), value: limit ? Math.min(total, limit) : 1, "aria-label": "Share of the monthly limit" })];
+}
+
+const openUsage = () => openPage("usage", "Usage and activity", async () => {
+  let [view, events] = await Promise.all([api("GET", "/admin/usage"), api("GET", "/admin/activity")]);
+  const people = h("div", {});
+  const draw = () => people.replaceChildren(...view.people.map((person) => usageSection(person, (next) => { view = next; draw(); })));
+  draw();
+  return [h("p", { className: "quiet" }, `Since ${new Date(view.month).toLocaleDateString(undefined, { day: "numeric", month: "long" })}. Providers charge by the token, and 1,000 tokens are about 750 English words. This page shows amounts, never messages.`),
+    people, h("section", { className: "section" }, h("h2", {}, "Activity"),
+      h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
+        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))))))];
+});
+
+function usageSection(person, take) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const input = h("input", { type: "number", min: 0, step: "any", inputMode: "decimal", value: person.limit === undefined ? "" : person.limit / 1000, placeholder: "No limit" });
+  const save = h("button", { type: "submit" }, "Save limit");
+  const form = h("form", { className: "limit", onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => take(await api("PUT", `/admin/people/${person.id}/limit`,
+      { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })));
+  } }, h("label", {}, "Monthly limit, in thousands of tokens", input), save);
+  return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean),
+    person.models.length > 0 && h("details", {}, h("summary", {}, "By model"), h("ul", {}, person.models.map((entry) =>
+      h("li", {}, `${friendly(entry.model)} · ${entry.provider}: ${amount(entry.usage.input + entry.usage.output)} in ${messages(entry.usage.messages)}`)))),
+    problem, person.canLimit && form);
+}
+
+const sentences = {
+  setUp: () => "set up this home", signedIn: () => "signed in", joined: () => "joined",
+  invited: (who, role) => `invited ${who} as ${role === "admin" ? "an admin" : "a member"}`, linkMade: (who) => `made a new link for ${who}`,
+  invitationCancelled: (who) => `cancelled ${who}’s invitation`, passwordReplaced: () => "set a new password with a link", passwordChanged: () => "changed their password",
+  accessOff: (who) => `turned off ${who}’s access`, accessOn: (who) => `turned on ${who}’s access`, roleChanged: (who, role) => `made ${who} ${role === "admin" ? "an admin" : "a member"}`,
+  limitChanged: (who, tokens) => tokens === "" ? `removed ${who}’s monthly limit` : `set ${who}’s monthly limit to ${amount(Number(tokens))}`,
+  backupCodeShown: (_, detail) => detail ? "made a new backup code" : "looked at the backup code", backupMade: () => "downloaded a backup", restored: () => "restored this home from a backup",
+  recoveryCodeMade: () => "made a recovery code", tookOver: () => "became the owner with the recovery code",
+  providerAdded: (name) => `added ${name}`, providerRemoved: (name) => `removed ${name}`, providerRenamed: (name, old) => `renamed ${old} to ${name}`,
+  keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
+  modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
+};
+const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;
+
+// Backup
+
+const openBackup = () => openPage("backup", "Backup", async () => {
+  const backup = await api("GET", "/backup");
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const last = h("p", { className: "quiet", role: "status" });
+  const drawLast = (date) => { last.textContent = date ? "Last downloaded " + new Date(date).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) + "." : "No backup has been downloaded yet."; };
+  drawLast(backup.last);
+  const save = h("button", { type: "button", className: "main", disabled: !backup.hasCode, "data-busy": "Preparing…", onclick: () => run(save, problem, async () => {
+    const file = await download("/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const link = h("a", { href: URL.createObjectURL(file), download: `localGPT Home ${new Date().toLocaleDateString("sv")}.localgpthome` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    drawLast(new Date());
+  }) }, "Download a backup");
+
+  const trouble = h("p", { className: "bad", role: "alert", hidden: true });
+  const paper = h("div", {});
+  const show = h("button", { type: "submit" }, backup.hasCode ? "Show the code" : "Make a backup code");
+  const password = field("Current password", { name: "current", type: "password", autocomplete: "current-password" });
+  const ask = async (replace) => {
+    const { code } = await api("POST", "/backup/code", { current: password.lastChild.value, replace });
+    password.lastChild.value = "";
+    save.disabled = false;
+    paper.replaceChildren(h("div", { className: "panel paper" }, h("h3", {}, "localGPT Home backup code"), h("p", { className: "recovery" }, code),
+      h("p", {}, "A backup file opens only with this code. To restore, open localGPT Home on a Mac where it hasn’t been set up, choose Restore a backup, and enter it. Keep this page apart from the backup files."),
+      h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: () => print() }, "Print"))));
+  };
+  const change = sureButton("Make a new code", "Later backups will need a new page?", trouble, () => ask(true));
+  change.hidden = !backup.hasCode;
+  const form = h("form", { onsubmit: (event) => { event.preventDefault(); run(show, trouble, () => ask(false)); } }, password, trouble, h("div", { className: "row" }, show, change));
+  return [h("section", { className: "section" }, h("h2", {}, "1. Backup code"),
+    h("p", { className: "quiet" }, "One code opens your backups, on this Mac or a new one. Print it. Without it, a backup can’t be opened by anyone. A new code doesn’t change earlier backups, which keep the old one."), form, paper),
+    h("section", { className: "section" }, h("h2", {}, "2. Backup file"),
+      h("p", { className: "quiet" }, "It holds everyone’s accounts, chats and settings, and the providers’ keys, all encrypted. Save it somewhere other than this Mac, such as an external drive."),
+      problem, h("div", { className: "row" }, save), last)];
+});
+
 const openYou = () => openPage("you", "Your account", async () => {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const done = h("span", { className: "quiet", role: "status" });
@@ -985,6 +1111,8 @@ const openYou = () => openPage("you", "Your account", async () => {
     ended.textContent = "Done. Only this browser is signed in.";
   }) }, "Sign out other browsers");
   return [h("section", { className: "section" }, h("h2", {}, state.account.name), h("p", { className: "quiet" }, roleNames[state.account.role]), form),
+    h("section", { className: "section" }, h("h2", {}, "This month"), meter(await api("GET", "/usage")).filter(Boolean),
+      h("p", { className: "quiet" }, "Admins can see how much you use and when you sign in. They have no page that shows what you write.")),
     h("section", { className: "section" }, trouble, h("div", { className: "row" }, others, ended)),
     state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
     state.account.role === "admin" && takeOverSection()].filter(Boolean);

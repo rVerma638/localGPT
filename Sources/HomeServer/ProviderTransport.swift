@@ -36,7 +36,7 @@ enum ProviderTransport {
         return data
     }
 
-    private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private let lock = NSLock()
         private var waiting: CheckedContinuation<Reply, Error>?
         private let body: AsyncThrowingStream<Data, Error>
@@ -52,6 +52,17 @@ enum ProviderTransport {
                 lock.withLock { waiting = continuation }
                 task.resume()
             }
+        }
+
+        /// Only errors that come before a request can be delivered count as not connected. After a timeout or a lost
+        /// connection, the provider may have the request and may charge for it.
+        static func failure(_ error: Error?) -> ProviderFailure {
+            let before: Set<URLError.Code> = [.badURL, .unsupportedURL, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+                                              .notConnectedToInternet, .secureConnectionFailed, .serverCertificateUntrusted,
+                                              .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+                                              .serverCertificateHasUnknownRoot, .clientCertificateRejected]
+            guard let code = (error as? URLError)?.code, before.contains(code) else { return .interrupted }
+            return .connection
         }
 
         private func takeWaiting() -> CheckedContinuation<Reply, Error>? {
@@ -79,7 +90,7 @@ enum ProviderTransport {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             // The underlying error can name the full address, so it stops here.
-            takeWaiting()?.resume(throwing: ProviderFailure.connection)
+            takeWaiting()?.resume(throwing: Self.failure(error))
             output.finish(throwing: error == nil ? nil : ProviderFailure.interrupted)
         }
     }

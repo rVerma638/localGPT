@@ -55,11 +55,11 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 3
+    private static let version = 4
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
-    private let folder: URL
-    private let mainKey: SymmetricKey
+    let folder: URL
+    let mainKey: SymmetricKey
     let db: CipherDatabase
     private let lock = NSLock()
     private var opened: [UUID: ChatStore] = [:]
@@ -76,10 +76,15 @@ final class HomeStore: @unchecked Sendable {
 
     static let file = "home.v1.db"
 
-    private static func open(_ file: URL, key: SymmetricKey, purpose: String) throws -> CipherDatabase {
-        let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, info: Data("localGPT/home/v1/\(purpose)".utf8),
-                                             outputByteCount: 32)
-        let database = try CipherDatabase(file: file, key: derived.withUnsafeBytes { Data($0) })
+    static func derived(_ key: SymmetricKey, _ purpose: String) -> Data {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: key, info: Data("localGPT/home/v1/\(purpose)".utf8), outputByteCount: 32)
+            .withUnsafeBytes { Data($0) }
+    }
+
+    static func chatFile(_ person: UUID) -> String { "chats-\(person.uuidString.lowercased()).v1.db" }
+
+    static func open(_ file: URL, key: SymmetricKey, purpose: String) throws -> CipherDatabase {
+        let database = try CipherDatabase(file: file, key: derived(key, purpose))
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         return database
     }
@@ -119,6 +124,26 @@ final class HomeStore: @unchecked Sendable {
                         expires INTEGER NOT NULL
                     );
                     PRAGMA user_version = 3;
+                    """)
+                }
+            }
+            if current < 4 {
+                try db.transaction {
+                    try db.execute("""
+                    CREATE TABLE usage(
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE, at INTEGER NOT NULL,
+                        provider TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL
+                    );
+                    CREATE INDEX usage_month ON usage(account_id, at);
+                    CREATE TABLE allowance(
+                        account_id TEXT PRIMARY KEY NOT NULL REFERENCES account(id) ON DELETE CASCADE, tokens INTEGER NOT NULL
+                    );
+                    CREATE TABLE event(
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
+                        subject TEXT NOT NULL, detail TEXT NOT NULL
+                    );
+                    PRAGMA user_version = 4;
                     """)
                 }
             }
@@ -170,7 +195,9 @@ final class HomeStore: @unchecked Sendable {
         try db.locked {
             try db.transaction {
                 guard try db.rows("SELECT 1 FROM account", read: { _ in true }).isEmpty else { throw HomeError.setupDone }
-                return try insert(name: name, role: .owner, status: .active, password: password)
+                let owner = try insert(name: name, role: .owner, status: .active, password: password)
+                try note(.setUp, by: owner)
+                return owner
             }
         }
     }
@@ -373,7 +400,7 @@ final class HomeStore: @unchecked Sendable {
         defer { lock.unlock() }
         if let store = opened[account.id] { return store }
         let name = account.id.uuidString.lowercased()
-        let store = try ChatStore(Self.open(folder.appendingPathComponent("chats-\(name).v1.db"), key: mainKey,
+        let store = try ChatStore(Self.open(folder.appendingPathComponent(Self.chatFile(account.id)), key: mainKey,
                                             purpose: "chats/\(name)"))
         opened[account.id] = store
         return store

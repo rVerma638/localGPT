@@ -28,7 +28,7 @@ final class ChatStore: Sendable {
     private static let version = 1
     static let missing = HomeError.missing("This chat has been deleted.")
 
-    private let db: CipherDatabase
+    let db: CipherDatabase
 
     init(_ db: CipherDatabase) throws {
         self.db = db

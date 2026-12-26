@@ -451,7 +451,7 @@ final class HomeServerTests: HomeTestCase {
         XCTAssertEqual(files.count, 2)
         for file in files {
             let bytes = try Data(contentsOf: file)
-            for text in [secret, "please fail", "Sam", "SQLite format"] {
+            for text in [secret, "please fail", "small", "SQLite format"] {
                 XCTAssertNil(bytes.range(of: Data(text.utf8)), "\(text) is readable in \(file.lastPathComponent)")
             }
         }

@@ -10,7 +10,8 @@ import Logging
 public final class HomeServer: Sendable {
     public static let defaultPort = 8470
 
-    let store: HomeStore
+    private let current: CurrentStore
+    var store: HomeStore { current.store }
     let replies = ReplyCenter()
     let signIns = SignInGuard()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
@@ -20,6 +21,8 @@ public final class HomeServer: Sendable {
     /// It is worth nothing once there is an owner.
     let setupCode: String
     private let presenceKey: SymmetricKey
+    let folder: URL
+    private let mainKey: Data
     private let build: String
     private let port: Int
     /// Held for as long as this object lives.
@@ -29,12 +32,16 @@ public final class HomeServer: Sendable {
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: try await FolderLock(folder))
+        let lock = try await FolderLock(folder)
+        HomeStore.clearScratch(in: folder)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock)
     }
 
     init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil) throws {
         self.lock = lock
-        store = try HomeStore(folder: folder, key: key)
+        self.folder = folder
+        current = CurrentStore(try HomeStore(folder: folder, key: key))
+        mainKey = key
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
         self.build = build
@@ -91,9 +98,20 @@ public final class HomeServer: Sendable {
         addPages(to: router)
         addAccounts(to: router)
         addPeople(to: router)
+        addLedger(to: router)
         addProviders(to: router)
+        addBackup(to: router)
         addChats(to: router)
         return router
+    }
+
+    func checkSetupCode(_ code: String) throws {
+        guard SymmetricKey(data: Data(code.utf8)) == SymmetricKey(data: Data(setupCode.utf8)) else { throw HomeError.setupCode }
+    }
+
+    /// Takes the backup's data in place of an empty home. Fails if someone has set it up meanwhile.
+    func replaceStore(with backup: URL, code: String) throws {
+        try current.replace { try HomeStore.prepareRestore(backup, code: code, in: folder, key: mainKey) }
     }
 
     // MARK: Pages
@@ -180,12 +198,10 @@ public final class HomeServer: Sendable {
         router.post("/api/setup") { request, _ in
             let form = try await Self.body(Setup.self, request)
             guard try !self.store.hasOwner() else { throw HomeError.setupDone }
-            guard SymmetricKey(data: Data(form.code.utf8)) == SymmetricKey(data: Data(self.setupCode.utf8)) else {
-                throw HomeError.setupCode
-            }
+            try self.checkSetupCode(form.code)
             let name = try ProviderRules.name(form.name)
             let password = try Self.newPassword(form.password)
-            return try self.signedIn(try self.store.createOwner(name: name, password: password), password: password)
+            return try self.signedIn(try self.current.createOwner(name: name, password: password), password: password)
         }
 
         struct SignIn: Decodable {
@@ -203,7 +219,9 @@ public final class HomeServer: Sendable {
             guard try hash.matches(form.password), let found else { throw HomeError.credentials }
             await self.signIns.succeeded(name)
             guard found.status == .active else { throw HomeError.accessOff }
-            return try self.signedIn(found.account, password: hash)
+            let response = try self.signedIn(found.account, password: hash)
+            try self.store.record(.signedIn, by: found.account)
+            return response
         }
         router.delete("/api/session") { request, _ in
             if let token = Self.session(request) { try self.store.endSession(token) }
@@ -252,8 +270,9 @@ public final class HomeServer: Sendable {
                                     address: address, key: try ProviderRules.key(form.key, address: address))
             // Nothing is saved until the provider has answered.
             let models = try await self.listModels(provider)
-            _ = try self.admin(request)
+            let actor = try self.admin(request)
             try self.store.add(provider)
+            try self.store.record(.providerAdded, by: actor, provider.name)
             try self.store.refresh(models, of: provider.id)
             return try Self.json(try self.view(provider))
         }
@@ -276,17 +295,21 @@ public final class HomeServer: Sendable {
                                     key: try form.key.map { try ProviderRules.key($0, address: old.address) } ?? old.key)
             if provider.key != old.key {
                 let models = try await self.listModels(provider)
-                _ = try self.admin(request)
+                let actor = try self.admin(request)
                 try self.store.replace(old, with: provider)
+                try self.store.record(.keyReplaced, by: actor, provider.name)
                 try self.store.refresh(models, of: provider.id)
             } else {
                 try self.store.replace(old, with: provider)
+                try self.store.record(.providerRenamed, by: try self.admin(request), provider.name, old.name)
             }
             return try Self.json(try self.view(provider))
         }
         router.delete("/api/admin/providers/:id") { request, context in
-            _ = try self.admin(request)
-            try self.store.deleteProvider(try Self.id(context))
+            let actor = try self.admin(request)
+            let provider = try self.store.provider(try Self.id(context))
+            try self.store.deleteProvider(provider.id)
+            try self.store.record(.providerRemoved, by: actor, provider.name)
             return Response(status: .noContent)
         }
         router.post("/api/admin/providers/:id/refresh") { request, context in
@@ -309,6 +332,7 @@ public final class HomeServer: Sendable {
                 throw HomeError.invalid("This model isn’t made for chat, so it can’t be turned on.")
             }
             try self.store.setModel(form.model, enabled: form.enabled, of: provider.id)
+            try self.store.record(form.enabled ? .modelOn : .modelOff, by: try self.admin(request), form.model, provider.name)
             return try Self.json(try self.view(provider))
         }
 
@@ -326,6 +350,7 @@ public final class HomeServer: Sendable {
                 throw HomeError.invalid("Keep the instructions under \(ChatInstructions.byteLimit) characters.")
             }
             try self.store.setInstructions(form.text)
+            try self.store.record(.instructionsChanged, by: try self.admin(request))
             return try Self.json(form)
         }
     }
@@ -338,6 +363,8 @@ public final class HomeServer: Sendable {
             throw HomeError.invalid("The provider didn’t accept this key. Check that you copied all of it.")
         } catch ProviderFailure.model {
             throw HomeError.invalid("The provider has no model list at this address. Check the web address.")
+        } catch ProviderFailure.interrupted {
+            throw HomeError.invalid("The provider didn’t finish answering. Try again in a moment.")
         } catch let failure as ProviderFailure {
             throw HomeError.invalid(failure.localizedDescription)
         }
@@ -425,8 +452,7 @@ public final class HomeServer: Sendable {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    // The form may have taken a while to arrive, and access can end in the meantime.
-                    permitted: { guard try self.account(request).role.canChat else { throw HomeError.childChat } },
+                    bill: self.bill(request, account, provider: chosen, model: choice.id),
                     onTrial: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
@@ -493,6 +519,42 @@ public final class HomeServer: Sendable {
     }
 }
 
+private final class CurrentStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: HomeStore
+    private var restoring = false
+
+    init(_ store: HomeStore) { held = store }
+
+    var store: HomeStore {
+        lock.lock()
+        defer { lock.unlock() }
+        return held
+    }
+
+    /// Refused while a backup is being restored, so neither can undo the other.
+    func createOwner(name: String, password: PasswordHash) throws -> Account {
+        try lock.withLock {
+            guard !restoring else { throw Self.busy }
+            return try held.createOwner(name: name, password: password)
+        }
+    }
+
+    /// The slow part runs without the lock, so the server goes on answering meanwhile.
+    func replace(_ prepare: () throws -> PreparedRestore) throws {
+        try lock.withLock {
+            guard !restoring else { throw Self.busy }
+            guard try !held.hasOwner() else { throw HomeError.setupDone }
+            restoring = true
+        }
+        defer { lock.withLock { restoring = false } }
+        let prepared = try prepare()
+        try lock.withLock { held = try prepared.install() }
+    }
+
+    private static let busy = HomeError.busy("A backup is being restored. Wait for it to finish.")
+}
+
 /// Turns away other websites that try to reach this server through the browser, sets the page's security
 /// rules, and keeps internal error details out of replies.
 struct LocalOnly: RouterMiddleware {
@@ -514,7 +576,9 @@ struct LocalOnly: RouterMiddleware {
         guard request.method != .get, request.method != .head else { return }
         guard request.headers[.origin] == "http://" + authority else { throw HomeError.notAllowed }
         if request.method != .delete {
-            guard request.headers[.contentType]?.hasPrefix("application/json") == true else { throw HomeError.notAllowed }
+            // Neither type can be sent by another site's plain form.
+            let type = request.headers[.contentType] ?? ""
+            guard type.hasPrefix("application/json") || type == "application/octet-stream" else { throw HomeError.notAllowed }
         }
     }
 
