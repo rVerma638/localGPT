@@ -103,6 +103,53 @@ final class DigestTests: HomeTestCase {
         XCTAssertThrowsError(try store.setSchedule(id, active: true, of: UUID()))
     }
 
+    func testAChangedDigestIsUsedByItsNextRun() throws {
+        let (store, person, file, digest) = try start()
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        try store.runDue(now: at(1))
+        let other = try KnowledgeSource(kind: .note, title: "Trip.md", bytes: Data("- [ ] pack\n".utf8))
+        try store.library(of: person).add(other)
+        XCTAssertThrowsError(try store.changeDigest(digest, name: "Theirs", files: [file], of: UUID()))
+        try store.changeDigest(digest, name: "Trip", files: [other.id], of: person)
+        // The text it used to cover no longer matters.
+        try store.library(of: person).delete(file)
+        try store.runDue(now: at(25))
+        let runs = try store.runs(of: person)
+        XCTAssertEqual(runs.map(\.name), ["Trip", "Week"])
+        XCTAssertEqual(runs[0].citations.map(\.sourceID), [other.id])
+        XCTAssertEqual(runs[0].problem, "")
+        XCTAssertEqual(try store.schedules(of: person)[0].next(now: at(25)), at(49))
+    }
+
+    func testEditingADigestRestartsSchedulesThatLostAFile() throws {
+        let (store, person, file, digest) = try start()
+        let other = try KnowledgeSource(kind: .note, title: "Trip.md", bytes: Data("- [ ] pack\n".utf8))
+        try store.library(of: person).add(other)
+        try store.addDigest("Other", files: [file], for: person)
+        let second = try XCTUnwrap(try store.digests(of: person).last?.id)
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        try store.addSchedule(.once(at: at(1), zoneID: "UTC"), for: digest, of: person, now: noon)
+        try store.addSchedule(daily(14), for: digest, of: person, now: noon)
+        try store.addSchedule(daily(13), for: second, of: person, now: noon)
+        try store.setSchedule(try store.schedules(of: person)[2].id, active: false, of: person, now: noon)
+        try store.library(of: person).delete(file)
+        try store.runDue(now: at(1))
+        XCTAssertEqual(try store.schedules(of: person).map(\.state), [.failed, .failed, .stopped, .failed])
+
+        try store.changeDigest(digest, name: "Trip", files: [other.id], of: person, now: at(2))
+        // The single run has passed, the owner stopped the third, and the last belongs to a digest that wasn't edited.
+        XCTAssertEqual(try store.schedules(of: person).map(\.state), [.active, .failed, .stopped, .failed])
+        XCTAssertEqual(try store.schedules(of: person)[0].next(now: at(2)), at(25), "the slot that failed is not made up for")
+        let before = try store.runs(of: person).count
+        try store.runDue(now: at(2.1))
+        XCTAssertEqual(try store.runs(of: person).count, before)
+        try store.runDue(now: at(25))
+        let runs = try store.runs(of: person)
+        XCTAssertEqual(runs.count, before + 1)
+        XCTAssertEqual(runs[0].citations.map(\.sourceID), [other.id])
+        XCTAssertEqual(runs[0].problem, "")
+    }
+
     func testARestoredHomeStartsWithSchedulesPaused() throws {
         let (store, person, _, digest) = try start()
         try store.addSchedule(daily(13), for: digest, of: person, now: noon)
@@ -162,7 +209,15 @@ final class DigestTests: HomeTestCase {
             try await kim.call(.post, "/api/digests", ["name": "None", "files": [String]()], expect: 400)
             let made = try await kim.object(.post, "/api/digests", ["name": "Week", "files": [file]])
             let digest = try XCTUnwrap((made["digests"] as? [[String: Any]])?.first?["id"] as? String)
-            let path = "/api/digests/\(digest)/schedules"
+            let theirs = "/api/digests/\(digest)"
+            try await owner.add("Owner.md", Data(self.list.utf8))
+            let owned = try await owner.files()
+            try await owner.call(.put, theirs, ["name": "Mine", "files": [try XCTUnwrap(owned["Owner.md"])]], expect: 404)
+            try await kim.call(.put, theirs, ["name": "Week", "files": [try XCTUnwrap(owned["Owner.md"])]], expect: 404)
+            try await kim.call(.put, theirs, ["name": "Week", "files": [String]()], expect: 400)
+            let changed = try await kim.object(.put, theirs, ["name": "This week", "files": [file]])
+            XCTAssertEqual((changed["digests"] as? [[String: Any]])?.map { $0["name"] as? String }, ["This week"])
+            let path = theirs + "/schedules"
             for bad in [["frequency": "daily", "zone": "UTC"], ["frequency": "daily", "zone": "Nowhere", "hour": 8, "minute": 0],
                         ["frequency": "once", "zone": "UTC", "at": 1000], ["frequency": "weekly", "zone": "UTC", "hour": 8, "minute": 0, "weekday": 9]] as [[String: Any]] {
                 try await kim.call(.post, path, bad, expect: 400)

@@ -240,12 +240,19 @@ extension HomeServer {
             return Response(status: .ok, headers: [.contentType: "image/png"], body: .init(byteBuffer: ByteBuffer(bytes: picture)))
         }
 
-        struct Search: Decodable { let text: String }
+        struct Search: Decodable {
+            let text: String
+            /// Everything this person may read, when missing.
+            let files: [UUID]?
+        }
         router.post("/api/files/search") { request, _ in
             let form = try await Self.body(Search.self, request)
             let person = try self.reader(request)
             guard form.text.utf8.count <= Library.queryByteLimit else { throw HomeError.invalid("Search for fewer words.") }
-            let shelves = try self.shelves(of: person).map { Shelf($0.library, Set(try $0.library.entries().map(\.id))) }
+            let shelves = try self.shelves(of: person).map { shelf in
+                let ids = Set(try shelf.library.entries().map(\.id))
+                return Shelf(shelf.library, form.files.map(ids.intersection) ?? ids)
+            }
             return try Self.json(try Evidence.search(form.text, in: shelves, limit: 20).map(PassageView.init))
         }
     }

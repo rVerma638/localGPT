@@ -97,6 +97,7 @@ bash scripts/build-app.sh
 open .build/localGPT.app
 bash scripts/build-home.sh  # localGPT Home, the family server
 node Tests/Browser/access.js "<setup link>"  # page checks on an empty Home, needs Playwright
+node Tests/Browser/choices.js "<setup link>"  # the same for files and digests
 node Tests/Browser/session.js "<setup link>"  # late answers after another person signs in, also on an empty Home
 ```
 

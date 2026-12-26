@@ -1014,7 +1014,7 @@ const openDigests = () => openPage("digests", "Digests", async () => {
   const draw = () => {
     redraw(results, view.runs, () => [list(view.runs.map((run) => runRow(run, take)), "No results yet. They appear here after a digest runs.")]);
     redraw(schedules, [view.schedules, view.digests.length > 0], () => [list(view.schedules.map((schedule) => scheduleRow(schedule, take)), view.digests.length ? "Nothing is scheduled. Choose Schedule beside a digest below." : "Nothing is scheduled.")]);
-    redraw(digests, [view.digests, view.files.length > 0], () => [list(view.digests.map((digest) => digestRow(digest, take)), view.files.length ? "No digests yet. Make one below." : "Digests are made from your text files, and there are none yet.")]);
+    redraw(digests, [view.digests, view.files], () => [list(view.digests.map((digest) => digestRow(digest, view.files, take)), view.files.length ? "No digests yet. Make one below." : "Digests are made from your text files, and there are none yet.")]);
   };
   const drawForm = () => redraw(adding, view.files, () => view.files.length ? [digestForm(view.files, (next) => { shown.delete(adding); take(next); })]
     : [h("div", { className: "row" }, h("button", { type: "button", onclick: openFiles }, "Add a text file"))]);
@@ -1060,7 +1060,7 @@ function scheduleRow(schedule, take) {
       sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem);
 }
 
-function digestRow(digest, take) {
+function digestRow(digest, files, take) {
   const problem = rowProblem();
   const row = h("li", {}, h("div", { className: "head" },
     h("div", {}, h("strong", {}, digest.name), h("small", {}, [...digest.files.map(({ entry }) => entry.title), digest.missing > 0 && `${digest.missing} removed`].filter(Boolean).join(", "))),
@@ -1068,6 +1068,7 @@ function digestRow(digest, take) {
       ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {})), "Done. The result is at the top.") }, "Run now"),
         h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(scheduleForm(digest, take)); } }, "Schedule"),
         h("button", { type: "button", onclick: () => { state.asking = new Set(digest.files.map(({ entry }) => entry.id)); openChat(null); } }, "Ask")],
+      files.length > 0 && h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(digestForm(files, take, digest)); } }, "Edit"),
       sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id)), "Digest removed."))), problem);
   return row;
 }
@@ -1104,18 +1105,23 @@ function scheduleForm(digest, take) {
   return form;
 }
 
-function digestForm(files, take) {
+/// Makes a digest, or changes `old`.
+function digestForm(files, take, old) {
   const problem = rowProblem();
-  const save = h("button", { type: "submit", className: "main" }, "Save digest");
-  const form = h("form", { onsubmit: (event) => {
+  const save = h("button", { type: "submit", className: "main" }, old ? "Save changes" : "Save digest");
+  const covered = new Set(old?.files.map(({ entry }) => entry.id));
+  const form = h("form", { className: old ? "panel" : "", onsubmit: (event) => {
     event.preventDefault();
     run(save, problem, async () => {
       const data = new FormData(form);
-      take(await api("POST", "/digests", { name: data.get("name"), files: data.getAll("file") }));
-    }, "Digest saved.");
-  } }, field("Name", { name: "name", maxLength: 60 }),
-  h("fieldset", {}, h("legend", {}, "Texts to cover, up to 4"), h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id }),
-    h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))), problem, h("div", { className: "row" }, save));
+      take(await api(old ? "PUT" : "POST", old ? "/digests/" + old.id : "/digests", { name: data.get("name"), files: data.getAll("file") }));
+      // Saved without a change, the row isn't drawn again.
+      if (old) form.remove();
+    }, old ? "Digest changed." : "Digest saved.");
+  } }, field("Name", { name: "name", maxLength: 60, value: old?.name ?? "" }),
+  h("fieldset", {}, h("legend", {}, "Texts to cover, up to 4"), h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id, checked: covered.has(entry.id) }),
+    h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))), problem,
+  h("div", { className: "row" }, save, old && h("button", { type: "button", onclick: () => form.remove() }, "Cancel")));
   return form;
 }
 
@@ -1132,9 +1138,10 @@ function pagePicture(id, page) {
 
 const openFiles = () => openPage("files", "Files and facts", async () => {
   let view = await api("GET", "/files");
-  const own = h("div", {}), shared = h("div", {});
+  const own = h("div", {}), shared = h("div", {}), search = searchSection();
   const take = (next) => { view = next; draw(); };
   const draw = () => {
+    search.offer(view.files);
     for (const [holder, isShared] of [[own, false], [shared, true]]) {
       const items = view.files.filter((file) => file.shared === isShared);
       holder.replaceChildren(items.length ? h("ul", { className: "files" }, items.map((file) => fileRow(file, !isShared || view.canShare, take)))
@@ -1144,7 +1151,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
   draw();
   return [h("p", { className: "quiet" }, "Ask about these in a new chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
       + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
-    searchSection(), uploadSection(view.canShare, take),
+    search.form, uploadSection(view.canShare, take),
     h("section", { className: "section" }, h("h2", {}, "Yours"), own), h("section", { className: "section" }, h("h2", {}, "Shared with everyone"), shared),
     factSection(view.canShare, take)];
 });
@@ -1191,7 +1198,7 @@ function factSection(canShare, take) {
 function uploadSection(canShare, take) {
   const results = h("ul", { className: "results" });
   const share = shareChoice(canShare);
-  const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.json,.log,text/*,application/pdf", onchange: async () => {
+  const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf", onchange: async () => {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
     input.disabled = true;
     results.replaceChildren();
@@ -1225,16 +1232,36 @@ function searchSection() {
   const results = h("div", { role: "status" });
   const button = h("button", { type: "submit", "data-busy": "Searching…" }, "Search");
   const input = h("input", { type: "search", name: "text", required: true, maxLength: 500, "aria-label": "Search files and facts", placeholder: "Search files and facts" });
-  return h("form", { className: "search", onsubmit: (event) => {
+  const chosen = new Set();
+  const summary = h("summary", {}), choices = h("ul", { className: "models" });
+  const ask = h("button", { type: "button", onclick: () => { state.asking = new Set(chosen); openChat(null); } }, "Ask about these");
+  const label = () => {
+    summary.textContent = chosen.size ? `Only in ${count(chosen.size, "chosen file")}` : "Choose which to search or ask about";
+    ask.hidden = !chosen.size;
+  };
+  const scope = h("details", {}, summary, choices, ask);
+  const offer = (files) => {
+    for (const id of chosen) if (!files.some(({ entry }) => entry.id === id)) chosen.delete(id);
+    scope.hidden = !files.length;
+    choices.replaceChildren(...files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", checked: chosen.has(entry.id), onchange: (event) => {
+      if (event.target.checked) chosen.add(entry.id); else chosen.delete(entry.id);
+      // Earlier results came from another choice.
+      results.replaceChildren();
+      label();
+    } }), h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))));
+    label();
+  };
+  const form = h("form", { className: "search", onsubmit: (event) => {
     event.preventDefault();
     run(button, problem, async () => {
-      const found = await api("POST", "/files/search", { text: input.value });
+      const found = await api("POST", "/files/search", { text: input.value, files: chosen.size ? [...chosen] : undefined });
       results.replaceChildren(found.length ? h("ul", { className: "files" }, found.map((item) => h("li", {},
         h("button", { type: "button", className: "link", onclick: () => openReader(item.source, item.ordinal, undefined) }, `${item.title}, ${item.place}`),
         h("small", {}, item.text.slice(0, 240) + (item.text.length > 240 ? "…" : "")))))
         : h("p", { className: "quiet" }, "Nothing matches these words."));
     });
-  } }, h("div", { className: "row" }, input, button), problem, results);
+  } }, h("div", { className: "row" }, input, button), scope, problem, results);
+  return { form, offer };
 }
 
 // A small Markdown reader that builds elements directly. Unknown syntax stays as plain text.
