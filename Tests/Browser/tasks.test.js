@@ -16,23 +16,24 @@ workflow("Scheduled questions show what ran, what was skipped and what failed", 
 
   await owner.goTo("Digests");
   await owner.text("No questions are scheduled.").waitFor();
-  const soon = Date.now() / 1000 + 5;
+  const soon = Date.now() / 1000 + 8;
   const add = async (name, prompt, when, files = []) => {
     const { status, body } = await owner.api("POST", "/tasks", { name, prompt, provider: chat.providerID, model: chat.model, files, limit: { tokens: 1_000_000 }, when: { zone: "UTC", ...when } });
     assert.equal(status, 200, JSON.stringify(body));
+    if (name === "Rent") return;
+    // At once, because a slow Mac could reach the time of the first run otherwise.
+    const { id, scope } = body.tasks.find((task) => task.name === name);
+    assert.equal((await owner.api("POST", `/tasks/${id}/approval`, { scope, days: 30 })).status, 200);
   };
   const once = { frequency: "once", at: soon };
   await add("Morning news", "What is on today? <b>", once);
   await add("Cut off", "[cut] Tell me", once);
   await add("Picnic", "When is the picnic?", once, [file.id]);
+  assert.equal((await owner.api("DELETE", "/files/" + file.id)).status, 200);
   await add("Every morning", "Good morning", { frequency: "daily", hour: 8, minute: 0 });
   await add("Bins", "Which bins go out?", { frequency: "weekly", weekdays: [2, 5], weeks: 2, hour: 7, minute: 30 });
   await add("Rent", "Is the rent paid?", { frequency: "monthly", day: 31, hour: 9, minute: 0 });
   await row(owner, "Scheduled questions", "Rent").getByText("You haven’t approved it, so its runs are skipped.").waitFor();
-  for (const { id, name, scope } of (await owner.api("GET", "/tasks")).body.tasks) {
-    if (name !== "Rent") assert.equal((await owner.api("POST", `/tasks/${id}/approval`, { scope, days: 30 })).status, 200);
-  }
-  assert.equal((await owner.api("DELETE", "/files/" + file.id)).status, 200);
 
   // The page follows along by itself. What is being read stays as it is.
   await row(owner, "Question history", "Morning news").getByText("Completed").waitFor({ timeout: 30_000 });
