@@ -20,8 +20,10 @@ final class ChatActionTests: HomeTestCase {
         return try XCTUnwrap(found)
     }
 
-    private func search(_ browser: Browser, _ text: String) async throws -> [[String: Any]] {
-        let found = try await browser.call(.post, "/api/chats/search", ["text": text]) as? [[String: Any]]
+    private func search(_ browser: Browser, _ text: String, _ filter: [String: Any]? = nil) async throws -> [[String: Any]] {
+        var form: [String: Any] = ["text": text]
+        form["filter"] = filter
+        let found = try await browser.call(.post, "/api/chats/search", form) as? [[String: Any]]
         return try XCTUnwrap(found)
     }
 
@@ -142,6 +144,45 @@ final class ChatActionTests: HomeTestCase {
             try await browser.call(.delete, "/api/chats/\(picnic)", expect: 204)
             found = try await self.search(browser, "lake")
             XCTAssertTrue(found.isEmpty)
+        }
+    }
+
+    func testFiltersNarrowASearch() async throws {
+        try await withHome { browser, server, _, provider in
+            let old = try await self.ask(browser, provider, "Reset the boiler"), new = try await self.ask(browser, provider, "Boiler noise")
+            // The first chat was written on one day, and continued much later.
+            _ = try await self.ask(browser, provider, "Still leaking", in: old)
+            let sam = try XCTUnwrap(try server.store.account(named: "Sam")?.account)
+            let chats = try server.store.chats(of: sam)
+            try chats.db.locked {
+                try chats.db.execute("UPDATE message SET created = 1000 WHERE id IN (SELECT id FROM message WHERE chat_id = ? ORDER BY id LIMIT 2)", [.text(old)])
+                try chats.db.execute("UPDATE message SET created = 5000 WHERE created > 5000")
+                try chats.db.execute("UPDATE chat SET model = 'other-model' WHERE id = ?", [.text(new)])
+            }
+            func found(_ text: String, _ filter: [String: Any]) async throws -> Set<String> {
+                Set(try await self.search(browser, text, filter).compactMap { $0["chat"] as? String })
+            }
+            let cases: [(String, [String: Any], Set<String>)] = [
+                ("", [:], []), ("boiler", [:], [old, new]),
+                ("", ["model": "other-model"], [new]), ("boiler", ["model": "other-model"], [new]), ("leaking", ["model": "other-model"], []),
+                ("", ["provider": provider], [old, new]), ("", ["provider": UUID().uuidString], []),
+                // Both ends of a range, and a chat that has messages on both sides of it.
+                ("", ["after": 1000, "before": 1001], [old]), ("", ["after": 1001, "before": 5000], []), ("", ["after": 5000], [old, new]), ("", ["before": 1000], []),
+                // The words must have been written then.
+                ("leaking", ["before": 2000], []), ("reset", ["before": 2000], [old]), ("leaking", ["after": 5000, "provider": provider], [old]),
+                ("' OR 1=1 --", ["model": "' OR 1=1 --"], [])
+            ]
+            for (text, filter, expected) in cases {
+                let chats = try await found(text, filter)
+                XCTAssertEqual(chats, expected, "\(text) \(filter)")
+            }
+            try await browser.call(.post, "/api/chats/search", ["text": "", "filter": ["provider": "not an ID"]], expect: 400)
+
+            // The filters find another person's chats no more than the words do.
+            let member = Browser(browser.client)
+            try await member.join(try await browser.invite("Kim"))
+            let theirs = try await self.search(member, "", ["provider": provider])
+            XCTAssertTrue(theirs.isEmpty)
         }
     }
 
