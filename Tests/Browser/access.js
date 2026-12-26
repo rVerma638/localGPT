@@ -187,7 +187,7 @@ const fake = http.createServer((request, response) => {
   await btn(p, 'People').click();
   await p.getByLabel('Name they').waitFor();
   await p.keyboard.press('Alt+KeyN');
-  say('Option N opens a new chat when nothing has focus', await seen(p.locator('#people[aria-current=false]')));
+  say('Option N opens a new chat when nothing has focus', await seen(p.locator('#new[aria-current=page]')));
   say('no script errors', !errs.length);
   await browser.close();
   fake.close();

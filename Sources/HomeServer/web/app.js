@@ -32,8 +32,36 @@ const session = {
     localStorage.removeItem("session");
     kept.clear();
     Object.assign(state, { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
+    // The page's title and last notice can name people.
+    document.title = "localGPT Home";
+    tell("");
   },
 };
+
+// Kept outside the page that is redrawn, because a screen reader only follows a region that was already there.
+const notice = h("div", { className: "notice", role: "status" });
+const spoken = h("div", { className: "spoken", role: "status" });
+document.body.append(notice, spoken);
+let noticeTimer;
+
+/// Confirms that something worked. Problems stay beside the button that caused them instead.
+function tell(text) {
+  clearTimeout(noticeTimer);
+  notice.textContent = text;
+  if (text) noticeTimer = setTimeout(() => { notice.textContent = ""; }, 5000);
+}
+
+/// For screen readers only, about something already visible.
+function say(text) {
+  spoken.textContent = "";
+  setTimeout(() => { spoken.textContent = text; }, 50);
+}
+
+/// A page that couldn't be shown, with a way to go on.
+function trouble(error, retry, ...others) {
+  return h("div", { className: "column trouble" }, h("p", { role: "alert" }, error.message),
+    h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: retry }, "Try again"), others));
+}
 
 /// What this tab needs after a reload: unsent text and which chat was open. It never leaves the tab, belongs to one
 /// person, and goes when their session ends. A full or blocked storage only costs the reload.
@@ -93,7 +121,7 @@ async function api(method, path, body, headers = session.headers()) {
   const data = response.status === 204 ? null : await response.json().catch(() => null);
   same();
   if (response.status === 401 && path !== "/session" && state.account) signedOut();
-  if (!response.ok) throw new Error(data?.error ?? "Something went wrong. Reload the page and try again.");
+  if (!response.ok) throw Object.assign(new Error(data?.error ?? "Something went wrong on the home Mac. Try again in a moment."), { status: response.status });
   return data;
 }
 
@@ -121,6 +149,7 @@ function gate(title, intro, fields, action, submit) {
     onsubmit: async (event) => {
       event.preventDefault();
       button.disabled = true;
+      button.textContent = "One moment…";
       problem.hidden = true;
       try {
         await submit(Object.fromEntries(new FormData(form)));
@@ -128,10 +157,13 @@ function gate(title, intro, fields, action, submit) {
         problem.textContent = error.message;
         problem.hidden = false;
         button.disabled = false;
+        button.textContent = action;
+        // A disabled button loses the keyboard's place. Someone still in a field keeps typing there.
+        if (document.activeElement === document.body) button.focus();
       }
     },
   }, fields, problem, button);
-  root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), h("p", { className: "quiet" }, intro), form)));
+  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), h("p", { className: "quiet" }, intro), form)));
   form.querySelector("input")?.focus();
 }
 
@@ -139,7 +171,7 @@ const field = (label, props) => h("label", {}, label, h("input", { required: tru
 
 function setUp(code) {
   if (!code) {
-    root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, "Finish setting up"),
+    root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Finish setting up"),
       h("p", {}, "Open the localGPT Home app on the Mac and choose Open in Browser. That link lets you create the owner account."))));
     return;
   }
@@ -175,7 +207,7 @@ const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("join");
 
 /// Opens an invitation or a link for a new password. The code stays in the address until it is used, so a reload keeps it.
 async function join(code) {
-  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), ...content)));
+  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), ...content)));
   let holder;
   try {
     holder = await api("POST", "/join/check", { code });
@@ -231,7 +263,7 @@ let frame, list, main;
 
 /// Shows the pages this person's role has a use for.
 function offerPages() {
-  for (const id of ["admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
+  for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
   for (const id of ["files", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
   document.querySelector("#backup").hidden = state.account.role !== "owner";
 }
@@ -240,33 +272,37 @@ function offerPages() {
 document.addEventListener("keydown", (event) => {
   if (!frame?.isConnected || document.querySelector("dialog[open]")) return;
   // Browsers keep Command N for a new window. The key's place is used, because Option changes the letter it types.
-  if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") { event.preventDefault(); frame.classList.remove("open"); openChat(null); }
+  if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") { event.preventDefault(); openMenu(false); openChat(null); }
+  if (event.key === "Escape" && frame.classList.contains("open")) { openMenu(false); main.querySelector(".menu")?.focus(); }
 });
 
 async function openHome() {
   Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
   // Before anything can be opened or typed.
   const last = recall();
-  list = h("div", { className: "list", "aria-label": "Chats" });
+  list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
   main = h("main");
-  const go = (action) => () => { frame.classList.remove("open"); action(); };
-  frame = h("div", { className: "frame", onkeydown: (event) => { if (event.key === "Escape") frame.classList.remove("open"); } },
+  const go = (action) => () => { openMenu(false); action(); };
+  frame = h("div", { className: "frame",
+    // While the menu is open the page behind it takes no clicks, so they arrive here.
+    onclick: (event) => { if (event.target === frame) openMenu(false); } },
+    h("button", { type: "button", className: "skip", onclick: () => (main.querySelector("textarea") ?? main.querySelector("h1"))?.focus() }, "Skip to the page"),
     h("nav", { "aria-label": "Main" },
       h("strong", {}, "localGPT Home"),
-      h("button", { type: "button", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
+      h("button", { type: "button", id: "new", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
       chatSearch(),
       list,
       h("div", { className: "foot" },
         h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
         h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests"),
+        h("p", { id: "manage", className: "quiet" }, "Manage this home"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
         h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
         h("button", { type: "button", id: "backup", className: "plain", onclick: go(openBackup) }, "Backup"),
-        h("button", { type: "button", id: "you", className: "plain", onclick: go(openYou) }, "Your account"),
+        h("button", { type: "button", id: "you", className: "plain apart", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
-  main.addEventListener("click", (event) => { if (!event.target.closest(".menu")) frame.classList.remove("open"); });
   root.replaceChildren(frame);
   offerPages();
   const turn = opening;
@@ -275,8 +311,7 @@ async function openHome() {
     [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
   } catch (error) {
     if (turn === opening && state.account) {
-      show("Your chats couldn’t be loaded", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
-        h("p", { className: "bad", role: "alert" }, error.message), h("button", { type: "button", className: "main", onclick: openHome }, "Try again"))));
+      show("Your chats couldn’t be loaded", null, null, h("div", { className: "scroll" }, trouble(error, openHome)));
     }
     return;
   }
@@ -293,6 +328,16 @@ async function openHome() {
   else await openChat(chats.some((chat) => chat.id === last) ? last : null);
 }
 
+/// On a narrow window the menu covers the page, which can't be reached until the menu closes.
+function openMenu(open) {
+  if (!frame) return;
+  frame.classList.toggle("open", open);
+  main.inert = open;
+  main.querySelector(".menu")?.setAttribute("aria-expanded", String(open));
+  if (open) frame.querySelector("nav button").focus();
+}
+matchMedia("(max-width: 760px)").addEventListener("change", () => openMenu(false));
+
 function leave() {
   // Kept until the server confirms, so a sign-out that fails can be finished later, even after a restart.
   localStorage.setItem("signingOut", localStorage.getItem("session") ?? "");
@@ -302,7 +347,7 @@ function leave() {
 
 /// Shows no private content. Signing in is offered only once the server has ended the old session.
 async function finishLeaving() {
-  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, title), ...content)));
+  const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), ...content)));
   page("Signing out…");
   try {
     await api("DELETE", "/session", undefined, { Authorization: "Bearer " + localStorage.getItem("signingOut") });
@@ -318,12 +363,12 @@ async function finishLeaving() {
 }
 
 /// The page or chat in view, for drawing the menu again without opening anything.
-const openNow = () => frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id;
+const openNow = () => frame.querySelector(".foot [aria-current=page]")?.id ?? state.chat?.id;
 
 function drawList(current) {
   const row = (chat) => h("button", {
-    type: "button", title: chat.title, "aria-current": String(chat.id === current),
-    onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
+    type: "button", title: chat.title, "aria-current": chat.id === current ? "page" : null,
+    onclick: () => { openMenu(false); openChat(chat.id); },
   }, chat.title);
   const group = (title, chats) => chats.length ? [h("h3", {}, title), ...chats.map(row)] : [];
   const active = state.chats.filter((chat) => !chat.archived), archived = state.chats.filter((chat) => chat.archived);
@@ -334,7 +379,14 @@ function drawList(current) {
     ...archived.length ? [h("details", { open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
     ...state.chats.length ? [] : [h("p", { className: "quiet" }, "Your chats will appear here.")]);
   list.scrollTop = place;
-  for (const page of ["files", "digests", "admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  document.title = "localGPT Home";
+  for (const page of ["new", "files", "digests", "admin", "people", "usage", "backup", "you"]) {
+    const button = document.getElementById(page);
+    if ((current ?? "new") === page) {
+      button.setAttribute("aria-current", "page");
+      if (current) document.title = button.textContent + " · localGPT Home";
+    } else button.removeAttribute("aria-current");
+  }
   offerPages();
 }
 
@@ -351,7 +403,7 @@ function chatSearch() {
     try {
       const matches = await api("POST", "/chats/search", { text });
       content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat")), ...matches.map((match) => h("button", { type: "button", title: match.title,
-        onclick: () => { frame.classList.remove("open"); openChat(match.chat, match.message); } },
+        onclick: () => { openMenu(false); openChat(match.chat, match.message); } },
       h("span", {}, match.title), h("small", {}, [match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
         : [h("p", { className: "quiet", role: "status" }, "No chats have these words.")];
     } catch (error) { content = [h("p", { className: "bad" }, error.message)]; }
@@ -381,7 +433,7 @@ async function lookAgain() {
     if (turn !== opening || state.account?.id !== id) return;
     if (state.account.role === role) { await refreshPage?.(turn); return; }
     offerPages();
-    const page = frame.querySelector(".foot [aria-current=true]")?.id;
+    const page = frame.querySelector(".foot [aria-current=page]")?.id;
     if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
     else if (page && document.getElementById(page).hidden) openChat(null);
     else await refreshPage?.(turn);
@@ -395,8 +447,8 @@ function show(title, detail, actions, ...content) {
 
 function heading(title, detail, actions) {
   return h("header", {},
-    h("button", { type: "button", className: "menu", onclick: () => frame.classList.add("open") }, "Menu"),
-    h("div", { className: "title" }, h("h2", {}, title), detail && h("p", { className: "quiet" }, detail)), actions);
+    h("button", { type: "button", className: "menu", "aria-expanded": "false", onclick: () => openMenu(true) }, "Menu"),
+    h("div", { className: "title" }, h("h1", { tabIndex: -1 }, title), detail && h("p", { className: "quiet" }, detail)), actions);
 }
 
 /// Closes an open menu when something else is pressed, or with Escape. It listens on the document, because Safari may
@@ -430,6 +482,17 @@ function chatModelName(chat) {
 }
 
 let opening = 0;
+// Opens the current page again. A chat has none.
+let reopen = null;
+
+/// Says that a page is on its way, unless it arrives at once. The result takes the message back.
+function expect(turn, title) {
+  const timer = setTimeout(() => {
+    if (turn === opening && state.account) show(title, null, null, h("div", { className: "scroll" }, h("p", { className: "column quiet", role: "status" }, "Opening…")));
+  }, 250);
+  return () => clearTimeout(timer);
+}
+
 /// The new chat that is still opening. The page from before it stays in view until then.
 let starting = 0;
 
@@ -451,14 +514,17 @@ async function openChat(id, message) {
   let turn = ++opening;
   state.reply?.abort();
   state.reply = null;
+  reopen = null;
   let saved = null;
   if (id) {
+    const arrived = expect(turn, "Chat");
     try {
       saved = await api("GET", "/chats/" + id);
     } catch (error) {
-      if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, h("p", { className: "column" }, error.message)));
+      if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, trouble(error, () => openChat(id),
+        h("button", { type: "button", onclick: () => openChat(null) }, "New chat"))));
       return;
-    }
+    } finally { arrived(); }
   } else {
     // A failed reply may have changed what is known about a model.
     starting = turn;
@@ -515,7 +581,11 @@ async function openChat(id, message) {
   };
 
   const model = () => state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName);
-  const drawHeading = () => main.querySelector(":scope > header")?.replaceWith(heading(state.chat.title, model(), options()));
+  const drawHeading = () => {
+    main.querySelector(":scope > header")?.replaceWith(heading(state.chat.title, model(), options()));
+    // The button that was used is gone, so the keyboard goes on from the menu it was in.
+    if (document.activeElement === document.body) main.querySelector(".more > summary")?.focus();
+  };
   /// Applies a change to this chat and shows it, without disturbing a reply that is arriving.
   const change = async (values) => {
     const chat = await api("PATCH", "/chats/" + id, values);
@@ -526,18 +596,18 @@ async function openChat(id, message) {
     if ("archived" in values) openChat(id); else drawHeading();
   };
   const options = () => {
-    const act = (values) => (event) => run(event.currentTarget, problem, () => change(values));
+    const act = (values, done) => (event) => run(event.currentTarget, problem, () => change(values), done);
     const { pinned, archived } = state.chat;
     return h("details", { className: "more" }, h("summary", { "aria-label": "Chat options", title: "Chat options" }, "•••"), h("div", { className: "options" },
       h("button", { type: "button", onclick: rename }, "Rename"),
-      !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }) }, pinned ? "Unpin" : "Pin"),
-      h("button", { type: "button", onclick: act({ archived: !archived }) }, archived ? "Restore" : "Archive"),
+      !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }, pinned ? "Chat unpinned." : "Chat pinned.") }, pinned ? "Unpin" : "Pin"),
+      h("button", { type: "button", onclick: act({ archived: !archived }, archived ? "Chat restored." : "Chat archived. Find it under Archived in the menu.") }, archived ? "Restore" : "Archive"),
       sureButton("Delete", "Delete for good?", problem, async () => {
         await api("DELETE", "/chats/" + id);
         setDraft(id, "");
         state.chats = state.chats.filter((chat) => chat.id !== id);
         if (turn === opening) openChat(null); else drawList(openNow());
-      })));
+      }, "Chat deleted.")));
   };
   const rename = () => {
     const wrong = h("p", { className: "bad", role: "alert", hidden: true });
@@ -545,7 +615,7 @@ async function openChat(id, message) {
     const save = h("button", { type: "submit", className: "main" }, "Save");
     const form = h("form", { className: "rename", onsubmit: (event) => {
       event.preventDefault();
-      run(save, wrong, () => change({ title: name.value }));
+      run(save, wrong, () => change({ title: name.value }), "Chat renamed.");
     }, onkeydown: (event) => { if (event.key === "Escape") { event.stopPropagation(); drawHeading(); } } },
     name, save, h("button", { type: "button", onclick: drawHeading }, "Cancel"), wrong);
     main.querySelector(":scope > header").replaceChildren(form);
@@ -681,6 +751,7 @@ async function openChat(id, message) {
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations }));
+    say(ending.state === "done" ? "The reply is finished." : ending.note);
     if (ending.unknown) showReload();
     else if (ending.state !== "done") {
       const latest = await api("GET", "/chats/" + chat).catch(() => null);
@@ -740,7 +811,7 @@ async function openChat(id, message) {
     else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on were found when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
     problem.hidden = !problem.textContent;
-    column.append(h("div", {}, h("h1", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
+    column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
       h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
@@ -818,6 +889,7 @@ function filePicker(turn) {
     panel.hidden = !panel.hidden;
     button.setAttribute("aria-expanded", String(!panel.hidden));
     if (panel.hidden) return;
+    if (!panel.childNodes.length) panel.append(h("p", { className: "quiet", role: "status" }, "Opening your files…"));
     try {
       const { files } = await api("GET", "/files");
       if (turn !== opening) return;
@@ -843,7 +915,7 @@ async function openReader(id, ordinal = 0, fingerprint) {
   const body = h("div", { className: "reading" }, h("p", { className: "quiet", role: "status" }, "Opening…"));
   const title = h("h2", {}, "");
   const tools = h("div", { className: "row" });
-  const dialog = h("dialog", { onclose: () => dialog.remove() }, h("div", { className: "head" }, title, h("button", { type: "button", onclick: () => dialog.close() }, "Close")), tools, body);
+  const dialog = h("dialog", { "aria-label": "Reading a file or fact", onclose: () => dialog.remove() }, h("div", { className: "head" }, title, h("button", { type: "button", onclick: () => dialog.close() }, "Close")), tools, body);
   root.append(dialog);
   dialog.showModal();
   const passage = (item, marked) => h("section", { className: marked ? "cited" : "" }, h("p", { className: "quiet" }, item.place, item.heading && " · " + item.heading), h("p", {}, item.text));
@@ -915,11 +987,12 @@ const openDigests = () => openPage("digests", "Digests", async () => {
     part.replaceChildren(...make());
   };
   const draw = () => {
-    redraw(results, view.runs, () => [list(view.runs.map((run) => runRow(run, take)), "No results yet.")]);
-    redraw(schedules, view.schedules, () => [list(view.schedules.map((schedule) => scheduleRow(schedule, take)), "Nothing is scheduled.")]);
-    redraw(digests, [view.digests, view.files.length > 0], () => [list(view.digests.map((digest) => digestRow(digest, take)), view.files.length ? "No digests yet." : "Add a text file in Files and facts first.")]);
+    redraw(results, view.runs, () => [list(view.runs.map((run) => runRow(run, take)), "No results yet. They appear here after a digest runs.")]);
+    redraw(schedules, [view.schedules, view.digests.length > 0], () => [list(view.schedules.map((schedule) => scheduleRow(schedule, take)), view.digests.length ? "Nothing is scheduled. Choose Schedule beside a digest below." : "Nothing is scheduled.")]);
+    redraw(digests, [view.digests, view.files.length > 0], () => [list(view.digests.map((digest) => digestRow(digest, take)), view.files.length ? "No digests yet. Make one below." : "Digests are made from your text files, and there are none yet.")]);
   };
-  const drawForm = () => redraw(adding, view.files, () => view.files.length ? [digestForm(view.files, (next) => { shown.delete(adding); take(next); })] : []);
+  const drawForm = () => redraw(adding, view.files, () => view.files.length ? [digestForm(view.files, (next) => { shown.delete(adding); take(next); })]
+    : [h("div", { className: "row" }, h("button", { type: "button", onclick: openFiles }, "Add a text file"))]);
   draw();
   drawForm();
   const timer = setInterval(async () => {
@@ -944,7 +1017,7 @@ function runRow(run, take) {
   const late = new Date(run.finished) - new Date(run.due) > 120000;
   return h("li", {}, h("div", { className: "head" },
     h("div", {}, h("strong", {}, run.name), h("small", {}, (run.scheduled ? "Scheduled for " : "Run by hand, ") + moment(run.due) + (late ? `, ran ${moment(run.finished)}` : ""))),
-    sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)))), problem,
+    sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)), "Result removed.")), problem,
   run.problem ? h("p", { className: "bad" }, run.problem) : !run.lines.length ? h("p", { className: "quiet" }, "Nothing open. Every checklist item is done.")
     : h("ul", { className: "lines" }, run.lines.map((line) => h("li", {}, line.text === undefined ? h("span", { className: "quiet" }, "This text was removed or changed.")
       : [h("span", {}, line.text.trim()), " ", h("button", { type: "button", className: "link", onclick: () => openReader(line.source, line.ordinal ?? 0) }, `${line.title}, line ${line.line}`)]))));
@@ -954,12 +1027,12 @@ const stateName = { active: "", paused: "Paused after moving to this Mac", stopp
 
 function scheduleRow(schedule, take) {
   const problem = rowProblem();
-  const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })));
+  const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })), active ? "Schedule started." : "Schedule stopped.");
   const again = ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
   return h("li", {}, h("div", { className: "head" },
     h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
     h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"),
-      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id))))), problem);
+      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem);
 }
 
 function digestRow(digest, take) {
@@ -967,10 +1040,10 @@ function digestRow(digest, take) {
   const row = h("li", {}, h("div", { className: "head" },
     h("div", {}, h("strong", {}, digest.name), h("small", {}, [...digest.files.map(({ entry }) => entry.title), digest.missing > 0 && `${digest.missing} removed`].filter(Boolean).join(", "))),
     h("div", { className: "row" },
-      ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {}))) }, "Run now"),
+      ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {})), "Done. The result is at the top.") }, "Run now"),
         h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(scheduleForm(digest, take)); } }, "Schedule"),
         h("button", { type: "button", onclick: () => { state.asking = new Set(digest.files.map(({ entry }) => entry.id)); openChat(null); } }, "Ask")],
-      sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id))))), problem);
+      sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id)), "Digest removed."))), problem);
   return row;
 }
 
@@ -1000,7 +1073,7 @@ function scheduleForm(digest, take) {
       take(await api("POST", `/digests/${digest.id}/schedules`, { frequency: values.frequency, zone: zone(), hour, minute, weekday: Number(values.weekday),
         at: values.at ? new Date(values.at).getTime() / 1000 : undefined }));
       form.remove();
-    });
+    }, "Schedule saved.");
   } }, h("label", {}, "Run", frequency), day, time, at, h("p", { className: "quiet" }, `Times are in ${zone()}.`), problem,
   h("div", { className: "row" }, save, h("button", { type: "button", onclick: () => form.remove() }, "Cancel")));
   return form;
@@ -1014,7 +1087,7 @@ function digestForm(files, take) {
     run(save, problem, async () => {
       const data = new FormData(form);
       take(await api("POST", "/digests", { name: data.get("name"), files: data.getAll("file") }));
-    });
+    }, "Digest saved.");
   } }, field("Name", { name: "name", maxLength: 60 }),
   h("fieldset", {}, h("legend", {}, "Texts to cover, up to 4"), h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id }),
     h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))), problem, h("div", { className: "row" }, save));
@@ -1040,7 +1113,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
     for (const [holder, isShared] of [[own, false], [shared, true]]) {
       const items = view.files.filter((file) => file.shared === isShared);
       holder.replaceChildren(items.length ? h("ul", { className: "files" }, items.map((file) => fileRow(file, !isShared || view.canShare, take)))
-        : h("p", { className: "quiet" }, isShared ? "Nothing is shared yet." : "Nothing here yet."));
+        : h("p", { className: "quiet" }, isShared ? "Nothing is shared yet." : "Nothing here yet. Files you add above and facts you add below appear here."));
     }
   };
   draw();
@@ -1062,7 +1135,7 @@ function fileRow({ entry }, canChange, take) {
         const text = await (await download(`/files/${entry.id}/original`)).text();
         row.append(factForm({ title: entry.title, text }, "Save correction", (form) => api("PUT", "/facts/" + entry.id, form), take));
       }) }, "Edit"),
-      sureButton("Remove", "Remove it for good?", problem, async () => take(await api("DELETE", "/files/" + entry.id))))), problem);
+      sureButton("Remove", "Remove it for good?", problem, async () => take(await api("DELETE", "/files/" + entry.id)), "Removed."))), problem);
   return row;
 }
 
@@ -1076,7 +1149,7 @@ function factForm(old, label, save, take, extra) {
       const next = await save({ title, text, shared: Boolean(shared) });
       form.reset();
       take(next);
-    });
+    }, "Fact saved.");
   } }, field("Name", { name: "title", maxLength: 200, value: old.title }),
   h("label", {}, "Fact", h("textarea", { name: "text", rows: 3, required: true, maxLength: 60000, defaultValue: old.text })), extra, problem, h("div", { className: "row" }, button));
   return form;
@@ -1091,7 +1164,7 @@ function factSection(canShare, take) {
 }
 
 function uploadSection(canShare, take) {
-  const results = h("ul", { className: "results", role: "status" });
+  const results = h("ul", { className: "results" });
   const share = shareChoice(canShare);
   const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.json,.log,text/*,application/pdf", onchange: async () => {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
@@ -1119,13 +1192,13 @@ function uploadSection(canShare, take) {
     input.disabled = false;
   } });
   return h("section", { className: "section" }, h("h2", {}, "Add files"), h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. Scanned pages can’t be read yet. Files stay encrypted on the home Mac."),
-    share, h("label", {}, "Choose files", input), results);
+    share, h("label", {}, "Choose files", input), h("div", { role: "status" }, results));
 }
 
 function searchSection() {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const results = h("div", { role: "status" });
-  const button = h("button", { type: "submit" }, "Search");
+  const button = h("button", { type: "submit", "data-busy": "Searching…" }, "Search");
   const input = h("input", { type: "search", name: "text", required: true, maxLength: 500, "aria-label": "Search files and facts", placeholder: "Search files and facts" });
   return h("form", { className: "search", onsubmit: (event) => {
     event.preventDefault();
@@ -1307,20 +1380,8 @@ const presets = [
   { label: "Other (OpenAI-compatible)", kind: "compatible", address: "", other: true },
 ];
 
-async function openAdmin() {
-  const turn = ++opening;
-  state.reply?.abort();
-  state.reply = null;
-  state.chat = null;
-  let providers, instructions;
-  try {
-    [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
-  } catch (error) {
-    if (turn === opening && state.account) show("Providers and models", null, null, h("div", { className: "scroll" }, h("p", { className: "column bad" }, error.message)));
-    return;
-  }
-  if (turn !== opening) return;
-  drawList("admin");
+const openAdmin = () => openPage("admin", "Providers and models", async () => {
+  let [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
   const refreshModels = async () => { state.models = await api("GET", "/models"); };
   const sections = h("div", {});
   const draw = () => sections.replaceChildren(...providers.map((provider) => providerSection(provider, async (changed) => {
@@ -1329,27 +1390,31 @@ async function openAdmin() {
     if (!changed) draw();
   })));
   draw();
-  show("Providers and models", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
-    h("p", { className: "quiet" }, "Keys are encrypted on this Mac and never shown again. Only the models you turn on appear in chat."),
+  return [h("p", { className: "quiet" }, "Keys are encrypted on this Mac and never shown again. Only the models you turn on appear in chat."),
     sections,
     addSection(async (provider) => { providers.push(provider); await refreshModels(); draw(); }, !providers.length),
-    instructionsSection(instructions))));
-}
+    instructionsSection(instructions)];
+});
 
-/// Runs an action with its button disabled, and shows what went wrong beside it.
-async function run(button, problem, action) {
+/// Runs an action with its button disabled, and shows what went wrong beside it. `done` confirms a change that is easy to miss.
+async function run(button, problem, action, done) {
   const label = button.textContent;
   button.disabled = true;
   problem.hidden = true;
   if (button.dataset.busy) button.textContent = button.dataset.busy;
   try {
     await action();
+    if (done && state.account) tell(done);
   } catch (error) {
     problem.textContent = error.message;
+    // What this button acts on is gone, so the page is out of date.
+    if (error.status === 404 && reopen && main.contains(problem)) problem.append(" ", h("button", { type: "button", className: "link", onclick: reopen }, "Show the latest"));
     problem.hidden = false;
   }
   button.textContent = label;
   button.disabled = false;
+  // A disabled button loses the keyboard's place. It returns there, or to the top if the button is gone.
+  if (document.activeElement === document.body) (button.isConnected && !button.closest("[hidden]") ? button : main?.querySelector("h1"))?.focus({ preventScroll: true });
 }
 
 function addSection(added, open) {
@@ -1517,7 +1582,7 @@ function askTwice(label, question, action, className = "danger") {
   return button;
 }
 
-const sureButton = (label, question, problem, action) => askTwice(label, question, (button) => run(button, problem, action));
+const sureButton = (label, question, problem, action, done) => askTwice(label, question, (button) => run(button, problem, action, done));
 
 /// Leaves the chat and shows a page once its content has loaded.
 async function openPage(id, title, load) {
@@ -1525,15 +1590,20 @@ async function openPage(id, title, load) {
   state.reply?.abort();
   state.reply = null;
   state.chat = null;
+  reopen = () => openPage(id, title, load);
+  const arrived = expect(turn, title);
   let content;
   try {
     await checkAccount();
     if (turn !== opening) return;
     content = await load();
-  } catch (error) { content = [h("p", { className: "bad", role: "alert" }, error.message)]; }
+  } catch (error) { content = trouble(error, reopen); }
+  arrived();
   if (turn !== opening || !state.account) return;
   drawList(id);
   show(title, null, null, h("div", { className: "scroll" }, h("div", { className: "column" }, content)));
+  // Says which page this is, and lets the keyboard go on from its top.
+  main.querySelector("h1").focus();
 }
 
 const roleNames = { owner: "Owner", admin: "Admin", member: "Member", child: "Child" };
@@ -1565,19 +1635,19 @@ function personSection({ person, isYou, canManage, canChangeRole }, view, take) 
     : person.status === "invited" ? (person.linkExpires ? `Invited, not joined yet. The link works until ${day(person.linkExpires)}.` : "Invited, but the link has expired.")
       : person.linkExpires && `A link for a new password works until ${day(person.linkExpires)}.`;
   const change = (method, end, body) => async () => take(await api(method, path + end, body));
-  const button = (label, action) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action) }, label); return control; };
+  const button = (label, action, done) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action, done) }, label); return control; };
   const other = person.role === "admin" ? "member" : "admin";
   return h("section", { className: "section" },
     h("div", { className: "head" }, h("h2", {}, person.name + (isYou ? " (you)" : "")), h("span", { className: "quiet" }, roleNames[person.role])),
     status && h("p", { className: "quiet" }, status), problem,
     view.linkFor === person.id && linkPanel(view.link, person),
     canManage && h("div", { className: "row" },
-      person.status === "off" && button("Turn on access", change("PATCH", "", { access: true })),
+      person.status === "off" && button("Turn on access", change("PATCH", "", { access: true }), `${person.name} can sign in again.`),
       person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
       person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
-      canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other })),
-      person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false })),
-      person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""))));
+      canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other }), `${person.name} is now ${other === "admin" ? "an admin" : "a member"}.`),
+      person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false }), `${person.name} is signed out and can’t sign in.`),
+      person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""), "Invitation cancelled.")));
 }
 
 function linkPanel(code, person) {
@@ -1616,6 +1686,7 @@ const messages = (count) => count.toLocaleString() + (count === 1 ? " message" :
 
 function meter({ used, limit }) {
   const total = used.input + used.output;
+  if (!used.messages && limit === undefined) return [h("p", { className: "quiet" }, "No messages this month.")];
   return [h("p", {}, `${amount(total)} in ${messages(used.messages)}` + (limit === undefined ? "" : `, of ${amount(limit)} allowed`)),
     limit !== undefined && h("progress", { max: Math.max(limit, 1), value: limit ? Math.min(total, limit) : 1, "aria-label": "Share of the monthly limit" })];
 }
@@ -1638,7 +1709,7 @@ function usageSection(person, take) {
   const form = h("form", { className: "limit", onsubmit: (event) => {
     event.preventDefault();
     run(save, problem, async () => take(await api("PUT", `/admin/people/${person.id}/limit`,
-      { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })));
+      { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })), "Limit saved.");
   } }, h("label", {}, "Monthly limit, in thousands of tokens", input), save);
   return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean),
     person.models.length > 0 && h("details", {}, h("summary", {}, "By model"), h("ul", {}, person.models.map((entry) =>
@@ -1785,5 +1856,5 @@ else try {
     if (account) await openHome(); else signIn();
   }
 } catch (error) {
-  root.replaceChildren(h("div", { className: "gate" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), h("p", {}, error.message))));
+  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), trouble(error, () => location.reload()))));
 }

@@ -166,17 +166,17 @@ const fake = http.createServer((q, r) => {
   await p.getByLabel('Chat name').fill('Dinner plan');
   await p.keyboard.press('Enter');
   await row('Dinner plan').waitFor();
-  ok('renamed', (await p.locator('header h2').innerText()) === 'Dinner plan');
+  ok('renamed', (await p.locator('header h1').innerText()) === 'Dinner plan');
   await menu('Rename');
   await p.keyboard.press('Escape');
-  ok('escape cancels rename', (await p.locator('header h2').innerText()) === 'Dinner plan');
+  ok('escape cancels rename', (await p.locator('header h1').innerText()) === 'Dinner plan');
   ok('tab title private', (await p.title()) === 'localGPT Home');
   await fresh();
   await ask('Tell me about the lake');
   await p.getByText('Shop on Sunday').waitFor();
   await done();
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   await menu('Pin');
   await p.locator('nav h3', { hasText: 'Pinned' }).waitFor();
   ok('pinned first', (await p.locator('nav .list button').first().innerText()) === 'Dinner plan');
@@ -190,16 +190,16 @@ const fake = http.createServer((q, r) => {
   // drafts
   await box().fill('Half a thought');
   await row('Tell me about').click();
-  await p.locator('header h2', { hasText: 'Tell me' }).waitFor();
+  await p.locator('header h1', { hasText: 'Tell me' }).waitFor();
   ok('other chat has no draft', (await box().inputValue()) === '');
   await box().fill('Lake draft');
   await fresh();
   await box().fill('New draft');
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   ok('draft kept', (await box().inputValue()) === 'Half a thought');
   await p.reload();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   ok('reload reopens chat and draft', (await box().inputValue()) === 'Half a thought');
   ok('address stays private', new URL(p.url()).hash === '' && new URL(p.url()).pathname === '/');
   await fresh();
@@ -207,13 +207,13 @@ const fake = http.createServer((q, r) => {
   await box().fill('');
   // archive
   await row('Tell me about').click();
-  await p.locator('header h2', { hasText: 'Tell me' }).waitFor();
+  await p.locator('header h1', { hasText: 'Tell me' }).waitFor();
   await box().fill('');
   await menu('Archive');
   await btn('Restore to continue').waitFor();
   ok('archived is read-only', (await box().count()) === 0);
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   await p.getByText('Archived (1)').waitFor();
   // search
   await p.getByLabel('Search chats').fill('lake');
@@ -287,7 +287,7 @@ const fake = http.createServer((q, r) => {
   await p.getByText('isn’t answering').waitFor();
   await p.unroute('**/api/messages', lose);
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   await row('Tell me about').click();
   await btn('Stop').click();
   await btn('Send again').waitFor();
@@ -304,7 +304,7 @@ const fake = http.createServer((q, r) => {
   await enter();
   await p.unroute('**/api/messages', lose);
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   await row('Tell me about').click();
   await p.locator('.message.user', { hasText: 'Asked twice' }).waitFor();
   await btn('Send').waitFor();
@@ -323,7 +323,7 @@ const fake = http.createServer((q, r) => {
   await p.waitForTimeout(200);
   await p.reload();
   await p.unroute('**/api/messages', stall);
-  await p.locator('header h2', { hasText: 'Tell me' }).waitFor();
+  await p.locator('header h1', { hasText: 'Tell me' }).waitFor();
   ok('a reload while sending keeps the text', (await box().inputValue()) === 'Caught by a reload');
   await box().fill('');
   await ask('now slowly please');
@@ -344,7 +344,7 @@ const fake = http.createServer((q, r) => {
   ok('missing model offers no resend', (await btn('Send again').count()) === 0);
   // A change that finishes after someone has moved on leaves the page they are on marked in the menu.
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   const later = async (method, act) => {
     let release;
     const held = new Promise((next) => (release = next));
@@ -367,7 +367,7 @@ const fake = http.createServer((q, r) => {
     ok(`the late ${method} was accepted`, answer.ok());
     await p.waitForTimeout(500);
     await p.unroute('**/api/chats/*', hold);
-    return p.locator('#people[aria-current=true]').count();
+    return p.locator('#people[aria-current=page]').count();
   };
   ok('a late pin keeps the page marked', (await later('PATCH', () => menu('Unpin'))) === 1);
   await fresh();
@@ -390,7 +390,7 @@ const fake = http.createServer((q, r) => {
     (await row('Something to throw').count()) === 0 && (await row('Dinner plan').count()) === 1,
   );
   await row('Try the small').click();
-  await p.locator('header h2', { hasText: 'Try the small' }).waitFor();
+  await p.locator('header h1', { hasText: 'Try the small' }).waitFor();
   // delete
   await menu();
   await btn('Delete').click();
@@ -423,7 +423,7 @@ const fake = http.createServer((q, r) => {
   await p.getByLabel('Password').fill('correct horse battery');
   await btn('Sign in').click();
   await row('Dinner plan').click();
-  await p.locator('header h2', { hasText: 'Dinner plan' }).waitFor();
+  await p.locator('header h1', { hasText: 'Dinner plan' }).waitFor();
   ok('draft gone after sign-in', (await box().inputValue()) === '');
   await box().fill('another');
   await btn('Sign out Sam').click();
