@@ -102,7 +102,7 @@ final class RateTests: HomeTestCase {
                 try store.add(Provider(id: UUID(), name: name, kind: .compatible, address: provider.address, key: "made-up-key"))
             }
             try store.db.locked {
-                try store.db.execute("DROP INDEX usage_task; ALTER TABLE usage DROP COLUMN task_id; ALTER TABLE usage DROP COLUMN provider_id; DROP TABLE rate; DROP TABLE task_run; DROP TABLE task; PRAGMA user_version = 8")
+                try store.db.execute("DROP INDEX usage_task; ALTER TABLE usage DROP COLUMN task_id; ALTER TABLE usage DROP COLUMN provider_id; DROP TABLE rate; DROP TABLE approval; DROP TABLE task_run; DROP TABLE task; PRAGMA user_version = 8")
                 for name in ["Fake", "Twin", "Gone"] {
                     try store.db.execute("INSERT INTO usage(account_id, at, provider, model, input, output) VALUES (?, ?, ?, 'small', 1000000, 0)",
                                          [.text(owner.id.uuidString), .int(Int(Date().timeIntervalSince1970)), .text(name)])
