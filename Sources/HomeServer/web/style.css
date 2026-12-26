@@ -146,6 +146,8 @@ th.center, td.center { text-align: center; }
 blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--line); color: var(--quiet); }
 .waiting { color: var(--quiet); }
 .empty { min-height: 100%; display: grid; place-content: center; text-align: center; }
+.empty .try { margin-top: 12px; }
+.empty .try p { margin: 8px 0 0; }
 .compose { padding: 0 20px 18px; }
 .compose .box { border: 1px solid var(--line); border-radius: 18px; padding: 8px; background: var(--bg); }
 .compose .box:focus-within { border-color: var(--tint); }
