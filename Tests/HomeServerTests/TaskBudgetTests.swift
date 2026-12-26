@@ -124,7 +124,8 @@ final class TaskBudgetTests: HomeTestCase {
 
     // MARK: Through the server
 
-    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600)
+    /// A full hour that is at least an hour away. XCTest makes this object long before the test runs, so the next one could be over by then.
+    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600 + 3600)
 
     private func form(_ provider: String, _ limit: [String: Any]?, _ prompt: String = "What is on today?") -> [String: Any] {
         var calendar = Calendar(identifier: .gregorian)
