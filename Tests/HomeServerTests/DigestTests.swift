@@ -155,7 +155,7 @@ final class DigestTests: HomeTestCase {
         try store.addSchedule(daily(13), for: digest, of: person, now: noon)
         try store.runNow(digest, for: person, now: noon)
         let code = try store.backupCode(for: person, password: try XCTUnwrap(try store.account(named: "Sam")).password, replace: false)
-        let made = try store.prepareBackup()
+        let made = try store.prepareBackup(for: person)
         var data = made.header
         for part in made.files { data += try Data(contentsOf: part) }
         let elsewhere = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

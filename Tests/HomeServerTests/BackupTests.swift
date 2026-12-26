@@ -1,4 +1,5 @@
 import ChatCore
+import CryptoKit
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -112,7 +113,7 @@ final class BackupTests: HomeTestCase {
         let password = try PasswordHash("correct horse battery")
         let owner = try store.createOwner(name: "Sam", password: password)
         func file() throws -> URL {
-            let made = try store.prepareBackup()
+            let made = try store.prepareBackup(for: owner.id)
             var data = made.header
             for part in made.files { data += try Data(contentsOf: part) }
             XCTAssertEqual(data.count, made.size)
@@ -139,9 +140,9 @@ final class BackupTests: HomeTestCase {
         let owner = try store.createOwner(name: "Sam", password: try PasswordHash("correct horse battery"))
         _ = try store.backupCode(for: owner.id, password: try XCTUnwrap(try store.account(named: "Sam")).password, replace: false)
         // The time inside a backup varies in length, so two backups can differ by a few bytes.
-        let size = try store.prepareBackup().size
-        XCTAssertNoThrow(try store.prepareBackup(limit: size + 100))
-        XCTAssertThrowsError(try store.prepareBackup(limit: size - 100)) {
+        let size = try store.prepareBackup(for: owner.id).size
+        XCTAssertNoThrow(try store.prepareBackup(for: owner.id, limit: size + 100))
+        XCTAssertThrowsError(try store.prepareBackup(for: owner.id, limit: size - 100)) {
             XCTAssertTrue(($0 as? HomeError)?.localizedDescription.contains("no backup was made") == true, "\($0)")
         }
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasSuffix(".db") }
@@ -153,7 +154,7 @@ final class BackupTests: HomeTestCase {
         let owner = try store.createOwner(name: "Sam", password: try PasswordHash("correct horse battery"))
         let code = try store.backupCode(for: owner.id, password: try XCTUnwrap(try store.account(named: "Sam")).password, replace: false)
         try store.db.locked { try store.db.execute("PRAGMA user_version = 99") }
-        let made = try store.prepareBackup()
+        let made = try store.prepareBackup(for: owner.id)
         let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: target) }
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
@@ -163,6 +164,112 @@ final class BackupTests: HomeTestCase {
             XCTAssertTrue(($0 as? HomeError)?.localizedDescription.contains("newer") == true, "\($0)")
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), ["backup"], "nothing is left behind")
+    }
+
+    // MARK: Another owner
+
+    func testATakeoverEndsTheOldBackupCode() async throws {
+        let server = try server()
+        try await server.application().test(.router) { client in
+            let sam = Browser(client), alex = Browser(client)
+            try await self.setUp(sam, server)
+            try await alex.join(try await sam.invite("Alex", role: "admin"))
+            func code(_ browser: Browser, _ password: String) async throws -> String {
+                let made = try await browser.object(.post, "/api/backup/code", ["current": password])
+                return try XCTUnwrap(made["code"] as? String)
+            }
+            let old = try await code(sam, "correct horse battery")
+            let early = try await self.download(sam)
+            let made = try await sam.object(.post, "/api/recovery", ["current": "correct horse battery"])
+            try await alex.call(.post, "/api/recovery/use", ["code": try XCTUnwrap(made["code"] as? String)])
+
+            // The new owner starts without a code, and the earlier owner is an admin like any other.
+            let state = try await alex.object(.get, "/api/backup")
+            XCTAssertEqual(state["hasCode"] as? Bool, false)
+            XCTAssertNil(state["last"])
+            _ = try await self.download(alex, expect: 409)
+            _ = try await self.download(sam, expect: 403)
+            try await sam.call(.get, "/api/backup", expect: 403)
+            try await sam.call(.post, "/api/backup/code", ["current": "correct horse battery"], expect: 403)
+
+            let new = try await code(alex, "a family password")
+            XCTAssertNotEqual(old, new)
+            let late = try await self.download(alex)
+            func open(_ data: Data, _ code: String) throws -> [String] {
+                let file = try self.newFolder().appendingPathComponent("backup")
+                try data.write(to: file)
+                return try HomeStore.prepareRestore(file, code: code, in: try self.newFolder(), key: self.newKey).install().people().map(\.name)
+            }
+            XCTAssertEqual(try open(early, old), ["Sam", "Alex"])
+            XCTAssertEqual(try open(late, new), ["Alex", "Sam"])
+            XCTAssertThrowsError(try open(late, old))
+            XCTAssertThrowsError(try open(early, new))
+
+            let events = "\(try server.store.events())"
+            for code in [old, new] { XCTAssertFalse(events.contains(code)) }
+        }
+    }
+
+    /// An old backup and its code must not give away a later one, whose databases follow the sealed list as they are.
+    func testAnEarlierBackupsKeyDoesNotOpenALaterOne() throws {
+        let store = try HomeStore(folder: folder, key: key)
+        let password = try PasswordHash("correct horse battery")
+        let owner = try store.createOwner(name: "Sam", password: password)
+        let old = try store.backupCode(for: owner.id, password: password, replace: false)
+        let early = try BackupFormat.unpack(try file(try store.prepareBackup(for: owner.id)), code: old, into: try newFolder())
+        _ = try store.backupCode(for: owner.id, password: password, replace: true)
+        let late = try store.prepareBackup(for: owner.id)
+        let database = try XCTUnwrap(late.files.first { $0.lastPathComponent == HomeStore.file })
+        for known in [early.key, key] {
+            let opened = try HomeStore.open(database, key: SymmetricKey(data: known), purpose: "home")
+            XCTAssertThrowsError(try opened.locked { try opened.rows("SELECT count(*) FROM sqlite_master") { $0.int(0) } })
+        }
+        XCTAssertNoThrow(try HomeStore(folder: folder, key: key), "the home keeps its own key")
+    }
+
+    /// Backups made before each had a key of its own.
+    func testABackupWithTheMainKeyStillOpens() throws {
+        let store = try HomeStore(folder: folder, key: key)
+        _ = try store.createOwner(name: "Sam", password: try PasswordHash("correct horse battery"))
+        let code = PrintedCode.random(), database = folder.appendingPathComponent(HomeStore.file)
+        let found = try BackupFormat.digest(of: database)
+        let contents = BackupFormat.Contents(key: key, made: Date(), files: [.init(name: HomeStore.file, size: found.size, digest: found.digest)])
+        let backup = try newFolder().appendingPathComponent("backup")
+        try (try BackupFormat.header(contents, code: code) + Data(contentsOf: database)).write(to: backup)
+        XCTAssertEqual(try HomeStore.prepareRestore(backup, code: code, in: try newFolder(), key: newKey).install().people().map(\.name), ["Sam"])
+    }
+
+    func testADownloadStopsWhenItsOwnerChangesOrSignsOut() async throws {
+        let password = try PasswordHash("correct horse battery")
+        for takeover in [true, false] {
+            let home = try newFolder()
+            let server = try HomeServer(folder: home, key: key)
+            let store = server.store
+            let sam = try store.createOwner(name: "Sam", password: password)
+            let alex = try store.useLink(try store.invite(name: "Alex", role: .admin, by: sam.id).link, password: password)
+            let session = try store.createSession(for: sam, password: password)
+            _ = try store.backupCode(for: sam.id, password: password, replace: false)
+            // A second database, so there are several parts.
+            try store.library(of: sam.id).add(try document("Diary"))
+            let recovery = try store.makeRecoveryCode(by: sam.id, password: password)
+            let request = Request(head: .init(method: .post, scheme: "http", authority: "localhost", path: "/api/backup",
+                                              headerFields: [.authorization: "Bearer " + session]), body: .init(buffer: ByteBuffer()))
+            let backup = try store.prepareBackup(for: sam.id)
+            var parts = 0
+            do {
+                try await server.send(backup, for: request) { _ in
+                    parts += 1
+                    guard parts == 2 else { return }
+                    if takeover { _ = try store.takeOver(alex.id, code: recovery) } else { try store.endSession(session) }
+                }
+                XCTFail("The download went on")
+            } catch { XCTAssertEqual(error as? HomeError, takeover ? .notYours : .signIn) }
+            XCTAssertEqual(parts, 2, "of at least \(backup.files.count + 1)")
+            XCTAssertGreaterThan(backup.files.count, 1)
+            XCTAssertNil(try store.backupState().last)
+            XCTAssertFalse(try store.events().contains { $0.kind == .backupMade })
+            if takeover { XCTAssertThrowsError(try store.prepareBackup(for: sam.id)) { XCTAssertEqual($0 as? HomeError, .notYours) } }
+        }
     }
 
     // MARK: One moment
@@ -180,7 +287,7 @@ final class BackupTests: HomeTestCase {
 
         let writers = DispatchGroup(), problems = Problems()
         var copies = 0
-        let made = try store.prepareBackup { _ in
+        let made = try store.prepareBackup(for: owner.id) { _ in
             copies += 1
             let number = copies, finished = DispatchSemaphore(value: 0)
             DispatchQueue.global().async(group: writers) {
@@ -300,7 +407,7 @@ final class BackupTests: HomeTestCase {
         _ = try store.chats(of: owner).create(provider: provider, model: "small", prompt: "Picnic")
         try store.library(of: owner.id).add(try document("Diary"))
         try store.library(of: nil).add(try document("House"))
-        return (try file(try store.prepareBackup()), code, owner.id)
+        return (try file(try store.prepareBackup(for: owner.id)), code, owner.id)
     }
 
     private func check(_ store: HomeStore, _ person: UUID, _ step: String) throws {
