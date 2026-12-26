@@ -66,6 +66,9 @@ actor ReplyCenter {
         accept(id, person: person, chat: chat.id)
         running[chat.id] = Running(person: person, reply: reply, store: store, booking: (booking.entry, bill))
         running[chat.id]?.task = Task { [request] in
+            if let refusal = bill.refusal() {
+                return finish(chat.id, reply, .failed, note: refusal, served: false)
+            }
             var served = false
             do {
                 let (_, _, body, cancel) = try await ProviderTransport.accepted(request)
