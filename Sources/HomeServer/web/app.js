@@ -138,6 +138,13 @@ async function download(path, options = {}) {
   return file;
 }
 
+/// Hands a file to the browser to save.
+function saveFile(file, name) {
+  const link = h("a", { href: URL.createObjectURL(file), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
 const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() };
 
 // Setup and sign-in
@@ -622,10 +629,24 @@ async function openChat(id, message) {
   const options = () => {
     const act = (values, done) => (event) => run(event.currentTarget, problem, () => change(values), done);
     const { pinned, archived } = state.chat;
+    /// Reads the chat again, so what is saved is what the server allows and has now.
+    const save = (kind) => async (event) => {
+      const menu = event.currentTarget.closest("details");
+      await run(event.currentTarget, problem, async () => {
+        const { chat, messages } = await api("GET", "/chats/" + id);
+        saveFile(new Blob([exports[kind].write(chat, messages)], { type: exports[kind].type }), exportName(chat.title, kind));
+      }, "Chat exported.");
+      if (!menu.isConnected) return;
+      const inside = menu.contains(document.activeElement) || document.activeElement === main.querySelector("h1");
+      menu.open = false;
+      if (inside) menu.querySelector("summary").focus();
+    };
     return h("details", { className: "more" }, h("summary", { "aria-label": "Chat options", title: "Chat options" }, "•••"), h("div", { className: "options" },
       h("button", { type: "button", onclick: rename }, "Rename"),
       !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }, pinned ? "Chat unpinned." : "Chat pinned.") }, pinned ? "Unpin" : "Pin"),
       h("button", { type: "button", onclick: act({ archived: !archived }, archived ? "Chat restored." : "Chat archived. Find it under Archived in the menu.") }, archived ? "Restore" : "Archive"),
+      h("button", { type: "button", onclick: save("md") }, "Export as Markdown"),
+      h("button", { type: "button", onclick: save("json") }, "Export as JSON"),
       sureButton("Delete", "Delete for good?", problem, async () => {
         await api("DELETE", "/chats/" + id);
         setDraft(id, "");
@@ -860,6 +881,55 @@ function bubble(message) {
   return holder;
 }
 
+// Saving a chat as a file. Each part is chosen by name, so nothing else the server sends can end up in the file.
+
+/// The passages a reply cites. Others that were sent with the question aren't mentioned.
+function citedSources({ text, citations }) {
+  const numbers = new Set([...text.matchAll(/\[\s*S\d{1,6}(?:\s*[,;]\s*S\d{1,6})*\s*\]/g)].flatMap(([marker]) => [...marker.matchAll(/\d+/g)].map(Number)));
+  return (citations ?? []).filter(({ reference }) => numbers.has(reference.number))
+    .map(({ reference }) => ({ marker: "S" + reference.number, title: reference.title, place: placeName(reference.place) }));
+}
+
+/// A reply that stopped inside a code block would otherwise take the rest of the file into it.
+function closeCode(text) {
+  let open = null;
+  for (const line of text.split(/\r\n?|\n/)) {
+    const marks = line.trim();
+    if (open) { if (marks.length >= open.length && marks === open[0].repeat(marks.length)) open = null; }
+    else open = line.match(/^\s*(`{3,}(?=[^`]*$)|~{3,})/)?.[1] ?? null;
+  }
+  return open ? text + (text.endsWith("\n") ? "" : "\n") + open : text;
+}
+
+const unfinished = { pending: "This reply was still arriving.", stopped: "This reply was stopped.", failed: "This reply isn’t complete." };
+const plainMarkdown = (text) => text.replace(/[\\`*_[\]<>#|~]/g, "\\$&");
+
+const exports = {
+  md: { type: "text/markdown;charset=utf-8", write: (chat, messages) => [
+    "# " + plainMarkdown(chat.title), `Model: ${plainMarkdown(chatModelName(chat))} · ${plainMarkdown(chat.providerName)}`,
+    ...messages.flatMap((message) => {
+      const sources = citedSources(message);
+      return [message.role === "user" ? "## Question" : "## Reply", closeCode(message.text),
+        unfinished[message.state] && `> ${message.note || unfinished[message.state]}`,
+        sources.length && "Sources:\n\n" + sources.map(({ marker, title, place }) => `- [${marker}] ${plainMarkdown(title)}, ${place}`).join("\n")];
+    })].filter(Boolean).join("\n\n") + "\n" },
+  json: { type: "application/json", write: (chat, messages) => JSON.stringify({
+    format: "localgpt-home-chat", version: 1, exported: new Date().toISOString(), title: chat.title, model: chat.model, provider: chat.providerName,
+    messages: messages.map((message) => {
+      const sources = citedSources(message);
+      return { role: message.role, text: message.text, state: message.state, note: message.note || undefined, sources: sources.length ? sources : undefined };
+    }),
+  }, null, 2) + "\n" },
+};
+
+/// A name every system can save. Marks that mean something in a path go, and so do invisible ones that could make the
+/// name read as another kind of file.
+function exportName(title, kind) {
+  const plain = title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").replace(/[/\\:*?"<>|]/g, " ").replace(/\s+/g, " ");
+  const name = Array.from(plain).slice(0, 50).join("").replace(/^[\s.~-]+|[\s.]+$/g, "");
+  return (!name || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name) ? "Chat " + name : name).trim() + "." + kind;
+}
+
 // Files and facts
 
 const placeName = ({ unit, start, end }) => (unit === "line" ? "Line" : "Page") + (start === end ? " " + start : `s ${start}–${end}`);
@@ -966,9 +1036,7 @@ async function openReader(id, ordinal = 0, fingerprint) {
       earlier.hidden = from === 0;
     }) }, "Show earlier text");
     const save = h("button", { type: "button", "data-busy": "Preparing…", onclick: () => run(save, problem, async () => {
-      const link = h("a", { href: URL.createObjectURL(await download(`/files/${id}/original`)), download: entry.kind === "fact" ? entry.title + ".txt" : entry.title });
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      saveFile(await download(`/files/${id}/original`), entry.kind === "fact" ? entry.title + ".txt" : entry.title);
     }) }, "Download");
     tools.append(h("span", { className: "quiet" }, describe(entry)), save);
     body.replaceChildren(...[
@@ -1853,9 +1921,7 @@ const openBackup = () => openPage("backup", "Backup", async () => {
   drawLast(backup.last);
   const save = h("button", { type: "button", className: "main", disabled: !backup.hasCode, "data-busy": "Preparing…", onclick: () => run(save, problem, async () => {
     const file = await download("/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    const link = h("a", { href: URL.createObjectURL(file), download: `localGPT Home ${new Date().toLocaleDateString("sv")}.localgpthome` });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    saveFile(file, `localGPT Home ${new Date().toLocaleDateString("sv")}.localgpthome`);
     drawLast(new Date());
   }) }, "Download a backup");
 

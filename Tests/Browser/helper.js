@@ -66,6 +66,9 @@ class FakeProvider {
       say("The first part ");
       await new Promise((done) => this.#held.push(done));
       say("and the last part.");
+    } else if (question.includes("[code]")) {
+      say("Try this:\n\n```python\nprint('é 🦭')\n");
+      await new Promise((done) => this.#held.push(done));
     } else if (question.includes("[markdown]")) {
       for (const part of FakeProvider.markdown.match(/[\s\S]{1,16}/g)) say(part);
     } else if (question.includes("4417")) {
@@ -200,6 +203,14 @@ class Person {
   async reload() {
     this.reloading = ENGINE === "webkit";
     try { await this.page.reload(); } finally { this.reloading = false; }
+  }
+
+  /// Exports the open chat. Returns the file's name and text.
+  async exportChat(kind) {
+    await this.page.getByLabel("Chat options").click();
+    const [file] = await Promise.all([this.page.waitForEvent("download"), this.button("Export as " + kind).click()]);
+    // WebKit on a Mac hands the name over in decomposed form, as the file system there would.
+    return { name: file.suggestedFilename().normalize("NFC"), text: fs.readFileSync(await file.path(), "utf8") };
   }
 
   openChat(title) { return this.button(title, this.chatList).click(); }
