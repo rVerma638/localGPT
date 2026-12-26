@@ -102,6 +102,7 @@ extension HomeServer {
             try store.record(.testFailed(failure), for: model.id, of: provider)
             switch failure {
             case .unsupported, .tooLong: return "This model can’t take the messages Home sends, so it can’t chat here. Choose another model."
+            case .format: return "The model’s answer came in a form Home can’t read, so it can’t chat here. Choose another model. If none work, check the provider’s type and address."
             case .rejected: return "The provider turned down the test without a clear reason, so this doesn’t show whether the model can chat. Check the account’s spending limit on the provider’s website, or try another model."
             case .denied: return "The provider doesn’t let your key use this model. Choose another model. If none work, check the key’s permissions on the provider’s website."
             case .model: return "The provider couldn’t find this model for your account. Choose another model."

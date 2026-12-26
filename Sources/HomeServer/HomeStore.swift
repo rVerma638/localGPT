@@ -367,10 +367,15 @@ final class HomeStore: @unchecked Sendable {
     }
 
     /// Takes a fresh list from the provider. Models the family already uses stay, even when they are not listed.
+    /// What a listed model did here stays too, because being listed again shows nothing new about it.
     func refresh(_ models: [ProviderModel], of provider: UUID) throws {
         try db.locked {
             try db.transaction {
-                try db.execute("DELETE FROM model WHERE provider_id = ? AND enabled = 0", [.text(provider.uuidString)])
+                let listed = Set(models.map(\.id))
+                let off = try db.rows("SELECT id FROM model WHERE provider_id = ? AND enabled = 0", [.text(provider.uuidString)]) { $0.text(0) }
+                for id in off where !listed.contains(id) {
+                    try db.execute("DELETE FROM model WHERE provider_id = ? AND id = ?", [.text(provider.uuidString), .text(id)])
+                }
                 try db.execute("UPDATE model SET source = 'dropped' WHERE provider_id = ? AND source = 'listed'",
                                [.text(provider.uuidString)])
                 for model in models { try insert(model, provider: provider) }
