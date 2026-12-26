@@ -417,7 +417,7 @@ public final class HomeServer: Sendable {
         let model: String
         let label: String
         let trial: ProviderModel.Trial
-        /// The one this person picked last.
+        /// The one the project suggests, or else the one this person picked last.
         let preferred: Bool
         /// False only for that one, when it was turned off or removed. The page says so instead of choosing another.
         let available: Bool
@@ -444,7 +444,7 @@ public final class HomeServer: Sendable {
     }
 
     /// Says why a model can't be used, and never offers another in its place.
-    private func unavailable(_ provider: UUID, _ model: String) throws -> HomeError {
+    func unavailable(_ provider: UUID, _ model: String) throws -> HomeError {
         switch ModelStanding(try store.models(of: provider).first { $0.id == model }) {
         case .removed: return .missing("This model or its provider was removed from this home. Start a new chat and choose another model.")
         default: return .missing("This model is turned off in this home. An admin can turn it on in Providers and models, or you can start a new chat with another one.")
@@ -461,7 +461,9 @@ public final class HomeServer: Sendable {
         router.get("/api/models") { request, _ in
             let account = try self.account(request)
             guard account.role.canChat else { return try Self.json([Choice]()) }
-            let preferred = try self.store.preferredModel(of: account.id)
+            // A project's model isn't replaced by the person's own when it can't be used. They choose again.
+            let suggested = try Self.project(request).flatMap { try self.store.settings(of: $0, for: account.id).model }
+            let preferred = try suggested ?? self.store.preferredModel(of: account.id)
             var choices: [Choice] = [], gone: Choice?
             for provider in try self.store.providers() {
                 for model in try self.store.models(of: provider.id) {
@@ -555,7 +557,9 @@ public final class HomeServer: Sendable {
             }
             let files = chat?.files ?? form.files ?? []
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
-            let instructions = ChatInstructions.forSend(text: try self.store.instructions(), at: Date(), in: zone)
+            let instructions = ChatInstructions.forSend(text: ChatInstructions.joined(
+                home: try self.store.instructions(),
+                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), at: Date(), in: zone)
             do {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
