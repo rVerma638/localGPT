@@ -2,16 +2,6 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
-## ADR 031 · Private access from other devices
-
-**26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
-
-- **Home keeps listening on 127.0.0.1 only.** A private network in front of it, Tailscale Serve first, carries encrypted connections from the household's devices.
-- **The network isn't an identity.** Home's accounts stay the only one. Each device is enrolled once with a code from the Mac, and the person still signs in.
-- **The network can be switched.** Home keeps its own protections and asks a network for two rules only: which addresses are its own, and how a public request looks. Switching ends every enrolled device.
-- **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
-- **Keys, backups, codes, setup and takeover stay on the Mac.**
-
 ## ADR 021 · Provider status and model tests
 
 A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
@@ -48,6 +38,16 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Restoring pauses schedules,** so two Macs with one backup don't both run them. Their owner starts them again.
 - **Not covered.** Digests written by a model, notifications, waking the Mac, and importing schedules from localGPT.app, which is step 7. home.v1.db moves to version 6, one way.
 
+## ADR 031 · Private access from other devices
+
+**26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
+
+- **Home keeps listening on 127.0.0.1 only.** A private network in front of it, Tailscale Serve first, carries encrypted connections from the household's devices.
+- **The network isn't an identity.** Home's accounts stay the only one. Each device is enrolled once with a code from the Mac, and the person still signs in.
+- **The network can be switched.** Home keeps its own protections and asks a network for two rules only: which addresses are its own, and how a public request looks. Switching ends every enrolled device.
+- **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
+- **Keys, backups, codes, setup and takeover stay on the Mac.**
+
 ## ADR 018 · Knowledge in Home
 
 **24 December 2026 · Step 5, on a branch, pending checks on the owner's Mac.**
@@ -69,8 +69,10 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Booked before sending.** The check and an estimate of the question are saved in one transaction before anything is sent. The provider's count replaces the estimate. Without a final count the estimate stands. A request the provider refused costs nothing. A reply that has begun may finish past the limit.
 - **Usage is separate from chats.** It holds amounts, providers and models, never text. Deleting a chat doesn't lower it.
 - **Activity.** Sign-ins and changes to people, providers, limits and codes, kept for a year. Admins see it. It holds names and settings, never messages, keys or links.
-- **One backup file.** It holds copies of the databases as they are, encrypted with the main key, and a sealed list with that key and a digest of every file. A printed code of 125 random bits seals the list. The owner can see the code again with their password. The Keychain isn't copied.
+- **One backup file.** It holds copies of the databases as they are, encrypted, and a sealed list with their key and a digest of every file. A printed code of 125 random bits seals the list. The owner can see the code again with their password. The Keychain isn't copied.
 - **Restoring only fills an empty home.** It needs the setup link from the app, so it can't replace a home in use. Every byte is checked, the files are encrypted again with the new Mac's own key, and the accounts file goes in last. Sessions and links are removed.
+- **A new owner needs a new code** ([#15](https://github.com/rVerma638/localGPT/issues/15)). Taking over removes the backup code, because the earlier owner knows it. Until the new owner makes one, no backup can be made. Earlier files still open with the earlier code. A download checks before each part that it still goes to the owner.
+- **Each backup has a key of its own.** Before, a backup held the home's main key, so anyone who could open one could read a later one without its code. Now the copies are encrypted again for each file, which takes longer and needs free space for them twice. Backups made before this still open, and still hold the main key, so keep or destroy them with care.
 - **A backup is one moment** ([#14](https://github.com/rVerma638/localGPT/issues/14)). Every database is held still while all are copied, so an account, its chats and its files always match. Anyone saving meanwhile waits. On a Mac's own disk the copies are clones and take little time. On another disk a large home waits longer.
 - **A restore is whole or absent.** The checked files wait in a folder of their own. Renaming that folder decides the restore, and the next start finishes a decided one. Before that a crash leaves an empty home. If the files can't be put in place while Home runs, setup is refused until it is opened again.
 - **Strays are set aside.** Chats and files found in a home without an owner move to a `set-aside-` folder, so a new owner never receives them and nothing is deleted. The app has no way to open that folder.

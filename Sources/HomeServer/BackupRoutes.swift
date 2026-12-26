@@ -12,6 +12,24 @@ extension HomeServer {
         return account
     }
 
+    /// A download can take minutes. Before each part it checks that the request still comes from the owner, and it stops
+    /// if not, so the browser is left with an incomplete file that opens with no code.
+    func send(_ backup: PreparedBackup, for request: Request, write: (Data) async throws -> Void) async throws {
+        _ = try owner(request)
+        try await write(backup.header)
+        for file in backup.files {
+            let input = try FileHandle(forReadingFrom: file)
+            defer { try? input.close() }
+            while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
+                _ = try owner(request)
+                try await write(data)
+            }
+        }
+        // Copies are kept on disk until here.
+        withExtendedLifetime(backup) {}
+        try store.backupSent(by: try owner(request))
+    }
+
     func addBackup(to router: Router<BasicRequestContext>) {
         struct State: Encodable {
             let hasCode: Bool
@@ -36,21 +54,10 @@ extension HomeServer {
 
         router.post("/api/backup") { request, _ in
             let owner = try self.owner(request)
-            let store = self.store
-            let backup = try store.prepareBackup()
+            let backup = try self.store.prepareBackup(for: owner.id)
             return Response(status: .ok, headers: [.contentType: Self.octets, .contentLength: String(backup.size)], body: .init(contentLength: backup.size) { writer in
-                try await writer.write(ByteBuffer(bytes: backup.header))
-                for file in backup.files {
-                    let input = try FileHandle(forReadingFrom: file)
-                    defer { try? input.close() }
-                    while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
-                        try await writer.write(ByteBuffer(bytes: data))
-                    }
-                }
+                try await self.send(backup, for: request) { try await writer.write(ByteBuffer(bytes: $0)) }
                 try await writer.finish(nil)
-                // Copies are kept on disk until here.
-                withExtendedLifetime(backup) {}
-                try? store.backupSent(by: owner)
             })
         }
 
