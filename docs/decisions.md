@@ -23,7 +23,8 @@
 | Provider keys, unfinished replies | All | Not moved. A waiting reply is reported, so the app can save it first. |
 
 - **What is missing is counted, not named.** Messages about gone files or unreadable results hold only numbers, so they can be shown and logged.
-- **Not covered.** The preview (#45), the import (#48) and handing over schedules (#52).
+- **Preview (#45).** The owner can see counts, duplicates, what can't move, where it would go and ways back, on the Backup page. It reads both sides and changes neither. The answer holds only counts and fixed words. No request can name a folder or a key: they come from whoever starts the server, and neither app passes them yet, so only the tests show it. Something is a duplicate when the same person already has the same text, or when it is in localGPT.app twice.
+- **Not covered.** The import (#48) and handing over schedules (#52).
 
 ## ADR 021 · Provider status and model tests
 
