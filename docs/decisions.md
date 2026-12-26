@@ -2,6 +2,28 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 035 · Personal memory
+
+**26 December 2026 · [#35](https://github.com/rVerma638/localGPT/issues/35), on a branch.** Adds to ADR 033. It changes one rule of the facts: until now they were sent only when chosen for a chat.
+
+- **Off until a person turns it on,** each for themselves.
+- **Only facts that a person agreed to.** Writing a fact doesn't make it memory, and no model can add one. Each person agrees to a fact by its exact words, and the page sends back the fingerprint it showed.
+- **A fact counts where it was written.** One's own go with every question that this person asks in a chat. A project's go only with questions in that project, and only for those who agreed to it. Facts shared with the whole home can't be remembered yet.
+- **Corrections count from the next question.** Whoever corrects a fact agrees to the new words with it. For everyone else in the project it is `changed`, and isn't sent until they agree again.
+- **Forgetting** takes the yes back or deletes the fact. The next question goes without it. A reply that already repeated it stays in its chat and is sent with that chat's later questions, so delete that chat as well to be sure.
+- **What is shown is what is sent.** `GET /api/memory` and the question use the same list, up to 8 KB. A fact that no longer fits is marked `noRoom`. The facts go before the question, are called information and not instructions, and aren't saved with the chat.
+- **Not for scheduled questions, digests or the demo.** Approval of a scheduled question covers its exact words (ADR 029).
+
+Facts add to the tokens of every question and so count towards the person's limit.
+
+| Address | Body |
+|---|---|
+| `GET /api/memory`, with `?project=<id>` for a project's as well | |
+| `PUT /api/memory` | `{on}` |
+| `PUT /api/memory/facts/:id` | `{remember, fingerprint}`, the fingerprint only for a yes |
+
+Each answers `{on, facts: [{id, title, text, fingerprint, project, state}]}`. 409 means that the fact has changed since the page showed it. Memory is kept as a setting, so the database version stays.
+
 ## ADR 034 · Instructions and models for projects
 
 **26 December 2026 · [#29](https://github.com/rVerma638/localGPT/issues/29), on a branch.** Adds to ADR 033.
