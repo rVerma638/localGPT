@@ -16,7 +16,7 @@ workflow("The preview of a move shows counts, limits and ways back, and moves no
   for (const part of ["To your own account, Sam.", "Schedules would start paused", "2 chats with OpenAI could be read", "1 chat with NVIDIA", "Provider keys are never moved",
     "1 question never got an answer", "1 digest result couldn’t be read", "localGPT.app keeps all its data"]) assert.ok(words.includes(part), part);
   assert.ok(!/kayak|lighthouse|Lake week|Shed code|sample-model|desktop-app/.test(words), "nothing from the data itself");
-  if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + "/move.png", fullPage: true });
+  await owner.picture("move", { fullPage: true });
   await owner.button("Close preview").press("Enter");
   assert.equal(await title.count(), 0);
   assert.equal(await owner.button("Preview the move").evaluate((node) => node === document.activeElement), true);
@@ -59,7 +59,7 @@ workflow("A cancelled or failed preview leaves the page as it was", async (home)
     const scroll = document.querySelector(".scroll"), table = document.querySelector("table").getBoundingClientRect();
     return scroll.scrollWidth <= scroll.clientWidth && table.right <= innerWidth;
   }), "it fits a small phone");
-  if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + "/move-phone.png" });
+  await owner.picture("move-phone");
 }, { desktop: true });
 
 workflow("Only an owner whose server has localGPT.app data is offered a preview", async (home) => {
