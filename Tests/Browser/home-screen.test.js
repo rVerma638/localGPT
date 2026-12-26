@@ -96,8 +96,9 @@ setting("Home comes back by itself after the connection was lost", async (home, 
   await device.page.goto(network.address);
   await device.heading("Can’t open localGPT Home").waitFor();
   await device.button("Try again").press("Enter");
-  await eventually("it was tried again", () => tries > 1);
-  await device.heading("Can’t open localGPT Home").waitFor();
+  await device.text("Still can’t open localGPT Home.").waitFor();
+  assert.ok(tries > 1);
+  assert.equal(await device.page.evaluate(() => document.activeElement.textContent), "Try again", "the keyboard stays on the button");
   await device.page.unroute("**/api/state");
   // Well before the ten seconds after which the page looks by itself.
   await eventually("the chat is back", async () => {

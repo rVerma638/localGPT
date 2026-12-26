@@ -114,10 +114,26 @@ setting("Signing out keeps a device, an admin can remove a lost one, and closing
     assert.ok(!/secret|Kim|Sam|What would you like/.test((await everything(device)).replace(/^[\w-]{40,}$/gm, "")));
   }
   await phoneOfKim.button("Try again").press("Enter");
-  await phoneOfKim.heading("Home isn’t open to this device").waitFor();
+  await phoneOfKim.text("Home still isn’t open to this device.").waitFor();
+  assert.equal(await phoneOfKim.page.evaluate(() => document.activeElement.textContent), "Try again", "the keyboard stays on the button");
+  // The answer to one more try arrives while the next one is on its way, which must still count.
+  let answerFirst, asked = 0;
+  const held = new Promise((done) => { answerFirst = done; });
+  await phoneOfKim.page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    if (++asked === 1) await held;
+    else {
+      answerFirst();
+      await new Promise((done) => setTimeout(done, 300));
+    }
+    await route.fulfill({ response });
+  });
+  await phoneOfKim.page.keyboard.press("Enter");
+  await eventually("the first try was made", () => asked === 1);
   await home.setAccess(sam, true);
-  await phoneOfKim.button("Try again").press("Enter");
+  await phoneOfKim.page.keyboard.press("Enter");
   await phoneOfKim.signInPage.waitFor();
+  await phoneOfKim.page.unroute("**/api/state");
   await phoneOfKim.page.getByLabel("Name", { exact: true }).fill("Kim");
   await phoneOfKim.page.getByLabel("Password", { exact: true }).fill(kim.password);
   await phoneOfKim.button("Sign in").click();
