@@ -103,6 +103,133 @@ final class DigestTests: HomeTestCase {
         XCTAssertThrowsError(try store.setSchedule(id, active: true, of: UUID()))
     }
 
+    // MARK: Changes while a run is reading
+
+    /// Starts a run, holds it after its first text, makes a change from elsewhere and lets it go on.
+    private func hold(_ store: HomeStore, now: Date, _ change: @escaping () throws -> Void) throws {
+        let reading = DispatchSemaphore(value: 0), goOn = DispatchSemaphore(value: 0), ended = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            try? store.runDue(now: now) {
+                reading.signal()
+                goOn.wait()
+            }
+            ended.signal()
+        }
+        XCTAssertEqual(reading.wait(timeout: .now() + 10), .success, "the run began")
+        defer {
+            goOn.signal()
+            XCTAssertEqual(ended.wait(timeout: .now() + 10), .success)
+        }
+        try change()
+    }
+
+    func testAccessThatEndsWhileARunReadsLeavesNoResult() throws {
+        let (store, owner, _, _) = try start()
+        let kim = try store.useLink(try store.invite(name: "Kim", role: .member, by: owner).link, password: try PasswordHash("a family password")).id
+        let note = try KnowledgeSource(kind: .note, title: "Trip.md", bytes: Data("- [ ] pack\n".utf8))
+        try store.library(of: kim).add(note)
+        try store.addDigest("Trip", files: [note.id], for: kim)
+        let digest = try XCTUnwrap(try store.digests(of: kim).first?.id)
+        try store.addSchedule(daily(13), for: digest, of: kim, now: noon)
+
+        try hold(store, now: at(1)) { try store.setAccess(false, of: kim, by: owner) }
+        XCTAssertEqual(try store.runs(of: kim), [])
+        XCTAssertNil(try store.schedules(of: kim)[0].processed, "the slot isn't used up")
+        try store.runDue(now: at(1.1))
+        XCTAssertEqual(try store.runs(of: kim), [])
+        // Back within the hour, the slot runs once.
+        try store.setAccess(true, of: kim, by: owner)
+        for hours in [1.2, 1.3] { try store.runDue(now: at(hours)) }
+        XCTAssertEqual(try store.runs(of: kim).map(\.due), [at(1)])
+
+        // By hand, too.
+        XCTAssertThrowsError(try store.runNow(digest, for: kim, now: at(2)) { try store.setAccess(false, of: kim, by: owner) }) {
+            XCTAssertEqual($0 as? HomeError, .signIn)
+        }
+        XCTAssertEqual(try store.runs(of: kim).count, 1)
+        // A role that may not use this counts like no access.
+        try store.setAccess(true, of: kim, by: owner)
+        try hold(store, now: at(25)) {
+            try store.db.locked { try store.db.execute("UPDATE account SET role = 'child' WHERE id = ?", [.text(kim.uuidString)]) }
+        }
+        XCTAssertEqual(try store.runs(of: kim).count, 1)
+    }
+
+    func testAScheduleStoppedRestartedOrRemovedWhileARunReads() throws {
+        let (store, person, _, digest) = try start()
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        let id = try store.schedules(of: person)[0].id
+        try hold(store, now: at(1)) { try store.setSchedule(id, active: false, of: person, now: self.at(1)) }
+        XCTAssertEqual(try store.runs(of: person), [])
+        XCTAssertEqual(try store.schedules(of: person)[0].state, .stopped)
+
+        // Stopped and started again: the held run belongs to the earlier start, and the next slot is tomorrow's.
+        try store.setSchedule(id, active: true, of: person, now: at(1.5))
+        try hold(store, now: at(25)) {
+            try store.setSchedule(id, active: false, of: person, now: self.at(25))
+            try store.setSchedule(id, active: true, of: person, now: self.at(25.1))
+        }
+        try store.runDue(now: at(25.2))
+        XCTAssertEqual(try store.runs(of: person), [])
+        XCTAssertEqual(try store.schedules(of: person)[0].next(now: at(25.2)), at(49))
+
+        try hold(store, now: at(49)) { try store.deleteSchedule(id, of: person) }
+        XCTAssertEqual(try store.runs(of: person), [])
+    }
+
+    func testADigestOrTextChangedWhileARunReads() throws {
+        let (store, person, file, digest) = try start()
+        let other = try KnowledgeSource(kind: .note, title: "Trip.md", bytes: Data("- [ ] pack\n".utf8))
+        try store.library(of: person).add(other)
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        try hold(store, now: at(1)) { try store.changeDigest(digest, name: "Trip", files: [file, other.id], of: person) }
+        XCTAssertEqual(try store.runs(of: person), [])
+        for hours in [1.1, 1.2] { try store.runDue(now: at(hours)) }
+        XCTAssertEqual(try store.runs(of: person).map(\.name), ["Trip"], "the slot runs once, as the digest is now")
+
+        // The first text has been read when it is removed.
+        try hold(store, now: at(25)) { try store.library(of: person).delete(file) }
+        XCTAssertEqual(try store.runs(of: person).count, 1)
+        for hours in [25.1, 25.2] { try store.runDue(now: at(hours)) }
+        let runs = try store.runs(of: person)
+        XCTAssertEqual(runs.count, 2)
+        XCTAssertFalse(runs[0].problem.isEmpty)
+        XCTAssertEqual(runs[0].citations, [])
+    }
+
+    func testAServerThatStopsWhileReadingLeavesTheSlotToTheNext() throws {
+        let (store, person, _, digest) = try start()
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        struct Stopped: Error {}
+        try store.runDue(now: at(1)) { throw Stopped() }
+        XCTAssertEqual(try store.runs(of: person), [])
+        let next = try HomeStore(folder: folder, key: key)
+        // The next server runs the slot while the first is still reading.
+        try hold(store, now: at(1.1)) { try next.runDue(now: self.at(1.1)) }
+        for each in [store, next] { try each.runDue(now: at(1.2)) }
+        XCTAssertEqual(try next.runs(of: person).map(\.due), [at(1)])
+    }
+
+    func testStartingAgainAfterTheClockWentBackSkipsASlotThatRan() throws {
+        let (store, person, _, digest) = try start()
+        try store.addSchedule(daily(13), for: digest, of: person, now: noon)
+        let id = try store.schedules(of: person)[0].id
+        try store.runDue(now: at(1))
+        // Its result is removed, so only the schedule itself remembers the slot.
+        try store.deleteRun(try store.runs(of: person)[0].id, of: person)
+        try store.setSchedule(id, active: false, of: person, now: at(1.1))
+        try store.setSchedule(id, active: true, of: person, now: at(0.5))
+        for hours in [0.6, 1, 1.5] { try store.runDue(now: at(hours)) }
+        XCTAssertEqual(try store.runs(of: person), [])
+        XCTAssertEqual(try store.schedules(of: person)[0].next(now: at(1.5)), at(25))
+
+        // A clock that was a month ahead doesn't stop the schedule for a month.
+        try store.runDue(now: at(24 * 30 + 1))
+        try store.setSchedule(id, active: false, of: person, now: at(2))
+        try store.setSchedule(id, active: true, of: person, now: at(2))
+        XCTAssertEqual(try store.schedules(of: person)[0].next(now: at(2)), at(25))
+    }
+
     func testAChangedDigestIsUsedByItsNextRun() throws {
         let (store, person, file, digest) = try start()
         try store.addSchedule(daily(13), for: digest, of: person, now: noon)
