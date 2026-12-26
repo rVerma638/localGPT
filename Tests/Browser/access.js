@@ -3,7 +3,7 @@
 // It needs an empty localGPT Home with made-up data and Playwright:
 //   node Tests/Browser/access.js '<setup link from the app>'
 // Never point it at a home in use: it creates accounts. It sends nothing outside this Mac.
-const { chromium } = require('playwright');
+const engine = require('playwright')[process.env.BROWSER || 'chromium'];
 const http = require('http');
 const url = process.argv[2],
   home = new URL('/', url).href;
@@ -29,7 +29,7 @@ const fake = http.createServer((request, response) => {
 (async () => {
   await new Promise((ready) => fake.listen(0, '127.0.0.1', ready));
   const provider = `http://127.0.0.1:${fake.address().port}/v1`;
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   const errs = [],
     pw = 'correct horse battery';
   // Pressing a button in Safari takes focus from whatever had it, the button itself included, and gives it to nothing.
