@@ -137,7 +137,18 @@ enum PastVersions {
         ALTER TABLE usage ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 8;
         """, rows: "UPDATE usage SET held = 40 WHERE id = 1;",
-             obstacle: ("ALTER TABLE usage ADD COLUMN held INTEGER", "ALTER TABLE usage DROP COLUMN held"))
+             obstacle: ("ALTER TABLE usage ADD COLUMN held INTEGER", "ALTER TABLE usage DROP COLUMN held")),
+        Step(sql: """
+        ALTER TABLE usage ADD COLUMN provider_id TEXT NOT NULL DEFAULT '';
+        UPDATE usage SET provider_id = (SELECT id FROM provider WHERE name = usage.provider)
+            WHERE (SELECT count(*) FROM provider WHERE name = usage.provider) = 1;
+        CREATE TABLE rate(
+            provider_id TEXT NOT NULL, model TEXT NOT NULL, entered INTEGER NOT NULL, currency TEXT NOT NULL,
+            input TEXT NOT NULL, output TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider_id, model)
+        );
+        PRAGMA user_version = 9;
+        """, rows: "INSERT INTO rate VALUES ('\(provider)', 'small', 1767268800, 'USD', '1', '2', 'made up');",
+             obstacle: ("CREATE TABLE rate(x)", "DROP TABLE rate"))
     ]
 
     static let chats: [Step] = [
