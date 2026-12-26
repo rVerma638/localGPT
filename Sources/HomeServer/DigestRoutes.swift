@@ -26,6 +26,8 @@ extension HomeServer {
         let timing: Timing
         let state: DigestSchedule.State
         let next: Date?
+        /// It came from localGPT.app, which may still run it, so it can't be turned on here yet.
+        let awaitsHandoff: Bool
     }
 
     private struct Line: Encodable {
@@ -97,7 +99,7 @@ extension HomeServer {
         }
     }
 
-    private func overview(_ person: Account, now: Date = Date()) throws -> Response {
+    func overview(_ person: Account, now: Date = Date()) throws -> Response {
         let shelves = try [(try store.library(of: person.id), false), (try store.library(of: nil), true)].map { ($0.0, $0.1, try $0.0.entries()) }
         let files = shelves.flatMap { shelf in shelf.2.map { FileView(entry: $0, shared: shelf.1) } }
         let digests = try store.digests(of: person.id)
@@ -119,13 +121,14 @@ extension HomeServer {
             return Line(source: match.sourceID, line: match.line, title: found.source.title, text: String(found.lines[match.line - 1].prefix(1000)),
                         ordinal: try found.library.ordinal(of: match.sourceID, line: match.line))
         }
+        let waiting = try store.db.locked { try store.awaitingHandoff(of: person.id) }
         return try Self.json(Overview(
             digests: digests.map { digest in
                 let found = files.filter { digest.files.contains($0.entry.id) }
                 return DigestView(id: digest.id, name: digest.name, files: found, missing: digest.files.count - found.count)
             },
             schedules: try store.schedules(of: person.id).map {
-                ScheduleView(id: $0.id, name: names[$0.digest] ?? "", timing: Timing($0.timing), state: $0.state, next: $0.next(now: now))
+                ScheduleView(id: $0.id, name: names[$0.digest] ?? "", timing: Timing($0.timing), state: $0.state, next: $0.next(now: now), awaitsHandoff: waiting.contains($0.id))
             },
             runs: try store.runs(of: person.id).prefix(30).map {
                 RunView(id: $0.id, name: $0.name, due: $0.due, finished: $0.finished, scheduled: $0.scheduled, problem: $0.problem,
