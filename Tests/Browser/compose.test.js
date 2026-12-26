@@ -143,7 +143,8 @@ workflow("Clock changes show in the preview, and digests stay as they were", asy
   for (const [offset, zone] of [[-1, "EST"], [1, "EDT"]]) {
     await label(owner, "Date and time").fill(on(offset, "02:30"));
     const [run] = await preview(owner);
-    assert.match(run, new RegExp(`, 2:30\\sAM ${zone}`));
+    // WebKit writes "at" where Chromium writes a comma.
+    assert.match(run, new RegExp(`(,| at) 2:30\\sAM ${zone}`));
   }
   await label(owner, "Date and time").fill(on(0, "02:30"));
   await owner.button("Show the next runs").click();
