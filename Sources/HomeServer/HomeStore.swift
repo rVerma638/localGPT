@@ -55,7 +55,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 6
+    private static let version = 7
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -173,6 +173,8 @@ final class HomeStore: @unchecked Sendable {
                     """)
                 }
             }
+            // Nothing changes in this file. Chat files do, so an earlier build has to stop here.
+            if current < 7 { try db.execute("PRAGMA user_version = 7") }
         }
     }
 

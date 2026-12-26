@@ -16,6 +16,9 @@ struct ChatSummary: Codable, Equatable {
     let updated: Date
     /// The files and facts this chat asks about. Set when it starts, like its model.
     var files: [UUID] = []
+    var pinned = false
+    /// Out of the main list, and read-only until it is restored.
+    var archived = false
 }
 
 struct ChatMessage: Codable, Equatable {
@@ -35,8 +38,9 @@ struct ChatMessage: Codable, Equatable {
 
 /// One person's chats, in a file no other account opens.
 final class ChatStore: Sendable {
-    private static let version = 2
+    private static let version = 3
     static let missing = HomeError.missing("This chat has been deleted.")
+    static let isArchived = HomeError.busy("This chat is archived. Restore it to continue.")
 
     let db: CipherDatabase
 
@@ -71,29 +75,41 @@ final class ChatStore: Sendable {
                     try db.execute("PRAGMA user_version = 2")
                 }
             }
+            if current < 3 {
+                try db.transaction {
+                    try db.execute("ALTER TABLE chat ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+                    try db.execute("ALTER TABLE chat ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+                    try db.execute("PRAGMA user_version = 3")
+                }
+            }
             // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
             try db.execute("UPDATE message SET state = 'failed', note = ? WHERE state = 'pending'",
                            [.text("The server stopped before this reply finished. The provider may still charge for it.")])
         }
     }
 
-    private static let columns = "id, title, provider_id, provider_name, model, updated, files"
+    private static let columns = "id, title, provider_id, provider_name, model, updated, files, pinned, archived"
 
     private static func summary(_ row: CipherDatabase.Row) throws -> ChatSummary {
         ChatSummary(id: try row.uuid(0), title: row.text(1), providerID: try row.uuid(2), providerName: row.text(3),
                     model: row.text(4), updated: Date(timeIntervalSince1970: TimeInterval(row.int(5))),
-                    files: try JSONDecoder().decode([UUID].self, from: row.data(6)))
+                    files: try JSONDecoder().decode([UUID].self, from: row.data(6)),
+                    pinned: row.int(7) == 1, archived: row.int(8) == 1)
     }
 
-    func chats() throws -> [ChatSummary] {
-        try db.locked { try db.rows("SELECT \(Self.columns) FROM chat ORDER BY updated DESC, rowid DESC", read: Self.summary) }
+    func chats() throws -> [ChatSummary] { try db.locked { try allChats() } }
+
+    /// Call it inside `locked`.
+    func allChats() throws -> [ChatSummary] {
+        try db.rows("SELECT \(Self.columns) FROM chat ORDER BY updated DESC, rowid DESC", read: Self.summary)
     }
 
-    func chat(_ id: UUID) throws -> ChatSummary {
-        let found = try db.locked {
-            try db.rows("SELECT \(Self.columns) FROM chat WHERE id = ?", [.text(id.uuidString)], read: Self.summary).first
-        }
-        guard let found else { throw Self.missing }
+    func chat(_ id: UUID) throws -> ChatSummary { try db.locked { try summary(of: id) } }
+
+    /// Call it inside `locked`.
+    func summary(of id: UUID) throws -> ChatSummary {
+        guard let found = try db.rows("SELECT \(Self.columns) FROM chat WHERE id = ?", [.text(id.uuidString)],
+                                      read: Self.summary).first else { throw Self.missing }
         return found
     }
 
@@ -126,7 +142,7 @@ final class ChatStore: Sendable {
         let chat = ChatSummary(id: UUID(), title: title, providerID: provider.id, providerName: provider.name,
                                model: model, updated: Date(), files: files)
         try db.locked {
-            try db.execute("INSERT INTO chat(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            try db.execute("INSERT INTO chat(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
                            [.text(chat.id.uuidString), .text(title), .text(provider.id.uuidString), .text(provider.name),
                             .text(model), .int(Int(chat.updated.timeIntervalSince1970)),
                             .text(try Self.text(files))])
@@ -144,7 +160,10 @@ final class ChatStore: Sendable {
         return try db.locked {
             try db.transaction {
                 let insert = "INSERT INTO message(chat_id, role, text, state, note, input_tokens, output_tokens, created, citations) VALUES (?, ?, ?, ?, '', 0, 0, ?, ?)"
-                try db.execute("UPDATE chat SET updated = ? WHERE id = ?", [.int(now), .text(chat.uuidString)])
+                try db.execute("UPDATE chat SET updated = ? WHERE id = ? AND archived = 0", [.int(now), .text(chat.uuidString)])
+                if db.changes == 0, try !db.rows("SELECT 1 FROM chat WHERE id = ?", [.text(chat.uuidString)], read: { _ in true }).isEmpty {
+                    throw Self.isArchived
+                }
                 guard db.changes == 1 else { throw Self.missing }
                 try db.execute(insert, [.text(chat.uuidString), .text("user"), .text(prompt), .text("done"), .int(now), .text("")])
                 try db.execute(insert, [.text(chat.uuidString), .text("assistant"), .text(""), .text("pending"), .int(now),
