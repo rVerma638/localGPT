@@ -4,7 +4,7 @@ import Foundation
 enum ReplyEvent: Equatable, Sendable {
     /// Text to add. The first event after connecting carries everything so far.
     case text(String)
-    case finished(ChatMessage.State, note: String)
+    case finished(ChatMessage.State, note: String, usage: TokenUsage?)
 }
 
 /// Runs replies independently of any browser, so closing a tab does not lose one. A page can join at any time.
@@ -40,7 +40,7 @@ actor ReplyCenter {
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
     func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, client: ProviderClient,
                model: ProviderModel, instructions: String,
-               bill: ReplyBill, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
+               bill: ReplyBill, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
         if let id, let earlier = accepted.last(where: { $0.person == person && $0.id == id }) { return try store.chat(earlier.chat) }
         if let existing, running[existing] != nil {
             throw HomeError.busy("Wait for the current reply to finish, or stop it.")
@@ -68,32 +68,16 @@ actor ReplyCenter {
         running[chat.id]?.task = Task {
             var served = false
             do {
-                let (status, body, cancel) = try await ProviderTransport.open(request)
+                let (_, _, body, cancel) = try await ProviderTransport.accepted(request)
                 defer { cancel() }
-                guard status == 200 else { throw ProviderFailure(status: status) }
                 served = true
-                var parser = EventParser()
-                var ending: String?
-                do {
-                    reading: for try await chunk in body {
-                        for event in try parser.feed(chunk) {
-                            for piece in try client.pieces(event) {
-                                if case .end(let note) = piece { ending = note } else { try receive(piece, chat: chat.id, reply: reply) }
-                            }
-                            if client.isLast(event, ended: ending != nil) { break reading }
-                        }
-                    }
-                } catch ProviderFailure.interrupted where ending != nil {
-                    // The reply was already complete when the connection dropped.
-                }
-                try Task.checkCancellation()
-                guard let ending else { throw ProviderFailure.interrupted }
+                let ending = try await client.read(body) { try await self.receive($0, chat: chat.id, reply: reply) }
                 let empty = running[chat.id]?.text.isEmpty != false
-                if !empty { onTrial(.answered) }
-                finish(chat.id, reply, empty ? .failed : .done, note: empty ? "The model sent an empty reply." : ending)
+                if !empty { onSign(.replied) }
+                finish(chat.id, reply, empty ? .failed : .done, note: empty ? ProviderClient.emptyNote(ending) : ending)
             } catch {
                 let failure = error as? ProviderFailure ?? .interrupted
-                if failure == .model { onTrial(.notFound) }
+                if !Task.isCancelled { onSign(.failed(failure)) }
                 // A connection that broke before an answer may still have delivered the request.
                 finish(chat.id, reply, .failed, note: failure.localizedDescription, served: served || failure == .interrupted)
             }
@@ -129,7 +113,7 @@ actor ReplyCenter {
             (state, note) = (.failed, "This reply couldn’t be saved. Copy it before you leave this page.")
         }
         for watcher in job.watchers.values {
-            watcher.yield(.finished(state, note: note))
+            watcher.yield(.finished(state, note: note, usage: job.usage.reported))
             watcher.finish()
         }
     }

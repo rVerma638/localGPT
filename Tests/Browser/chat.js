@@ -112,17 +112,17 @@ const fake = http.createServer((q, r) => {
   await p.getByLabel('Password, at least').fill('correct horse battery');
   await p.getByLabel('Password again').fill('correct horse battery');
   await btn('Create account').click();
-  await p.locator('select[name=type]').selectOption({ label: 'Other (OpenAI-compatible)' });
+  await p.locator('select[name=type]').selectOption({ label: 'Another provider' });
   await p.getByLabel('Name', { exact: true }).fill('Home test');
   await p.getByLabel('Web address').fill(`http://127.0.0.1:${fake.address().port}/v1`);
   await p.getByLabel('API key', { exact: true }).fill('good-key-123456');
-  await btn('Test and save').click();
-  for (const m of ['family-large', 'family-small']) {
+  await btn('Connect').click();
+  for (const m of ['Family Large', 'Family Small']) {
     await p.getByRole('checkbox', { name: m }).check();
     await p.waitForTimeout(300);
   }
   await fresh();
-  await p.getByLabel('Model', { exact: true }).selectOption({ label: 'Family Large · Home test' });
+  await p.getByLabel('Model', { exact: true }).selectOption({ index: 0 });
   await ask('Plan dinners for the week');
   await p.getByText('Shop on Sunday').waitFor();
   await done();
@@ -338,7 +338,7 @@ const fake = http.createServer((q, r) => {
   await p.getByText('What would you like').waitFor();
   ok('new chat has the question', (await box().inputValue()) === 'now slowly please');
   await box().fill('');
-  await p.getByLabel('Model', { exact: true }).selectOption({ label: 'Family Small · Home test' });
+  await p.getByLabel('Model', { exact: true }).selectOption({ index: 1 });
   await ask('Try the small one');
   await btn('New chat with another model').waitFor();
   ok('missing model offers no resend', (await btn('Send again').count()) === 0);
