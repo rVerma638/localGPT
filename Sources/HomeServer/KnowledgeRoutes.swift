@@ -97,7 +97,7 @@ extension HomeServer {
         return try views(for: account, project: project).filter { ids.contains($0.entry.id) }
     }
 
-    private func find(_ id: UUID, for account: Account) throws -> (library: Library, view: FileView) {
+    func find(_ id: UUID, for account: Account) throws -> (library: Library, view: FileView) {
         for shelf in try shelves(of: account) {
             if let entry = try shelf.library.entries().first(where: { $0.id == id }) {
                 return (shelf.library, FileView(entry: entry, shared: shelf.shared))
@@ -244,7 +244,9 @@ extension HomeServer {
             let (library, old) = try self.find(id, for: try self.reader(request))
             let person = try self.editor(request, shared: old.shared)
             guard old.entry.kind == "fact" else { throw HomeError.invalid("Only facts can be edited. Add the new version of the file instead.") }
-            do { try library.add(try fact(form).keeping(id), replacing: id) } catch LibraryError.missing { throw Self.removed }
+            let new = try fact(form).keeping(id)
+            do { try library.add(new, replacing: id) } catch LibraryError.missing { throw Self.removed }
+            try self.store.corrected(id, from: old.entry.fingerprint, to: new.fingerprint, by: person.id)
             if old.shared { try self.store.record(.sharedChanged, by: person, old.entry.title) }
             return try self.list(person, project: old.project)
         }
@@ -254,6 +256,7 @@ extension HomeServer {
             let (library, old) = try self.find(id, for: try self.reader(request))
             let person = try self.editor(request, shared: old.shared)
             do { try library.delete(id) } catch LibraryError.missing { throw Self.removed }
+            try self.store.changeMemory(of: person.id) { memory in memory.facts.removeAll { $0.id == id } }
             if old.shared { try self.store.record(.sharedRemoved, by: person, old.entry.title) }
             return try self.list(person, project: old.project)
         }

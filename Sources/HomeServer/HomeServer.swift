@@ -122,6 +122,7 @@ public final class HomeServer: Sendable {
         addChatActions(to: router)
         addKnowledge(to: router)
         addProjects(to: router)
+        addMemory(to: router)
         addDigests(to: router)
         addPromptTasks(to: router)
         return router
@@ -563,7 +564,8 @@ public final class HomeServer: Sendable {
             do {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
-                    about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
+                    about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project),
+                    remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id, project: project),
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
