@@ -428,14 +428,14 @@ final class HomeStore: @unchecked Sendable {
     func opening<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
 
     /// One shared connection per person, so a reply that is still arriving and a page load never collide.
-    func chats(of account: Account) throws -> ChatStore {
-        lock.lock()
-        defer { lock.unlock() }
-        if let store = opened[account.id] { return store }
-        let name = account.id.uuidString.lowercased()
-        let store = try ChatStore(Self.open(folder.appendingPathComponent(Self.chatFile(account.id)), key: mainKey,
-                                            purpose: "chats/\(name)"))
-        opened[account.id] = store
+    func chats(of account: Account) throws -> ChatStore { try opening { try openChats(of: account.id) } }
+
+    /// Call it inside `opening`.
+    func openChats(of person: UUID) throws -> ChatStore {
+        if let store = opened[person] { return store }
+        let store = try ChatStore(Self.open(folder.appendingPathComponent(Self.chatFile(person)), key: mainKey,
+                                            purpose: "chats/\(person.uuidString.lowercased())"))
+        opened[person] = store
         return store
     }
 }

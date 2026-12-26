@@ -36,6 +36,7 @@ public final class HomeServer: Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
+        try HomeStore.finishRestore(in: folder, key: key)
         return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock)
     }
 
@@ -594,7 +595,10 @@ private final class CurrentStore: @unchecked Sendable {
     /// Refused while a backup is being restored, so neither can undo the other.
     func createOwner(name: String, password: PasswordHash) throws -> Account {
         try lock.withLock {
-            guard !restoring else { throw Self.busy }
+            try checkFree()
+            // Nothing that is already here may reach the new owner.
+            guard try !held.hasOwner() else { throw HomeError.setupDone }
+            try HomeStore.setAsideStrays(in: held.folder)
             return try held.createOwner(name: name, password: password)
         }
     }
@@ -602,13 +606,20 @@ private final class CurrentStore: @unchecked Sendable {
     /// The slow part runs without the lock, so the server goes on answering meanwhile.
     func replace(_ prepare: () throws -> PreparedRestore) throws {
         try lock.withLock {
-            guard !restoring else { throw Self.busy }
+            try checkFree()
             guard try !held.hasOwner() else { throw HomeError.setupDone }
             restoring = true
         }
         defer { lock.withLock { restoring = false } }
         let prepared = try prepare()
         try lock.withLock { held = try prepared.install() }
+    }
+
+    /// Call it with the lock.
+    private func checkFree() throws {
+        guard !restoring else { throw Self.busy }
+        // The next start would put the backup in place of anything set up now.
+        guard !HomeStore.isRestoreDecided(in: held.folder) else { throw HomeStore.unfinishedRestore }
     }
 
     private static let busy = HomeError.busy("A backup is being restored. Wait for it to finish.")

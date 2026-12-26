@@ -9,15 +9,18 @@ extension HomeStore {
     static func libraryFile(_ person: UUID?) -> String { "files-\(person?.uuidString.lowercased() ?? "shared").v1.db" }
 
     func library(of person: UUID?) throws -> Library {
+        try opening { try openLibrary(of: person) }
+    }
+
+    /// Call it inside `opening`.
+    func openLibrary(of person: UUID?) throws -> Library {
         let name = Self.libraryFile(person)
-        return try opening {
-            if let library = libraries[name] { return library }
-            let file = folder.appendingPathComponent(name)
-            let library = try Library(file: file, key: Self.derived(mainKey, "files/\(person?.uuidString.lowercased() ?? "shared")"))
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            libraries[name] = library
-            return library
-        }
+        if let library = libraries[name] { return library }
+        let file = folder.appendingPathComponent(name)
+        let library = try Library(file: file, key: Self.derived(mainKey, "files/\(person?.uuidString.lowercased() ?? "shared")"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        libraries[name] = library
+        return library
     }
 }
 
