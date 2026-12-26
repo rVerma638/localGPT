@@ -14,6 +14,8 @@ let package = Package(
         .target(name: "HomeServer", dependencies: ["ChatCore", .product(name: "Hummingbird", package: "hummingbird")],
                 resources: [.embedInCode("web/index.html"), .embedInCode("web/app.js"), .embedInCode("web/style.css")]),
         .executableTarget(name: "HomeApp", dependencies: ["ChatCore", "HomeServer"]),
+        // For Tests/Browser only. Neither app contains it.
+        .executableTarget(name: "HomeTestServer", dependencies: ["HomeServer"]),
         .testTarget(name: "ChatCoreTests", dependencies: ["ChatCore", "Desktop"]),
         .testTarget(name: "HomeServerTests", dependencies: [
             "HomeServer", .product(name: "HummingbirdTesting", package: "hummingbird")
