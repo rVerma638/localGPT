@@ -1837,6 +1837,8 @@ const sentences = {
   recoveryCodeMade: () => "made a recovery code", tookOver: () => "became the owner with the recovery code",
   providerAdded: (name) => `added ${name}`, providerRemoved: (name) => `removed ${name}`, providerRenamed: (name, old) => `renamed ${old} to ${name}`,
   keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
+  rateChanged: (model, provider) => `changed the price of ${friendly(model)} from ${provider}`,
+  rateRemoved: (model, provider) => `removed the price of ${friendly(model)} from ${provider}`,
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
