@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 029 · What became of a scheduled question
+
+**26 December 2026 · [#38](https://github.com/rVerma638/localGPT/issues/38), on a branch.** Shows the tasks of ADR 026 to 028 on the Digests page, beside digest results. Tasks stay turned off, so neither app shows any of it yet.
+
+- **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
+- **The reason is always Home's own sentence.** It is the one saved with the run, or the note under its reply. Neither holds a provider's words.
+- **The source is the provider, the model and the names of the chosen files,** with a count of files that are gone. It comes from the run's chat, or from its task when nothing was sent. When both are gone, it is left out.
+- **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
+- **There is no form for a new question yet.** It belongs with approval ([#50](https://github.com/rVerma638/localGPT/issues/50)).
+
+Only the test server can turn tasks on. The way to do so is visible inside this package only, and both apps use another one that can't.
+
 ## ADR 028 · Limits for tasks
 
 **26 December 2026 · [#43](https://github.com/rVerma638/localGPT/issues/43), on a branch.** Adds to ADR 017 and ADR 026. Tasks stay turned off until approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) is connected.

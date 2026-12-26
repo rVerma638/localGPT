@@ -29,6 +29,8 @@ struct PromptTask: Equatable {
 
 struct PromptRun: Equatable {
     let id: Int
+    /// Nil when the task was removed.
+    let task: UUID?
     let name: String
     let due: Date
     let started: Date
@@ -36,6 +38,8 @@ struct PromptRun: Equatable {
     let chat: UUID?
     /// Why there is no answer. Empty while it is being sent.
     let problem: String
+
+    var isUncertain: Bool { problem == HomeStore.uncertain }
 }
 
 /// Tasks and their runs. A slot is used up before anything is sent, so a crash can lose a run but never repeat one.
@@ -44,7 +48,7 @@ extension HomeStore {
     private static let taskCount = 20
     private static let taskRunCount = 100
     private static let goneTask = HomeError.missing("This task has been removed.")
-    private static let uncertain = "Home stopped while this was being sent. The provider may have received it and may charge for it, so it wasn’t sent again."
+    static let uncertain = "Home stopped while this was being sent. The provider may have received it and may charge for it, so it wasn’t sent again."
     private static let taskColumns = "id, name, prompt, provider_id, provider, model, files, timing, first, processed IS NOT NULL, processed, state, budget"
 
     private static func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
@@ -112,8 +116,8 @@ extension HomeStore {
 
     func taskRuns(of person: UUID) throws -> [PromptRun] {
         try db.locked {
-            try db.rows("SELECT id, name, due, started, chat, problem FROM task_run WHERE account_id = ? ORDER BY id DESC", [.text(person.uuidString)]) {
-                PromptRun(id: $0.int(0), name: $0.text(1), due: Self.date($0.int(2)), started: Self.date($0.int(3)),
+            try db.rows("SELECT id, name, due, started, chat, problem, coalesce(task_id, '') FROM task_run WHERE account_id = ? ORDER BY id DESC", [.text(person.uuidString)]) {
+                PromptRun(id: $0.int(0), task: UUID(uuidString: $0.text(6)), name: $0.text(1), due: Self.date($0.int(2)), started: Self.date($0.int(3)),
                           chat: UUID(uuidString: $0.text(4)), problem: $0.text(5))
             }
         }

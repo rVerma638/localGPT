@@ -15,6 +15,7 @@ extension HomeServer {
         let model: String
         let standing: ModelStanding
         let files: [UUID]
+        let source: Source
         let timing: RecurrenceForm
         let budget: TaskBudget
         /// This month's use, and what it cost where there is a price. Without one the cost is unknown, not zero.
@@ -23,6 +24,27 @@ extension HomeServer {
         let state: DigestSchedule.State
         /// The next few runs. Empty when it isn't on.
         let upcoming: [Date]
+    }
+
+    /// What a run asks, in names a person knows.
+    private struct Source: Encodable {
+        let provider: String
+        let model: String
+        let files: [String]
+        /// Files that were removed.
+        let missing: Int
+    }
+
+    private enum RunStatus: String, Encodable {
+        case done, failed, stopped
+        /// Being sent, or being answered.
+        case running
+        /// Nothing was sent.
+        case skipped
+        /// Home stopped at the moment of sending.
+        case uncertain
+        /// Its chat was deleted, so how it ended isn't known any more.
+        case deleted
     }
 
     private struct RunView: Encodable {
@@ -34,6 +56,10 @@ extension HomeServer {
         let chat: UUID?
         /// How the answer ended. Nil without a chat.
         let state: ChatMessage.State?
+        let status: RunStatus
+        /// Nil when both the chat and the task are gone.
+        let source: Source?
+        /// Why there is no whole answer, in our own words. Never a provider's.
         let problem: String
     }
 
@@ -45,20 +71,38 @@ extension HomeServer {
 
     private func tasksView(_ person: Account, now: Date = Date()) throws -> Response {
         let chats = try store.chats(of: person)
-        let known = Set(try chats.chats().map(\.id))
+        let known = Dictionary(try chats.chats().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let titles = Dictionary(try views(for: person).map { ($0.entry.id, $0.entry.title) }, uniquingKeysWith: { first, _ in first })
+        func source(_ provider: String, _ model: String, _ files: [UUID]) -> Source {
+            let found = files.compactMap { titles[$0] }
+            return Source(provider: provider, model: model, files: found, missing: files.count - found.count)
+        }
+        let tasks = try store.tasks(of: person.id)
         return try Self.json(TasksView(
             available: runsPromptTasks,
-            tasks: try store.tasks(of: person.id).map { task in
+            tasks: try tasks.map { task in
                 let spent = try store.spending(of: task, person: person.id, now: now)
                 return TaskView(id: task.id, name: task.name, prompt: task.prompt, providerID: task.choice.provider, provider: task.provider,
-                         model: task.choice.model, standing: try standing(task.choice), files: task.files, timing: RecurrenceForm(task.timing),
+                         model: task.choice.model, standing: try standing(task.choice), files: task.files,
+                         source: source(task.provider, task.choice.model, task.files), timing: RecurrenceForm(task.timing),
                          budget: task.budget, used: spent.used, cost: spent.rate.map { Cost(spent.used, at: $0) },
                          state: task.state, upcoming: task.next(now: now).map { [$0] + task.timing.preview(after: $0, count: 4) } ?? [])
             },
             runs: try store.taskRuns(of: person.id).prefix(30).map { run in
-                let chat = run.chat.flatMap { known.contains($0) ? $0 : nil }
-                return RunView(id: run.id, name: run.name, due: run.due, started: run.started, chat: chat,
-                               state: try chat.flatMap { try chats.messages(in: $0).first { $0.role == "assistant" }?.state }, problem: run.problem)
+                let chat = run.chat.flatMap { known[$0] }
+                let reply = try chat.flatMap { try chats.messages(in: $0.id).first { $0.role == "assistant" } }
+                let status: RunStatus = switch reply?.state {
+                case .done: .done
+                case .failed: .failed
+                case .stopped: .stopped
+                case .pending: .running
+                case nil where run.isUncertain: .uncertain
+                case nil: run.chat != nil ? .deleted : run.problem.isEmpty ? .running : .skipped
+                }
+                return RunView(id: run.id, name: run.name, due: run.due, started: run.started, chat: chat?.id, state: reply?.state, status: status,
+                               source: chat.map { source($0.providerName, $0.model, $0.files) }
+                                   ?? tasks.first { $0.id == run.task }.map { source($0.provider, $0.choice.model, $0.files) },
+                               problem: run.problem.isEmpty ? reply?.note ?? "" : run.problem)
             }))
     }
 

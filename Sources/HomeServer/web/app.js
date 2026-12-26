@@ -1204,13 +1204,18 @@ const weekdays = Array.from({ length: 7 }, (_, index) => new Date(2023, 0, 1 + i
 const clockTime = ({ hour, minute }) => new Date(2023, 0, 1, hour, minute).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 function rhythm(timing) {
-  const when = timing.frequency === "once" ? `Once, ${moment(timing.at, timing.zone)}` : timing.frequency === "daily" ? `Every day at ${clockTime(timing)}` : `Every ${weekdays[timing.weekday - 1]} at ${clockTime(timing)}`;
+  // A digest has one weekday. A question can have more, every few weeks, or a day of the month.
+  const days = () => (timing.weekdays ?? [timing.weekday]).map((day) => weekdays[day - 1]).join(", ");
+  const when = timing.frequency === "once" ? `Once, ${moment(timing.at, timing.zone)}` : (timing.frequency === "daily" ? "Every day"
+    : timing.frequency === "monthly" ? `Every month on day ${timing.day}${timing.day > 28 ? " or the last day" : ""}`
+      : timing.weeks > 1 ? `Every ${timing.weeks} weeks on ${days()}` : `Every ${days()}`) + ` at ${clockTime(timing)}`;
   return timing.zone === zone() ? when : `${when} (${timing.zone})`;
 }
 
 const openDigests = () => openPage("digests", "Digests", async () => {
   const turn = opening;
   let view = await api("GET", "/digests");
+  const questions = await questionParts();
   const results = h("div", {}), schedules = h("div", {}), digests = h("div", {}), adding = h("div", {});
   // Counts what buttons brought in, so a refresh that was asked for earlier doesn't undo it.
   let changes = 0, asking = false;
@@ -1240,14 +1245,71 @@ const openDigests = () => openPage("digests", "Digests", async () => {
     if (asking || document.hidden || digests.querySelector("form") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
     asking = true;
     const before = changes, next = await api("GET", "/digests").catch(() => null);
+    if (turn === opening) await questions.refresh();
     asking = false;
     if (next && before === changes && turn === opening && !digests.querySelector("form")) { view = next; draw(); }
   }, 5000);
   const part = (title, ...content) => h("section", { className: "section" }, h("h2", {}, title), ...content);
   return [h("p", { className: "quiet" }, "A digest picks out the open checklist items in your texts, or their first lines. It’s made on the home Mac and sends nothing to a provider. Only you see yours."),
     part("Results", results), part("Schedules", h("p", { className: "quiet" }, "Your browser can be closed. Home must be on. If the Mac was asleep, a run up to an hour late still happens, once."), schedules),
-    part("Your digests", digests), part("New digest", adding)];
+    part("Your digests", digests), part("New digest", adding), ...questions.parts];
 });
+
+const runWords = { done: ["Completed", "good"], running: ["In progress", ""], skipped: ["Skipped", "bad"], failed: ["Failed", "bad"], stopped: ["Stopped", ""],
+  uncertain: ["Not known", "bad"], deleted: ["Chat deleted", ""] };
+const modelTrouble = { off: "Its model is turned off", removed: "Its model was removed", unknown: "Its model hasn’t answered here with the current key", unavailable: "Its model didn’t work last time", unsupported: "Its model doesn’t work here" };
+
+/// Questions that Home asks by itself, and what became of each run. Without any, and while Home can't ask, there is nothing to show.
+async function questionParts() {
+  let view = await api("GET", "/tasks"), changes = 0;
+  const tasks = h("div", {}), runs = h("div", {});
+  const from = ({ model, provider, files, missing }) => [`${friendly(model)} · ${provider}`, ...files, missing > 0 && `${count(missing, "file")} removed`].filter(Boolean).join(", ");
+  const list = (items, empty) => items.length ? h("ul", { className: "files" }, items) : h("p", { className: "quiet" }, empty);
+  const take = (next) => { changes++; view = next; draw(); };
+  // The time of a single run comes back in seconds, as it was sent.
+  const taskRow = (task) => {
+    const problem = rowProblem(), stopped = ["paused", "stopped", "failed"].includes(task.state);
+    const state = task.upcoming.length ? "Next: " + moment(task.upcoming[0], task.timing.zone) : task.state === "failed" ? "Stopped. The last run below says why" : stateName[task.state];
+    const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/tasks/" + task.id, { active })), active ? "Question started." : "Question stopped.");
+    return h("li", { "data-row": task.id }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, task.name), h("small", {}, `${rhythm({ ...task.timing, at: task.timing.at * 1000 })}. ${state}`), h("small", {}, from(task.source))),
+      h("div", { className: "row" }, task.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"),
+        stopped && view.available && !(task.state === "failed" && task.timing.frequency === "once") && h("button", { type: "button", onclick: set(true) }, "Start again"),
+        sureButton("Remove", "Remove this question?", problem, async () => take(await api("DELETE", "/tasks/" + task.id)), "Question removed. Its answers are still in your chats."))),
+    task.state === "active" && modelTrouble[task.standing] && h("p", { className: "bad" }, `${modelTrouble[task.standing]}, so the next run won’t be sent.`),
+    h("details", {}, h("summary", { "aria-label": "What it asks: " + task.name }, "What it asks"), h("p", { className: "asked" }, task.prompt)), problem);
+  };
+  const runRow = (item) => {
+    const [word, className] = runWords[item.status];
+    return h("li", {}, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word),
+        h("small", {}, "For " + moment(item.due)), item.source && h("small", {}, from(item.source))),
+      item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${moment(item.due)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
+    item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem));
+  };
+  let shown = {};
+  const draw = () => {
+    // As above, a part that didn't change stays as it is.
+    for (const [part, data, make] of [
+      [tasks, view.tasks, () => list(view.tasks.map(taskRow), "No questions are scheduled.")], [runs, view.runs, () => list(view.runs.map(runRow), "No question has run yet.")]]) {
+      const now = JSON.stringify([data, view.available]);
+      if (shown[part === runs] === now) continue;
+      shown[part === runs] = now;
+      part.replaceChildren(make());
+    }
+  };
+  draw();
+  const refresh = async () => {
+    const before = changes, next = await api("GET", "/tasks").catch(() => null);
+    if (next && before === changes && !(tasks.contains(document.activeElement) && document.activeElement.classList.contains("danger"))) { view = next; draw(); }
+  };
+  const none = !view.available && !view.tasks.length && !view.runs.length;
+  return { refresh: none ? async () => {} : refresh, parts: none ? [] : [
+    h("section", { className: "section" }, h("h2", {}, "Scheduled questions"),
+      h("p", { className: "quiet" }, view.available ? "Home sends these to the provider by itself, also while no page is open, so they count toward your use. Only you see yours."
+        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks),
+    h("section", { className: "section" }, h("h2", {}, "Question history"), runs)] };
+}
 
 function rowProblem() { return h("p", { className: "bad", role: "alert", hidden: true }); }
 

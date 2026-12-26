@@ -270,6 +270,7 @@ dialog.small form > * { margin: 0; }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
 .reading { margin-top: 14px; }
 .reading section { padding: 10px 12px; border-radius: 10px; }
+.asked { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading section p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading .cited { background: var(--mine); }
 .reading img { width: 100%; border: 1px solid var(--line); }

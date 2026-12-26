@@ -69,6 +69,9 @@ class FakeProvider {
     } else if (question.includes("[code]")) {
       say("Try this:\n\n```python\nprint('é 🦭')\n");
       await new Promise((done) => this.#held.push(done));
+    } else if (question.includes("[cut]")) {
+      say("The first part ");
+      return setTimeout(() => response.destroy(), 100);
     } else if (question.includes("[markdown]")) {
       for (const part of FakeProvider.markdown.match(/[\s\S]{1,16}/g)) say(part);
     } else if (question.includes("4417")) {
@@ -99,7 +102,7 @@ class Server {
       const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => done(port)); });
     });
     this.origin = `http://127.0.0.1:${this.port}`;
-    const child = spawn(SERVER, [this.folder, String(this.port), ...this.desktop ? ["desktop"] : []], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(SERVER, [this.folder, String(this.port), ...this.extras ?? []], { stdio: ["ignore", "pipe", "pipe"] });
     this.child = child;
     this.ended = new Promise((done) => { child.on("exit", done); child.on("error", done); });
     let printed = "";
@@ -327,13 +330,13 @@ class Home {
 }
 
 /// Runs one independent workflow with a home of its own, and checks at the end that no browser saw an error or a key.
-/// With `desktop`, the server also has invented localGPT.app data to preview.
-function workflow(name, body, { desktop, ...options } = {}) {
+/// With `desktop`, the server also has invented localGPT.app data to preview. With `tasks` it asks scheduled questions.
+function workflow(name, body, { desktop, tasks, ...options } = {}) {
   test(name, { timeout: 120_000, ...options }, async () => {
     const home = new Home();
     try {
       await home.provider.start();
-      home.server.desktop = desktop;
+      home.server.extras = [desktop && "desktop", tasks && "tasks"].filter(Boolean);
       await home.server.start();
       home.browser = await playwright[ENGINE].launch();
       try {

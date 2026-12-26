@@ -66,7 +66,7 @@ extension HomeServer {
         [(try store.library(of: account.id), false), (try store.library(of: nil), true)]
     }
 
-    private func views(for account: Account) throws -> [FileView] {
+    func views(for account: Account) throws -> [FileView] {
         try shelves(of: account).flatMap { shelf in try shelf.library.entries().map { FileView(entry: $0, shared: shelf.shared) } }
     }
 
