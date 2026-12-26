@@ -4,9 +4,24 @@ import Foundation
 /// so a key only ever reaches the address the admin saved.
 enum ProviderTransport {
     /// Call `cancel` when done with the body, so a reply that is no longer wanted stops arriving.
-    typealias Reply = (status: Int, body: AsyncThrowingStream<Data, Error>, cancel: @Sendable () -> Void)
+    typealias Reply = (status: Int, wait: Int?, body: AsyncThrowingStream<Data, Error>, cancel: @Sendable () -> Void)
 
-    static func open(_ request: URLRequest) async throws -> Reply {
+    /// Opens a request and fails unless the provider took it.
+    static func accepted(_ request: URLRequest) async throws -> Reply {
+        let reply = try await open(request)
+        guard reply.status != 200 else { return reply }
+        defer { reply.cancel() }
+        var body = Data()
+        do {
+            for try await chunk in reply.body {
+                body.append(chunk)
+                if body.count > 65_536 { break }
+            }
+        } catch { /* The status still says what went wrong. */ }
+        throw ProviderFailure(status: reply.status, body: body, wait: reply.wait)
+    }
+
+    private static func open(_ request: URLRequest) async throws -> Reply {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -25,9 +40,8 @@ enum ProviderTransport {
 
     /// Reads a short reply in full.
     static func fetch(_ request: URLRequest, limit: Int = 8 * 1024 * 1024) async throws -> Data {
-        let (status, body, cancel) = try await open(request)
+        let (_, _, body, cancel) = try await accepted(request)
         defer { cancel() }
-        guard status == 200 else { throw ProviderFailure(status: status) }
         var data = Data()
         for try await chunk in body {
             data.append(chunk)
@@ -80,7 +94,8 @@ enum ProviderTransport {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            takeWaiting()?.resume(returning: (status, body, { dataTask.cancel() }))
+            let wait = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            takeWaiting()?.resume(returning: (status, wait.map { min(max($0, 1), 86_400) }, body, { dataTask.cancel() }))
             completionHandler(.allow)
         }
 

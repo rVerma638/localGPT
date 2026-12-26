@@ -34,6 +34,8 @@ struct ChatMessage: Codable, Equatable {
     let note: String
     /// What a reply about files could cite. Nil in every other chat.
     var citations: [Citation]?
+    /// What the provider counted. Nil when it gave no counts.
+    var usage: TokenUsage?
 }
 
 /// One person's chats, in a file no other account opens.
@@ -115,12 +117,13 @@ final class ChatStore: Sendable {
 
     func messages(in chat: UUID) throws -> [ChatMessage] {
         try db.locked {
-            try db.rows("SELECT id, role, text, state, note, citations FROM message WHERE chat_id = ? ORDER BY id",
+            try db.rows("SELECT id, role, text, state, note, citations, input_tokens, output_tokens FROM message WHERE chat_id = ? ORDER BY id",
                         [.text(chat.uuidString)]) {
                 guard let state = ChatMessage.State(rawValue: $0.text(3)) else { throw HomeError.storage }
                 let citations = $0.data(5)
                 return ChatMessage(id: $0.int(0), role: $0.text(1), text: $0.text(2), state: state, note: $0.text(4),
-                                   citations: citations.isEmpty ? nil : try JSONDecoder().decode([Citation].self, from: citations))
+                                   citations: citations.isEmpty ? nil : try JSONDecoder().decode([Citation].self, from: citations),
+                                   usage: TokenUsage(input: $0.int(6), output: $0.int(7)).reported)
             }
         }
     }

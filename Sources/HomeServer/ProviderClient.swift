@@ -1,9 +1,12 @@
 import ChatCore
 import Foundation
 
-struct TokenUsage: Equatable, Sendable {
+struct TokenUsage: Codable, Equatable, Sendable {
     var input = 0
     var output = 0
+
+    /// Nil when the provider gave no counts.
+    var reported: TokenUsage? { self == TokenUsage() ? nil : self }
 }
 
 enum ReplyPiece: Equatable, Sendable {
@@ -15,30 +18,83 @@ enum ReplyPiece: Equatable, Sendable {
 
 /// Why a provider request failed, without echoing anything the provider sent.
 enum ProviderFailure: LocalizedError, Equatable {
-    case key, limit, model, rejected, tooLong, refused, unavailable, connection, interrupted, format
+    case key, billing, model, rejected, tooLong, refused, unavailable, connection, interrupted, format
+    /// The key may not use this model. Some providers also answer this way for an account that may use none.
+    case denied
+    /// The provider named a part of the request that this model doesn't take, so no chat can work.
+    case unsupported
+    /// Too many messages at once. Some providers say how many seconds to wait.
+    case limit(wait: Int?)
 
     init(status: Int) {
         switch status {
-        case 401, 403: self = .key
-        case 404: self = .model
+        case 401: self = .key
+        case 403: self = .denied
+        // 410 is how a provider answers for a model it has retired.
+        case 404, 410: self = .model
         case 413: self = .tooLong
-        case 402, 429: self = .limit
+        case 402: self = .billing
+        case 429: self = .limit(wait: nil)
+        // NVIDIA accepted the request but won't stream the reply, so it may still run and be charged for.
+        case 202: self = .interrupted
         case 400..<500: self = .rejected
         default: self = .unavailable
         }
     }
 
+    /// Several causes share a status, so the provider's own error codes decide first. Its words are never kept.
+    init(status: Int, body: Data, wait: Int? = nil) {
+        let object = try? JSONSerialization.jsonObject(with: body)
+        // Gemini sometimes wraps the error in a list.
+        let error = ((object as? [Any])?.first ?? object) as? [String: Any]
+        self = Self.named(in: error?["error"]) ?? ProviderFailure(status: status)
+        if case .limit = self { self = .limit(wait: wait) }
+    }
+
+    /// Reads the fixed codes in an error object. Nil when none of them is known.
+    static func named(in error: Any?) -> ProviderFailure? {
+        guard let error = error as? [String: Any] else { return nil }
+        // Gemini lists its reasons. Anthropic has one code, which is more exact than the type beside it.
+        let reasons = (error["details"] as? [[String: Any]])?.map { $0["reason"] } ?? []
+        let detail = (error["details"] as? [String: Any])?["error_code"]
+        let names = ([detail, error["code"], error["type"], error["status"]] + reasons).compactMap { ($0 as? String)?.lowercased() }
+        for name in names {
+            switch name {
+            case "invalid_api_key", "api_key_invalid", "authentication_error": return .key
+            case "insufficient_quota", "billing_error", "credit_balance_exhausted", "organization_spend_limit_exceeded",
+                 "project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded",
+                 "enforced_spend_limit_reached": return .billing
+            case "context_length_exceeded", "request_too_large": return .tooLong
+            case "model_not_found": return .model
+            case "permission_error": return .denied
+            // Not "unsupported_value": OpenAI also sends it when the account must be verified first.
+            case "unsupported_parameter": return .unsupported
+            case "rate_limit_exceeded", "rate_limit_error", "slow_down": return .limit(wait: nil)
+            case "overloaded_error", "server_is_overloaded": return .unavailable
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    private static func delay(_ seconds: Int) -> String {
+        seconds < 90 ? "\(seconds) seconds" : seconds < 5400 ? "\((seconds + 59) / 60) minutes" : "\((seconds + 3599) / 3600) hours"
+    }
+
     var errorDescription: String? {
         switch self {
-        case .key: return "The provider didn’t accept the key, or the key can’t use this model. An admin can check it in Providers and models."
-        case .limit: return "The provider’s rate or spending limit was reached. Wait a moment, or check the account’s billing."
-        case .model: return "The provider couldn’t find this model. A model can be listed without being available to your account. Nothing was retried."
-        case .rejected: return "The provider rejected the request. The chat may be too long for this model, or the model may not support chat."
-        case .tooLong: return "This chat is too long to send. Start a new chat."
+        case .key: return "The provider didn’t accept the key. An admin can check it in Providers and models."
+        case .denied: return "The provider doesn’t let this home’s key use this model. Try another model. If none work, an admin can check the key’s permissions on the provider’s website."
+        case .unsupported: return "This model doesn’t accept messages the way Home sends them. Start a new chat with another model."
+        case .billing: return "The provider account is out of credit or has reached its spending limit. An admin can check billing on the provider’s website."
+        case .limit(let wait): return "The provider is getting too many messages from this home. Try again in " + (wait.map(Self.delay) ?? "a minute") + ". Nothing was retried."
+        case .model: return "The provider couldn’t find this model. A model can be listed without being available to your account. Start a new chat with another model."
+        case .rejected: return "The provider rejected the request. The chat may be too long for this model, the model may not work here, or the account may have reached a spending limit. Try a new chat or another model."
+        case .tooLong: return "This chat is too long for the model. Start a new chat."
         case .refused: return "The model declined to answer. Try rephrasing, or start a new chat."
         case .unavailable: return "The provider is having problems. Try again later. Nothing was retried."
         case .connection: return "Couldn’t reach the provider. Check the internet connection and the provider’s address."
-        case .interrupted: return "The reply stopped before it was complete. The provider may still charge for it. Nothing was retried."
+        case .interrupted: return "The reply stopped before it was complete. The provider may still charge for it. Nothing was retried, so you can send your question again."
         case .format: return "The provider sent something this app doesn’t understand. Check the provider’s type and address."
         }
     }
@@ -155,6 +211,36 @@ struct ProviderClient: Sendable {
     /// OpenAI-compatible providers send token counts after the reply ends, then `[DONE]`.
     func isLast(_ event: String, ended: Bool) -> Bool { event == "[DONE]" || (ended && provider.kind != .compatible) }
 
+    /// Reads one reply to its end and returns the closing note.
+    func read(_ body: AsyncThrowingStream<Data, Error>, _ receive: @Sendable (ReplyPiece) async throws -> Void) async throws -> String {
+        var parser = EventParser()
+        var ending: String?
+        do {
+            reading: for try await chunk in body {
+                for event in try parser.feed(chunk) {
+                    for piece in try pieces(event) {
+                        if case .end(let note) = piece { ending = note } else { try await receive(piece) }
+                    }
+                    if isLast(event, ended: ending != nil) { break reading }
+                }
+            }
+        } catch ProviderFailure.interrupted where ending != nil {
+            // The reply was already complete when the connection dropped.
+        }
+        try Task.checkCancellation()
+        guard let ending else { throw ProviderFailure.interrupted }
+        return ending
+    }
+
+    /// Whether the reply ended because it reached its length limit.
+    static func ranOut(_ ending: String) -> Bool { ending == cutShort }
+
+    /// Why a finished reply has no text. A thinking model can use up its length before it writes anything.
+    static func emptyNote(_ ending: String) -> String {
+        ranOut(ending) ? "The model reached its length limit before it wrote an answer. Try a shorter question or another model."
+            : "The model sent an empty reply. Try again, or start a new chat with another model."
+    }
+
     private static let cutShort = "The reply reached the length limit and was cut short."
 
     func pieces(_ event: String) throws -> [ReplyPiece] {
@@ -185,7 +271,8 @@ struct ProviderClient: Sendable {
             let reason = (response?["incomplete_details"] as? [String: Any])?["reason"] as? String
             if reason == "content_filter" { throw ProviderFailure.refused }
             return used + [.end(note: cutShort)]
-        case "response.failed", "error": throw ProviderFailure.unavailable
+        case "response.failed": throw ProviderFailure.named(in: response?["error"]) ?? .unavailable
+        case "error": throw ProviderFailure.named(in: object["error"] ?? object) ?? .unavailable
         default: return []
         }
     }
@@ -206,13 +293,13 @@ struct ProviderClient: Sendable {
             case "end_turn", "stop_sequence": return used + [.end(note: "")]
             default: return used
             }
-        case "error": throw ProviderFailure.unavailable
+        case "error": throw ProviderFailure.named(in: object["error"]) ?? .unavailable
         default: return []
         }
     }
 
     private static func completions(_ object: [String: Any]) throws -> [ReplyPiece] {
-        if object["error"] is [String: Any] { throw ProviderFailure.unavailable }
+        if object["error"] is [String: Any] { throw ProviderFailure.named(in: object["error"]) ?? .unavailable }
         var pieces = usage(object["usage"], "prompt_tokens", "completion_tokens")
         guard let choice = (object["choices"] as? [[String: Any]])?.first else { return pieces }
         if let text = (choice["delta"] as? [String: Any])?["content"] as? String, !text.isEmpty {
@@ -243,7 +330,12 @@ enum ProviderRules {
 
     static func validModel(_ id: String) -> Bool {
         (1...200).contains(id.utf8.count) && id.utf8.allSatisfy { (33...126).contains($0) }
-            && !id.hasPrefix("sk-") && !id.hasPrefix("nvapi-")
+            && !looksLikeKey(id)
+    }
+
+    /// Names and model IDs are shown to others and kept in the activity log, so a key pasted into the wrong box is refused.
+    static func looksLikeKey(_ text: String) -> Bool {
+        ["sk-", "nvapi-", "AIza", "AQ."].contains { text.hasPrefix($0) }
     }
 
     static func key(_ text: String, address: URL) throws -> String {
@@ -260,6 +352,7 @@ enum ProviderRules {
         guard (1...60).contains(name.count), !name.contains(where: \.isNewline) else {
             throw HomeError.invalid("Enter a name of up to 60 characters.")
         }
+        guard !looksLikeKey(name) else { throw HomeError.invalid("That looks like an API key. Paste it in the API key box instead.") }
         return name
     }
 
