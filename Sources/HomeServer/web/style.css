@@ -86,6 +86,9 @@ nav h3, nav summary { font-size: 13px; font-weight: 600; color: var(--quiet); ma
 nav h3:first-child { margin-top: 0; }
 nav summary { min-height: 32px; cursor: pointer; border-radius: 8px; }
 nav .list p { padding: 4px 8px; }
+nav .list .folder button { padding-left: 24px; }
+nav .list .folder .edit { font-size: 13px; color: var(--quiet); }
+nav .list summary { overflow-wrap: anywhere; }
 nav .list small { display: block; color: var(--quiet); font-weight: 400; font-size: 13px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
 nav .found span { display: block; overflow: hidden; text-overflow: ellipsis; }
 nav .foot { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 2px; }
@@ -251,6 +254,9 @@ label.check > input { margin: 0; }
 .compose .choices { justify-content: start; flex: 1; }
 .compose .choices button { font-size: 14px; white-space: nowrap; }
 dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--ink); }
+dialog.small { width: min(420px, calc(100vw - 24px)); }
+dialog.small form { display: grid; gap: 14px; margin-top: 14px; }
+dialog.small form > * { margin: 0; }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
 .reading { margin-top: 14px; }
 .reading section { padding: 10px 12px; border-radius: 10px; }

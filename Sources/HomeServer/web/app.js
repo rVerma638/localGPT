@@ -31,7 +31,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -145,7 +145,7 @@ function saveFile(file, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() };
 
 // Setup and sign-in
 
@@ -284,7 +284,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
+  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -380,11 +380,19 @@ function drawList(current) {
   }, chat.title);
   const group = (title, chats) => chats.length ? [h("h3", {}, title), ...chats.map(row)] : [];
   const active = state.chats.filter((chat) => !chat.archived), archived = state.chats.filter((chat) => chat.archived);
-  const pinned = active.filter((chat) => chat.pinned), others = active.filter((chat) => !chat.pinned);
-  const open = list.querySelector("details")?.open || archived.some((chat) => chat.id === current);
+  const pinned = active.filter((chat) => chat.pinned), others = active.filter((chat) => !chat.pinned && !chat.folder);
+  const folder = (name) => {
+    const chats = active.filter((chat) => !chat.pinned && chat.folder === name);
+    return h("details", { className: "folder", open: !state.shut.has(name) || chats.some((chat) => chat.id === current),
+      ontoggle: (event) => { if (event.target.open) state.shut.delete(name); else state.shut.add(name); } },
+    h("summary", {}, `${name} (${chats.length})`), chats.map(row),
+    h("button", { type: "button", className: "edit", "aria-label": `Rename or remove the folder ${name}`, onclick: () => editFolder(name) }, "Rename or remove"));
+  };
+  const folders = folderNames().map(folder);
+  const open = list.querySelector("details.archived")?.open || archived.some((chat) => chat.id === current);
   const place = list.scrollTop;
-  list.replaceChildren(...group("Pinned", pinned), ...pinned.length ? group("Chats", others) : others.map(row),
-    ...archived.length ? [h("details", { open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
+  list.replaceChildren(...group("Pinned", pinned), ...folders, ...pinned.length || folders.length ? group("Chats", others) : others.map(row),
+    ...archived.length ? [h("details", { className: "archived", open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
     ...state.chats.length ? [] : [h("p", { className: "quiet" }, "Your chats will appear here.")]);
   list.scrollTop = place;
   document.title = "localGPT Home";
@@ -396,6 +404,62 @@ function drawList(current) {
     } else button.removeAttribute("aria-current");
   }
   offerPages();
+}
+
+/// Folders exist as long as a chat is in them. An archived chat keeps its folder for when it is restored.
+const folderNames = () => [...new Set(state.chats.map((chat) => chat.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
+/// A small form over the page. `submit` gets its values, and the window closes once that worked. `after` puts the
+/// keyboard back, because what opened the window may have been drawn again.
+function ask(title, action, submit, done, after, ...content) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const save = h("button", { type: "submit", className: "main" }, action);
+  const close = () => { dialog.close(); after(); };
+  const form = h("form", { onsubmit: async (event) => {
+    event.preventDefault();
+    let worked = false;
+    await run(save, problem, async () => { await submit(Object.fromEntries(new FormData(form))); worked = true; }, done);
+    if (worked && dialog.open) close();
+  } }, content.flat(), problem, h("div", { className: "row" }, save, h("button", { type: "button", onclick: close }, "Cancel")));
+  const dialog = h("dialog", { className: "small", "aria-label": title, onclose: () => dialog.remove(),
+    oncancel: (event) => { event.preventDefault(); close(); } }, h("h2", {}, title), form);
+  root.append(dialog);
+  dialog.showModal();
+  return { dialog, problem, close };
+}
+
+/// Without a name a folder goes away, which has a button of its own.
+function folderName(text) {
+  if (!text.trim()) throw new Error("Enter a folder name.");
+  return text;
+}
+const folderField = (props) => field("Folder name", { name: "name", maxLength: 60, autocomplete: "off", ...props });
+
+function editFolder(name) {
+  const take = async (to) => {
+    state.chats = await api("PUT", "/folders", { from: name, to });
+    if (state.chat) state.chat = state.chats.find((chat) => chat.id === state.chat.id) ?? state.chat;
+    drawList(openNow());
+  };
+  const back = () => (list.querySelector(".folder > summary") ?? document.getElementById("new")).focus();
+  const problem = rowProblem();
+  const { dialog, close } = ask("Rename or remove a folder", "Save", (values) => take(folderName(values.name)), "Folder renamed.", back,
+    folderField({ value: name }), h("p", { className: "quiet" }, "With the name of another folder, the two become one."),
+    sureButton("Remove folder", "Remove it and keep the chats?", problem, async () => { await take(""); close(); }, "Folder removed. Its chats are still here."), problem);
+  dialog.querySelector("input").select();
+}
+
+function moveChat(chat, change, back) {
+  const names = folderNames(), last = names.length + 1;
+  const choice = h("select", { name: "choice" }, ["No folder", ...names, "New folder"].map((name, index) => h("option", { value: index }, name)));
+  choice.value = chat.folder ? names.indexOf(chat.folder) + 1 : names.length ? 0 : last;
+  const name = folderField();
+  const show = () => { name.hidden = Number(choice.value) !== last; name.lastChild.disabled = name.hidden; };
+  choice.addEventListener("change", show);
+  show();
+  ask("Move to a folder", "Move", (values) => change({ folder: Number(values.choice) === last ? folderName(values.name) : ["", ...names][values.choice] }), "Chat moved.", back,
+    h("label", {}, "Folder", choice), name);
+  (name.hidden ? choice : name.lastChild).focus();
 }
 
 /// Finds chats by their name or what was said in them. While there are words in the box, results replace the list.
@@ -645,6 +709,10 @@ async function openChat(id, message) {
       h("button", { type: "button", onclick: rename }, "Rename"),
       !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }, pinned ? "Chat unpinned." : "Chat pinned.") }, pinned ? "Unpin" : "Pin"),
       h("button", { type: "button", onclick: act({ archived: !archived }, archived ? "Chat restored." : "Chat archived. Find it under Archived in the menu.") }, archived ? "Restore" : "Archive"),
+      h("button", { type: "button", onclick: (event) => {
+        event.currentTarget.closest("details").open = false;
+        moveChat(state.chat, change, () => main.querySelector(".more > summary")?.focus());
+      } }, "Move to folder"),
       h("button", { type: "button", onclick: save("md") }, "Export as Markdown"),
       h("button", { type: "button", onclick: save("json") }, "Export as JSON"),
       sureButton("Delete", "Delete for good?", problem, async () => {
