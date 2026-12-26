@@ -280,6 +280,15 @@ fieldset { border: 0; margin: 0; padding: 0; }
 legend { font-weight: 600; font-size: 14px; padding: 0; }
 .lines { margin: 8px 0 0; padding-left: 20px; }
 .files form.panel { margin-top: 12px; }
+.composer { margin-top: 14px; }
+.question p { margin: 0; }
+.question p.quiet { margin-top: -8px; }
+.question ol { margin: 8px 0; padding-left: 24px; }
+.question ol small { display: block; color: var(--quiet); }
+.question .days { gap: 4px 16px; margin-top: 5px; }
+.question .days label { margin: 0; min-height: 40px; }
+.question .cap { margin-block: 5px 16px; }
+.question .cap label { flex: 1 1 120px; }
 
 /* Only the recovery page is ever printed. */
 @media print {

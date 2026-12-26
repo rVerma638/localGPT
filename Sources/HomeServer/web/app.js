@@ -1309,8 +1309,129 @@ async function questionParts() {
   return { refresh: none ? async () => {} : refresh, parts: none ? [] : [
     h("section", { className: "section" }, h("h2", {}, "Scheduled questions"),
       h("p", { className: "quiet" }, view.available ? "Home sends these to the provider by itself, also while no page is open, so they count toward your use. Only you see yours."
-        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks),
+        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks, view.available && composer(take)),
     h("section", { className: "section" }, h("h2", {}, "Question history"), runs)] };
+}
+
+/// The moment of a date and time as a clock in `timeZone` shows it. Nothing when clocks skip it, and the first when it comes twice.
+function momentIn(text, timeZone) {
+  const wanted = new Date(text + "Z").getTime();
+  if (Number.isNaN(wanted)) return undefined;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+  const shown = (time) => {
+    const { year, month, day, hour, minute } = Object.fromEntries(parts.formatToParts(time).map(({ type, value }) => [type, Number(value)]));
+    return Date.UTC(year, month - 1, day, hour, minute);
+  };
+  // How far the clock is from UTC a day before and a day after covers a change in between.
+  return [-86400000, 86400000].map((step) => wanted - (shown(wanted + step) - (wanted + step))).sort((a, b) => a - b).find((time) => shown(time) === wanted);
+}
+
+const timeZones = () => [...new Set([zone(), "UTC", ...Intl.supportedValuesOf?.("timeZone") ?? []])];
+
+/// A button that opens the form for a new scheduled question.
+function composer(take) {
+  const problem = rowProblem(), place = h("div", {});
+  const open = h("button", { type: "button", onclick: () => run(open, problem, async () => {
+    const [models, { files }] = await Promise.all([api("GET", "/models"), api("GET", "/files")]);
+    if (!open.isConnected) return;
+    const close = () => { place.replaceChildren(); open.hidden = false; };
+    place.replaceChildren(questionForm(models.filter((model) => model.available), files, (next) => { close(); take(next); open.focus(); }, () => { close(); open.focus(); }));
+    open.hidden = true;
+    place.querySelector("input").focus();
+  }) }, "New scheduled question");
+  return h("div", { className: "composer" }, h("div", { className: "row" }, open), problem, place);
+}
+
+/// Everything about a question is chosen here, because it can't be edited later. Saving it approves nothing.
+function questionForm(models, files, done, cancel) {
+  const problem = rowProblem();
+  const choices = (name, options, value) => h("select", { name }, options.map(([key, label, disabled]) => h("option", { value: key, disabled: Boolean(disabled), selected: key === value }, label)));
+  const two = (number) => String(number).padStart(2, "0");
+  // Nobody watches a run, so the server takes only a model that has answered here. The others say why they can't be chosen.
+  const why = { unknown: "hasn’t answered here yet", unavailable: "unavailable last time", unsupported: "doesn’t work here" };
+  const model = choices("model", [["", "Choose a model", true], ...models.map((each, index) =>
+    [String(index), `${friendly(each.model, each.label)} · ${each.provider}` + (each.standing === "working" ? "" : ` (${why[each.standing] ?? "not available"})`), each.standing !== "working"])], "");
+  model.required = true;
+  const frequency = choices("frequency", [["daily", "Every day"], ["weekly", "On chosen days of the week"], ["monthly", "On a day of the month"], ["once", "Once"]], "daily");
+  const area = choices("zone", timeZones().map((name) => [name, name.replaceAll("_", " ")]), zone());
+  const missed = choices("missed", [["withinHour", "Run it if it’s less than an hour late"], ["skip", "Skip it"], ["latest", "Run the latest one when Home is back"]], "withinHour");
+  const time = field("Time", { name: "time", type: "time", value: "08:00" });
+  const tomorrow = new Date(Date.now() + 86400000);
+  const at = field("Date and time", { name: "at", type: "datetime-local", value: `${tomorrow.getFullYear()}-${two(tomorrow.getMonth() + 1)}-${two(tomorrow.getDate())}T08:00` });
+  const days = h("fieldset", {}, h("legend", {}, "Days"), h("div", { className: "row days" }, weekdays.map((name, index) =>
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "weekday", value: index + 1 }), name))));
+  const weeks = h("label", {}, "How many weeks apart", choices("weeks", Array.from({ length: 8 }, (_, index) => [String(index + 1), index ? `Every ${index + 1} weeks` : "Every week"]), "1"));
+  const day = field("Day of the month", { name: "day", type: "number", min: 1, max: 31, step: 1, inputMode: "numeric", value: 1 });
+  const dayNote = h("p", { className: "quiet" }, "In a shorter month, it’s the last day.");
+  const show = () => {
+    const kind = frequency.value;
+    for (const [part, kinds] of [[time, ["daily", "weekly", "monthly"]], [at, ["once"]], [days, ["weekly"]], [weeks, ["weekly"]], [day, ["monthly"]], [dayNote, ["monthly"]]]) {
+      part.hidden = !kinds.includes(kind);
+      // A hidden field must not hold back the form.
+      for (const control of part.querySelectorAll("input, select")) control.disabled = part.hidden;
+    }
+  };
+  /// The times as the server takes them. It checks them again.
+  const when = () => {
+    const data = new FormData(form), kind = frequency.value, result = { frequency: kind, zone: area.value, missed: missed.value };
+    if (kind === "once") {
+      const found = momentIn(data.get("at"), area.value);
+      if (found === undefined) throw new Error(data.get("at") ? "Clocks go forward then, so that time doesn’t exist. Choose another one." : "Choose a date and time.");
+      return { ...result, at: found / 1000 };
+    }
+    if (!data.get("time")) throw new Error("Choose a time.");
+    const [hour, minute] = data.get("time").split(":").map(Number);
+    if (kind === "weekly") {
+      const chosen = data.getAll("weekday").map(Number);
+      if (!chosen.length) throw new Error("Choose at least one day.");
+      return { ...result, hour, minute, weekdays: chosen, weeks: Number(data.get("weeks")) };
+    }
+    return { ...result, hour, minute, ...kind === "monthly" && { day: Number(data.get("day")) } };
+  };
+
+  const preview = h("div", { role: "status" });
+  let asked = 0;
+  const look = h("button", { type: "button", onclick: () => run(look, problem, async () => {
+    if (day.lastChild.disabled === false && !day.lastChild.reportValidity()) return;
+    const turn = ++asked, timing = when();
+    const { dates } = await api("POST", "/tasks/preview", timing);
+    if (turn !== asked) return;
+    const say = (date, timeZone) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: "short" });
+    preview.replaceChildren(h("p", {}, dates.length > 1 ? "The next runs would be:" : "It would run:"),
+      h("ol", {}, dates.map((date) => h("li", {}, say(date, timing.zone), timing.zone !== zone() && h("small", {}, "Here: " + say(date, zone()))))),
+      h("p", { className: "quiet" }, "Nothing is saved or sent yet."));
+  }) }, "Show the next runs");
+  /// What was shown no longer fits what is chosen.
+  const stale = () => { asked++; preview.replaceChildren(); };
+
+  const save = h("button", { type: "submit", className: "main" }, "Save question");
+  const chooseFiles = files.length > 0 && h("details", { className: "about" }, h("summary", {}, "Files it may use"),
+    h("p", { className: "quiet" }, "Matching passages go to the provider each time it runs."),
+    h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id }),
+      h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : ""))))))));
+  const form = h("form", { className: "panel question", onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      const data = new FormData(form), chosen = models[model.value], timing = when();
+      const amount = data.get("amount").trim(), currency = data.get("currency").trim();
+      done(await api("POST", "/tasks", { name: data.get("name"), prompt: data.get("prompt"), provider: chosen.providerID, model: chosen.model, files: data.getAll("file"), when: timing,
+        limit: { tokens: Math.round(Number(data.get("tokens")) * 1000), ...amount && { amount }, ...currency && { currency } } }));
+    }, "Question saved. It isn’t approved, so nothing is sent.");
+  } }, field("Name", { name: "name", maxLength: 60, autocomplete: "off" }),
+  h("label", {}, "What to ask", h("textarea", { name: "prompt", rows: 4, required: true, maxLength: 32000 })),
+  h("label", {}, "Model", model), h("p", { className: "quiet" }, "No other model is used in its place. One that hasn’t answered here can be chosen after you try it in a chat."), chooseFiles,
+  h("label", {}, "Run", frequency), days, weeks, day, dayNote, time, at, h("label", {}, "Time zone", area),
+  h("label", {}, "If Home was off at that time", missed), h("div", { className: "row" }, look), preview,
+  field("Most it may use in a month, in thousands of tokens", { name: "tokens", type: "number", min: 0.001, max: 1000000, step: 0.001, inputMode: "decimal" }),
+  h("fieldset", {}, h("legend", {}, "Most it may cost in a month (optional)"), h("div", { className: "row cap" },
+    h("label", {}, "Amount", h("input", { name: "amount", inputMode: "decimal", autocomplete: "off", maxLength: 20, placeholder: "2.50" })),
+    h("label", {}, "Currency", h("input", { name: "currency", autocomplete: "off", autocapitalize: "characters", spellcheck: false, maxLength: 3, placeholder: "USD" }))),
+  h("p", { className: "quiet" }, "This needs a price for the model, which an admin enters. Costs are estimates.")),
+  h("p", { className: "quiet" }, "A saved question can’t be edited, and it runs only after you approve it separately."), problem,
+  h("div", { className: "row" }, save, h("button", { type: "button", onclick: cancel }, "Cancel")));
+  for (const part of [frequency, area, missed, days, weeks, day, time, at]) part.addEventListener("input", () => { show(); stale(); });
+  show();
+  return form;
 }
 
 function rowProblem() { return h("p", { className: "bad", role: "alert", hidden: true }); }
