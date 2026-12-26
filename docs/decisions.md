@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 027 · Custom times for tasks
+
+**26 December 2026 · [#36](https://github.com/rVerma638/localGPT/issues/36), on a branch.** Extends the times in ADR 026. Tasks are still turned off. Digests and localGPT.app keep once, daily and weekly as they were.
+
+- **Four rules.** Once, daily, chosen weekdays every one to eight weeks, and a day of the month. A month without that day uses its last one. Every second week counts from the week of the next possible run, and weeks start on Monday.
+- **One slot a day at most,** in the time zone the task was made in, whatever zone the Mac is in. When clocks go forward over a time, the run moves to the next time there is. When a time comes twice, only the first counts.
+- **A missed run is a choice.** Run on time only (two minutes allowed), run up to an hour late (the default, as for digests), or run the latest one whenever Home is back. Many missed runs never become many questions.
+- **Missed runs are shown.** Slots that are too old get one entry together, with how many there were. Nothing is sent for them.
+- **A preview uses the same code as the scheduler.** `POST /api/tasks/preview` returns the next five dates and saves nothing.
+
+There is no new database version, because version 10 has not left its branch.
+
 ## ADR 026 · Scheduled questions
 
 **26 December 2026 · [#34](https://github.com/rVerma638/localGPT/issues/34), on a branch and turned off.** Adds to digests (ADR 019), which stay as they are and still send nothing.
@@ -12,7 +24,7 @@
 - **A slot is used up before anything is sent.** A crash can lose a run, but never send it twice. A run that was being sent when Home stopped says that the provider may have received it.
 - **A run becomes a chat.** It goes through the same path as a message, so limits, usage, stopping and errors work the same, and only its person can read it.
 - **What stops a task and what doesn't.** Something a person has to settle stops it: the model, or a file that is gone. A monthly limit skips the run and leaves the task on. With three replies already in progress the run waits for up to an hour. Someone whose access is off has no runs, and no slot is used.
-- **Same times as digests,** with the same rules for sleep, restarts and clock changes. A restored home starts with tasks paused.
+- **Its times** are in ADR 027. A restored home starts with tasks paused.
 
 home.v1.db moves to version 10, one way.
 

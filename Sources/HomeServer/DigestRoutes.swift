@@ -58,7 +58,7 @@ extension HomeServer {
     }
 
     /// How a page describes a schedule.
-    struct Timing: Encodable {
+    private struct Timing: Encodable {
         enum Frequency: String, Codable { case once, daily, weekly, soon }
 
         let frequency: Frequency
@@ -205,7 +205,7 @@ extension HomeServer {
     }
 
     /// Dates arrive as seconds, which every browser writes the same way.
-    struct TimingForm: Decodable {
+    private struct TimingForm: Decodable {
         let value: Timing
 
         private enum Keys: String, CodingKey { case frequency, at, weekday, hour, minute, zone }

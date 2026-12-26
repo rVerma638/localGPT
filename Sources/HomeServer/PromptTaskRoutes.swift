@@ -15,9 +15,10 @@ extension HomeServer {
         let model: String
         let standing: ModelStanding
         let files: [UUID]
-        let timing: Timing
+        let timing: RecurrenceForm
         let state: DigestSchedule.State
-        let next: Date?
+        /// The next few runs. Empty when it isn't on.
+        let upcoming: [Date]
     }
 
     private struct RunView: Encodable {
@@ -45,8 +46,8 @@ extension HomeServer {
             available: runsPromptTasks,
             tasks: try store.tasks(of: person.id).map { task in
                 TaskView(id: task.id, name: task.name, prompt: task.prompt, providerID: task.choice.provider, provider: task.provider,
-                         model: task.choice.model, standing: try standing(task.choice), files: task.files, timing: Timing(task.timing),
-                         state: task.state, next: task.next(now: now))
+                         model: task.choice.model, standing: try standing(task.choice), files: task.files, timing: RecurrenceForm(task.timing),
+                         state: task.state, upcoming: task.next(now: now).map { [$0] + task.timing.preview(after: $0, count: 4) } ?? [])
             },
             runs: try store.taskRuns(of: person.id).prefix(30).map { run in
                 let chat = run.chat.flatMap { known.contains($0) ? $0 : nil }
@@ -121,7 +122,7 @@ extension HomeServer {
             let provider: UUID
             let model: String
             let files: [UUID]?
-            let when: TimingForm
+            let when: RecurrenceForm
         }
         router.post("/api/tasks") { request, _ in
             _ = try self.reader(request)
@@ -137,8 +138,17 @@ extension HomeServer {
                 throw HomeError.missing("One of these files can’t be used. Reload the page and choose again.")
             }
             try self.store.addTask(name, prompt: prompt, provider: provider, model: model.id, files: files,
-                                   timing: try form.when.value.timing(now: now), for: person.id, now: now)
+                                   timing: try form.when.timing(now: now), for: person.id, now: now)
             return try self.tasksView(person)
+        }
+
+        // Shows when a task would run before anyone saves it. It changes nothing, so it works while tasks are off.
+        router.post("/api/tasks/preview") { request, _ in
+            _ = try self.reader(request)
+            let form = try await Self.body(RecurrenceForm.self, request)
+            _ = try self.reader(request)
+            let now = Date()
+            return try Self.json(["dates": try form.timing(now: now).preview(after: now)])
         }
 
         struct Change: Decodable { let active: Bool }
