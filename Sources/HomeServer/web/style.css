@@ -47,6 +47,10 @@ button.danger { color: var(--bad); }
 h1:focus { outline: none; }
 :focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
 input:not([type=checkbox]), select, textarea { width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+/* Safari on a Mac draws a menu at its own height, whatever its min-height says, so the arrow here is ours. */
+select { appearance: none; -webkit-appearance: none; padding-right: 34px; text-overflow: ellipsis; cursor: pointer;
+  background: linear-gradient(45deg, transparent 50%, var(--quiet) 50%) right 17px center / 6px 6px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--quiet) 50%) right 11px center / 6px 6px no-repeat, var(--bg); }
 input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--tint); flex: none; }
 label { display: block; font-weight: 600; font-size: 14px; }
 label > :is(input, select, textarea) { margin-top: 5px; font-weight: 400; font-size: 16px; }
@@ -147,7 +151,7 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .compose .box:focus-within { border-color: var(--tint); }
 .compose textarea { border: 0; outline: 0; resize: none; max-height: 40vh; background: none; }
 .compose .row { justify-content: space-between; flex-wrap: nowrap; }
-.compose select { border: 0; min-height: 40px; width: auto; max-width: 70%; background: none; font-size: 14px; color: var(--quiet); }
+.compose select { border: 0; min-height: 40px; width: auto; max-width: 70%; background-color: transparent; font-size: 14px; color: var(--quiet); }
 .compose .bad { margin: 0 8px 8px; font-size: 14px; }
 
 /* Providers */
