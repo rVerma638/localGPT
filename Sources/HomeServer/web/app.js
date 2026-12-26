@@ -30,9 +30,40 @@ const session = {
     opening++;
     state.reply?.abort();
     localStorage.removeItem("session");
+    kept.clear();
     Object.assign(state, { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
   },
 };
+
+/// What this tab needs after a reload: unsent text and which chat was open. It never leaves the tab, belongs to one
+/// person, and goes when their session ends. A full or blocked storage only costs the reload.
+const kept = {
+  set(name, value) {
+    try {
+      sessionStorage.removeItem(name);
+      if (value) sessionStorage.setItem(name, value);
+    } catch { /* Still in the page. */ }
+  },
+  get(name) { try { return sessionStorage.getItem(name); } catch { return null; } },
+  names() { try { return Object.keys(sessionStorage); } catch { return []; } },
+  clear() { try { sessionStorage.clear(); } catch { /* Nothing was kept. */ } },
+};
+
+/// Unsent text. A chat that hasn't started is `null`.
+function setDraft(chat, text) {
+  if (text) state.drafts.set(chat, text); else state.drafts.delete(chat);
+  kept.set("draft " + (chat ?? "new"), text);
+}
+
+/// Brings back this person's unsent text after a reload. Returns the chat that was open.
+function recall() {
+  if (kept.get("person") !== state.account.id) kept.clear();
+  kept.set("person", state.account.id);
+  for (const name of kept.names()) {
+    if (name.startsWith("draft ")) state.drafts.set(name === "draft new" ? null : name.slice(6), kept.get(name));
+  }
+  return kept.get("open");
+}
 
 /// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
 function signedOut() {
@@ -214,6 +245,8 @@ document.addEventListener("keydown", (event) => {
 
 async function openHome() {
   Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
+  // Before anything can be opened or typed.
+  const last = recall();
   list = h("div", { className: "list", "aria-label": "Chats" });
   main = h("main");
   const go = (action) => () => { frame.classList.remove("open"); action(); };
@@ -221,6 +254,7 @@ async function openHome() {
     h("nav", { "aria-label": "Main" },
       h("strong", {}, "localGPT Home"),
       h("button", { type: "button", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
+      chatSearch(),
       list,
       h("div", { className: "foot" },
         h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
@@ -256,7 +290,7 @@ async function openHome() {
   }
   Object.assign(state, { chats, models });
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
-  else await openChat(null);
+  else await openChat(chats.some((chat) => chat.id === last) ? last : null);
 }
 
 function leave() {
@@ -287,12 +321,53 @@ async function finishLeaving() {
 const openNow = () => frame.querySelector(".foot [aria-current=true]")?.id ?? state.chat?.id;
 
 function drawList(current) {
-  list.replaceChildren(...state.chats.map((chat) => h("button", {
+  const row = (chat) => h("button", {
     type: "button", title: chat.title, "aria-current": String(chat.id === current),
     onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
-  }, chat.title)));
+  }, chat.title);
+  const group = (title, chats) => chats.length ? [h("h3", {}, title), ...chats.map(row)] : [];
+  const active = state.chats.filter((chat) => !chat.archived), archived = state.chats.filter((chat) => chat.archived);
+  const pinned = active.filter((chat) => chat.pinned), others = active.filter((chat) => !chat.pinned);
+  const open = list.querySelector("details")?.open || archived.some((chat) => chat.id === current);
+  const place = list.scrollTop;
+  list.replaceChildren(...group("Pinned", pinned), ...pinned.length ? group("Chats", others) : others.map(row),
+    ...archived.length ? [h("details", { open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
+    ...state.chats.length ? [] : [h("p", { className: "quiet" }, "Your chats will appear here.")]);
+  list.scrollTop = place;
   for (const page of ["files", "digests", "admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
   offerPages();
+}
+
+/// Finds chats by their name or what was said in them. While there are words in the box, results replace the list.
+function chatSearch() {
+  const found = h("div", { className: "list found", hidden: true });
+  let turn = 0, timer;
+  const look = async () => {
+    const mine = ++turn, text = input.value.trim();
+    found.hidden = !text;
+    list.hidden = Boolean(text);
+    if (!text) { found.replaceChildren(); return; }
+    let content;
+    try {
+      const matches = await api("POST", "/chats/search", { text });
+      content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat")), ...matches.map((match) => h("button", { type: "button", title: match.title,
+        onclick: () => { frame.classList.remove("open"); openChat(match.chat, match.message); } },
+      h("span", {}, match.title), h("small", {}, [match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
+        : [h("p", { className: "quiet", role: "status" }, "No chats have these words.")];
+    } catch (error) { content = [h("p", { className: "bad" }, error.message)]; }
+    if (mine === turn) found.replaceChildren(...content);
+  };
+  const input = h("input", { type: "search", "aria-label": "Search chats", placeholder: "Search chats", maxLength: 500, autocomplete: "off",
+    oninput: () => { clearTimeout(timer); timer = setTimeout(look, input.value.trim() ? 250 : 0); },
+    onkeydown: (event) => {
+      if (event.key !== "Escape" || !input.value) return;
+      event.stopPropagation();
+      event.preventDefault();
+      input.value = "";
+      clearTimeout(timer);
+      look();
+    } });
+  return [input, found];
 }
 
 /// Brings an open page up to date after someone else changed a role or turned off access.
@@ -315,10 +390,24 @@ async function lookAgain() {
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
-  main.replaceChildren(h("header", {},
-    h("button", { type: "button", className: "menu", onclick: () => frame.classList.add("open") }, "Menu"),
-    h("h2", {}, title), detail && h("span", { className: "quiet" }, detail), actions), ...content);
+  main.replaceChildren(heading(title, detail, actions), ...content);
 }
+
+function heading(title, detail, actions) {
+  return h("header", {},
+    h("button", { type: "button", className: "menu", onclick: () => frame.classList.add("open") }, "Menu"),
+    h("div", { className: "title" }, h("h2", {}, title), detail && h("p", { className: "quiet" }, detail)), actions);
+}
+
+/// Closes an open menu when something else is pressed, or with Escape. It listens on the document, because Safari may
+/// leave the focus outside the menu.
+document.addEventListener("click", (event) => {
+  for (const menu of document.querySelectorAll("details.more[open]")) if (!menu.contains(event.target)) menu.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  const menu = event.key === "Escape" && document.querySelector("details.more[open]");
+  if (menu) { menu.open = false; menu.querySelector("summary").focus(); }
+});
 
 // Chat
 
@@ -357,7 +446,8 @@ async function sendOnce(question) {
   return chat;
 }
 
-async function openChat(id) {
+/// `message` is a search result to bring into view.
+async function openChat(id, message) {
   let turn = ++opening;
   state.reply?.abort();
   state.reply = null;
@@ -379,6 +469,10 @@ async function openChat(id) {
   }
   if (turn !== opening || !state.account) return;
   state.chat = saved?.chat ?? null;
+  // The answer to this question was lost, but the server has it, as the chat shows. Asking it again is a new message.
+  const unsure = saved && state.unanswered && JSON.parse(state.unanswered.content);
+  if (unsure?.chat === id && unsure.text === saved.messages.findLast((message) => message.role === "user")?.text) state.unanswered = null;
+  kept.set("open", id);
   drawList(id);
 
   const column = h("div", { className: "column" });
@@ -386,7 +480,7 @@ async function openChat(id) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const input = h("textarea", {
     rows: 1, "aria-label": "Message", placeholder: "Message", maxLength: 200000, value: state.drafts.get(id) ?? "",
-    oninput: () => { state.drafts.set(id, input.value); fit(); update(); },
+    oninput: () => { setDraft(id, input.value); fit(); update(); },
     onkeydown: (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     },
@@ -413,33 +507,64 @@ async function openChat(id) {
     details();
     update();
   });
-  const button = h("button", { type: "button", className: "main", onclick: () => state.reply ? stop() : send() }, "Send");
+  const button = h("button", { type: "button", className: "main", onclick: () => { if (state.reply) stop(); else send(); } }, "Send");
   const ready = () => input.value.trim() && (state.chat || picker.value !== "");
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
     button.disabled = !state.reply && !ready();
   };
 
-  const heading = () => show(state.chat?.title ?? "New chat", state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName),
-    state.chat && askTwice("Delete", "Delete for good?", () => remove(), "plain danger"),
-    scroll, compose);
-  const remove = async () => {
-    try {
-      await api("DELETE", "/chats/" + id);
-      state.chats = state.chats.filter((chat) => chat.id !== id);
-      if (turn === opening) openChat(null); else drawList(openNow());
-    } catch (error) { fail(error); }
+  const model = () => state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName);
+  const drawHeading = () => main.querySelector(":scope > header")?.replaceWith(heading(state.chat.title, model(), options()));
+  /// Applies a change to this chat and shows it, without disturbing a reply that is arriving.
+  const change = async (values) => {
+    const chat = await api("PATCH", "/chats/" + id, values);
+    state.chats = state.chats.map((other) => other.id === id ? chat : other);
+    if (turn !== opening) { drawList(openNow()); return; }
+    state.chat = chat;
+    drawList(id);
+    if ("archived" in values) openChat(id); else drawHeading();
+  };
+  const options = () => {
+    const act = (values) => (event) => run(event.currentTarget, problem, () => change(values));
+    const { pinned, archived } = state.chat;
+    return h("details", { className: "more" }, h("summary", { "aria-label": "Chat options", title: "Chat options" }, "•••"), h("div", { className: "options" },
+      h("button", { type: "button", onclick: rename }, "Rename"),
+      !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }) }, pinned ? "Unpin" : "Pin"),
+      h("button", { type: "button", onclick: act({ archived: !archived }) }, archived ? "Restore" : "Archive"),
+      sureButton("Delete", "Delete for good?", problem, async () => {
+        await api("DELETE", "/chats/" + id);
+        setDraft(id, "");
+        state.chats = state.chats.filter((chat) => chat.id !== id);
+        if (turn === opening) openChat(null); else drawList(openNow());
+      })));
+  };
+  const rename = () => {
+    const wrong = h("p", { className: "bad", role: "alert", hidden: true });
+    const name = h("input", { name: "title", "aria-label": "Chat name", required: true, maxLength: 100, value: state.chat.title });
+    const save = h("button", { type: "submit", className: "main" }, "Save");
+    const form = h("form", { className: "rename", onsubmit: (event) => {
+      event.preventDefault();
+      run(save, wrong, () => change({ title: name.value }));
+    }, onkeydown: (event) => { if (event.key === "Escape") { event.stopPropagation(); drawHeading(); } } },
+    name, save, h("button", { type: "button", onclick: drawHeading }, "Cancel"), wrong);
+    main.querySelector(":scope > header").replaceChildren(form);
+    name.focus();
+    name.select();
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
   // The files are chosen before the first question and stay with the chat, like its model.
   const about = state.chat ? null : filePicker(turn);
   const lost = saved && saved.files.length < saved.chat.files.length;
+  const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
-  if (lost) {
-    compose = h("div", { className: "compose" }, h("p", { className: "column quiet" }, "A file or fact this chat asks about was removed, so it can’t be continued. Start a new chat to go on."));
+  if (saved?.chat.archived) {
+    compose = closed("This chat is archived. ", h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, () => change({ archived: false })) }, "Restore to continue"));
+  } else if (lost) {
+    compose = closed("A file or fact this chat asks about was removed, so it can’t be continued. Start a new chat to go on.");
   } else if (saved && !saved.available) {
-    compose = h("div", { className: "compose" }, h("p", { className: "column quiet" }, "This chat’s model is no longer available. Start a new chat to continue."));
+    compose = closed("This chat’s model is no longer available. Start a new chat to continue.");
   } else if (!saved && !state.models.length) {
     compose = null;
   } else {
@@ -451,27 +576,33 @@ async function openChat(id) {
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   const toEnd = () => { scroll.scrollTop = scroll.scrollHeight; };
 
-  const send = async () => {
-    const text = input.value.trim();
-    if (!ready() || state.reply) return;
+  /// Sends what is in the message box, or an earlier question that someone chose to send again.
+  const send = async (earlier) => {
+    const text = earlier ?? input.value.trim();
+    if (state.reply || !(earlier || ready())) return;
     problem.hidden = true;
     // A question asked here while another new chat is opening keeps this one in view.
     if (!id && starting && starting === opening) turn = ++opening;
     const waiting = new AbortController();
     state.reply = waiting;
     button.disabled = true;
+    input.readOnly = !earlier; // So nothing typed meanwhile is lost with the sent text.
     const model = state.models[picker.value];
     const question = {
       chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
     };
-    // Another page opened meanwhile doesn't offer the question again, unless sending it fails.
+    // Another page opened meanwhile doesn't offer the question again, unless sending it fails. The tab keeps it until
+    // the server has it, so a reload in between doesn't lose it.
     const drafts = state.drafts;
-    drafts.delete(id);
+    if (!earlier) drafts.delete(id);
     try {
       const chat = await sendOnce(question);
-      // Something typed meanwhile stays.
-      if (input.value.trim() === text) input.value = "";
+      if (!earlier) {
+        // Something typed meanwhile stays.
+        if (input.value.trim() === text) input.value = "";
+        if (!drafts.has(id)) setDraft(id, "");
+      }
       if (about && String([...state.asking]) === String(question.files ?? [])) state.asking = new Set();
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(openNow()); return; }
@@ -483,8 +614,8 @@ async function openChat(id) {
       follow(chat.id, waiting);
     } catch (error) {
       if (drafts !== state.drafts) return;
-      const back = !drafts.get(id);
-      if (back) drafts.set(id, text);
+      const back = !earlier && !drafts.get(id);
+      if (back) setDraft(id, text);
       if (turn !== opening) {
         // The same chat was opened again without the question, so it's drawn once more with it.
         if (back && !starting && (openNow() ?? null) === (id ?? null)) openChat(id);
@@ -493,7 +624,7 @@ async function openChat(id) {
       state.reply = null;
       fail(error);
       update();
-    }
+    } finally { input.readOnly = false; }
   };
 
   const stop = () => api("POST", `/chats/${state.chat.id}/stop`, {}).catch(fail);
@@ -538,10 +669,10 @@ async function openChat(id) {
         const last = (await api("GET", "/chats/" + chat)).messages.at(-1);
         if (turn !== opening) return;
         ending = last.state === "pending"
-          ? { state: "failed", note: "The connection dropped. Reopen this chat to see the reply." }
+          ? { state: "failed", note: "The connection dropped. The reply may still be arriving.", unknown: true }
           : { state: last.state, note: last.note };
         text = last.text || text;
-      } catch (error) { ending = { state: "failed", note: error.message }; }
+      } catch (error) { ending = { state: "failed", note: error.message, unknown: true }; }
     }
     // Turning off someone's access stops their reply.
     if (ending.state === "stopped") await checkAccount().catch(() => {});
@@ -550,44 +681,58 @@ async function openChat(id) {
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations }));
-    if (ending.state !== "done") showRetry([...column.querySelectorAll(".message.user")].at(-1)?.textContent);
-    if (ending.state === "failed") await offerAnother(chat);
-    if (turn !== opening) return;
+    if (ending.unknown) showReload();
+    else if (ending.state !== "done") {
+      const latest = await api("GET", "/chats/" + chat).catch(() => null);
+      if (turn !== opening) return;
+      showRetry(latest?.messages.at(-2)?.text, latest?.notFound);
+    }
     if (stay) toEnd();
     state.reply = null;
     update();
   };
 
-  /// After the provider couldn't find the model. This chat keeps its model, and nothing is sent again.
-  const showAnother = () => column.append(h("p", {}, h("button", { type: "button", onclick: () => openChat(null) }, "New chat with another model")));
-  const offerAnother = async (chat) => {
-    const latest = await api("GET", "/chats/" + chat).catch(() => null);
-    if (latest?.notFound && turn === opening) showAnother();
-  };
+  const next = (...content) => column.append(h("div", { className: "next", "data-retry": "" }, ...content));
+  /// The reply may still finish on the home Mac, so sending again isn't offered yet.
+  const showReload = () => next(h("button", { type: "button", onclick: () => openChat(id) }, "Check for the reply"));
 
-  /// A question without a full answer is never sent again by itself. This puts it back in the message box to edit and send.
-  const showRetry = (question) => {
-    if (!question || !saved?.available) return;
-    const again = h("p", {}, h("button", { type: "button", onclick: () => {
-      if (input.value.trim() && input.value !== question) { fail(new Error("Send or clear what you’ve written first.")); return; }
-      input.value = question;
-      input.dispatchEvent(new Event("input"));
-      input.focus();
-    } }, "Copy question to the message box"));
-    again.dataset.retry = "";
-    column.append(again);
+  /// What someone can do about a question without a full answer. Nothing is sent until they choose to.
+  const showRetry = (question, notFound) => {
+    if (!question || saved.chat.archived) return;
+    const place = (chat, text) => { // Never replaces other unsent text.
+      const draft = state.drafts.get(chat)?.trim();
+      if (draft && draft !== text) throw new Error(chat ? "Send or clear what you’ve written first." : "Your new chat already has unsent text. Send or clear it first.");
+      setDraft(chat, text);
+    };
+    const attempt = (action) => () => { problem.hidden = true; try { action(); } catch (error) { fail(error); } };
+    const open = saved.available && !lost;
+    next(h("div", { className: "row" },
+      open && !notFound && h("button", { type: "button", onclick: () => send(question) }, "Send again"),
+      open && h("button", { type: "button", onclick: attempt(() => {
+        place(id, question);
+        input.value = question;
+        fit();
+        update();
+        input.focus();
+      }) }, "Edit question"),
+      h("button", { type: "button", onclick: attempt(() => {
+        place(null, question);
+        state.asking = new Set(lost ? [] : saved.chat.files);
+        openChat(null);
+      }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
+    open && !notFound && h("p", { className: "quiet" }, "Sending again is a new message to the provider, and may be charged."));
   };
   const clearRetry = () => column.querySelectorAll("[data-retry]").forEach((node) => node.remove());
 
   if (saved) {
     const pending = saved.messages.at(-1)?.state === "pending";
-    column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map(bubble));
+    column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map((message) => bubble(message)));
     if (saved.files.length) column.prepend(h("p", { className: "quiet about" }, "Answers in this chat come from ", saved.files.flatMap(({ entry }, index) =>
       [index > 0 && ", ", h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title)]), "."));
-    if (!lost && ["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text);
-    if (saved.notFound && !pending && saved.messages.at(-1)?.state === "failed") showAnother();
-    heading();
-    toEnd();
+    if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text, saved.notFound && saved.messages.at(-1).state === "failed");
+    show(state.chat.title, model(), options(), scroll, compose);
+    const match = message && column.querySelector(`[data-id="${Number(message)}"]`);
+    if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
     if (pending) follow(id, new AbortController());
   } else {
     // The ID of the provider is 36 characters long.
@@ -601,7 +746,7 @@ async function openChat(id) {
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
       state.models.length > 0 && best === undefined && !gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
     column.classList.add("empty");
-    heading();
+    show("New chat", null, null, scroll, compose);
   }
   fit();
   update();
@@ -609,12 +754,13 @@ async function openChat(id) {
 }
 
 function bubble(message) {
-  if (message.role === "user") return h("div", { className: "message user" }, message.text);
+  if (message.role === "user") return h("div", { className: "message user", "data-id": message.id }, message.text);
   const note = message.note && h("div", { className: "note" + (message.state === "failed" ? " bad" : "") }, message.note);
   const waiting = message.state === "pending" && h("span", { className: "waiting", role: "status" }, "Thinking…");
-  const holder = h("div", { className: "message" }, message.text ? markdown(message.text) : [], waiting);
+  const holder = h("div", { className: "message", "data-id": message.id }, message.text ? markdown(message.text) : [], waiting);
   if (message.citations && message.text) holder.append(...cite(holder, message));
   if (note) holder.append(note);
+  if (message.text && !waiting) holder.append(copyButton("Copy reply", message.text));
   return holder;
 }
 
@@ -995,20 +1141,47 @@ function searchSection() {
 
 // A small Markdown reader that builds elements directly. Unknown syntax stays as plain text.
 
+const inlinePattern = new RegExp([
+  /\\([!-/:-@[-`{-~])/, // 1: an escaped mark
+  /(`+)([^`]|[^`][\s\S]*?[^`])\2(?!`)/, // 3: code
+  /\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/, // 4: strong
+  /(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])/, // 5: emphasis
+  /(?<!\w)__([^\s_](?:[\s\S]*?[^\s_])?)__(?!\w)/, // 6: strong
+  /(?<!\w)_([^\s_](?:[^_]*[^\s_])?)_(?!\w)/, // 7: emphasis
+  /~~([^\s~](?:[^~]*[^\s~])?)~~/, // 8: struck out
+  /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/, // 9, 10: a link
+  /<?(https?:\/\/[^\s<>"]*[^\s<>"'.,;:!?)\]*_~])>?/, // 11: a bare address
+  /<br\s*\/?>/, // a line break, which models use in tables
+].map((part) => part.source).join("|"), "g");
+
+const webLink = (address, content) => h("a", { href: address, target: "_blank", rel: "noopener noreferrer", title: address }, content);
+
 function inline(text) {
   const nodes = [];
-  const pattern = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*|(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
   let end = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(inlinePattern)) {
     if (match.index > end) nodes.push(text.slice(end, match.index));
     end = match.index + match[0].length;
-    if (match[2] !== undefined) nodes.push(h("code", {}, match[2].trim() || match[2]));
-    else if (match[3] !== undefined) nodes.push(h("strong", {}, inline(match[3])));
-    else if (match[4] !== undefined) nodes.push(h("em", {}, inline(match[4])));
-    else nodes.push(h("a", { href: match[6], target: "_blank", rel: "noopener noreferrer", title: match[6] }, inline(match[5])));
+    if (match[1] !== undefined) nodes.push(match[1]);
+    else if (match[3] !== undefined) nodes.push(h("code", {}, match[3].trim() || match[3]));
+    else if (match[4] ?? match[6]) nodes.push(h("strong", {}, inline(match[4] ?? match[6])));
+    else if (match[5] ?? match[7]) nodes.push(h("em", {}, inline(match[5] ?? match[7])));
+    else if (match[8] !== undefined) nodes.push(h("s", {}, inline(match[8])));
+    else if (match[10] !== undefined) nodes.push(webLink(match[10], inline(match[9])));
+    else if (match[11] !== undefined) nodes.push(webLink(match[11], match[11]));
+    else nodes.push(h("br"));
   }
   if (end < text.length) nodes.push(text.slice(end));
   return nodes;
+}
+
+/// Splits a table row at its bars, but not at escaped ones or those inside code.
+function cells(line) {
+  const parts = [""];
+  for (const [piece] of line.trim().replace(/^\||(?<!\\)\|$/g, "").matchAll(/\\\||(`+)[^`]+\1(?!`)|[\s\S]/g)) {
+    if (piece === "|") parts.push(""); else parts[parts.length - 1] += piece === "\\|" ? "|" : piece;
+  }
+  return parts.map((cell) => cell.trim());
 }
 
 const item = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
@@ -1018,17 +1191,18 @@ function markdown(text, depth = 0) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
   let at = 0;
-  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
   const starts = (line) => /^\s*(```|~~~)|^#{1,6}\s|^\s*>|^\s*([-*_])(\s*\2){2,}\s*$/.test(line) || item.test(line);
   while (at < lines.length) {
     const line = lines[at];
-    const fence = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)/);
+    const fence = line.match(/^(\s*)(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/);
     if (!line.trim()) { at++; continue; }
     if (fence) {
       const code = [];
-      for (at++; at < lines.length && !lines[at].trim().startsWith(fence[1]); at++) code.push(lines[at]);
+      const [, indent, marks, language] = fence;
+      const closes = (line) => { const end = line.trim(); return end.length >= marks.length && end === marks[0].repeat(end.length); };
+      for (at++; at < lines.length && !closes(lines[at]); at++) code.push(lines[at].startsWith(indent) ? lines[at].slice(indent.length) : lines[at].trimStart());
       at++;
-      blocks.push(codeBlock(code.join("\n"), fence[2]));
+      blocks.push(codeBlock(code.join("\n"), language));
     } else if (/^#{1,6}\s/.test(line)) {
       const [, marks, title] = line.match(/^(#+)\s+(.*?)\s*#*$/) ?? [null, "#", line];
       blocks.push(h(marks.length < 3 ? "h3" : "h4", {}, inline(title)));
@@ -1058,17 +1232,22 @@ function markdown(text, depth = 0) {
         else entries.at(-1).push(lines[at]);
       }
       const contents = entries.map((entry) => {
+        const task = entry[0].match(/^\[([ xX])\]\s+(.*)$/);
+        if (task) entry[0] = task[2];
         const inside = markdown(entry.join("\n"), depth + 1);
+        if (task) inside.unshift(h("input", { type: "checkbox", checked: task[1] !== " ", disabled: true, "aria-label": task[1] !== " " ? "Done" : "Not done" }));
+        if (task) return h("li", { className: "task" }, inside[1]?.tagName === "P" ? [inside[0], h("span", {}, ...inside[1].childNodes), ...inside.slice(2)] : inside);
         return h("li", {}, inside[0]?.tagName === "P" ? [...inside[0].childNodes, ...inside.slice(1)] : inside);
       });
       blocks.push(bullet ? h("ul", {}, contents) : h("ol", { start: Number(number) }, contents));
     } else if (line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[at + 1] ?? "") && lines[at + 1].includes("|")) {
       const head = cells(line);
+      const sides = cells(lines[at + 1]).map((mark) => /^:-+:$/.test(mark) ? "center" : /^-+:$/.test(mark) ? "right" : "");
       const rows = [];
       for (at += 2; at < lines.length && lines[at].includes("|"); at++) rows.push(cells(lines[at]));
-      blocks.push(h("div", { className: "table" }, h("table", {},
-        h("thead", {}, h("tr", {}, head.map((cell) => h("th", {}, inline(cell))))),
-        h("tbody", {}, rows.map((row) => h("tr", {}, head.map((_, index) => h("td", {}, inline(row[index] ?? "")))))))));
+      blocks.push(h("div", { className: "table", tabIndex: 0, role: "region", "aria-label": "Table" }, h("table", {},
+        h("thead", {}, h("tr", {}, head.map((cell, index) => h("th", { scope: "col", className: sides[index] ?? "" }, inline(cell))))),
+        h("tbody", {}, rows.map((row) => h("tr", {}, head.map((_, index) => h("td", { className: sides[index] ?? "" }, inline(row[index] ?? "")))))))));
     } else {
       const paragraph = [];
       do paragraph.push(lines[at++]); while (at < lines.length && lines[at].trim() && !starts(lines[at]));
@@ -1078,12 +1257,44 @@ function markdown(text, depth = 0) {
   return blocks;
 }
 
+/// A button that copies text exactly as it was written, and says whether that worked.
+function copyButton(label, text) {
+  const said = h("span", { "aria-live": "polite" }, label);
+  const button = h("button", { type: "button", className: "plain copy", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); said.textContent = "Copied"; } catch { said.textContent = "Couldn’t copy"; }
+    setTimeout(() => { said.textContent = label; }, 1500);
+  } }, said);
+  return button;
+}
+
+const codeWords = new Set(("abstract as async await bool boolean break case catch char class const continue def default defer del do double elif else enum except export "
+  + "extends extension false False final finally float fn for foreach from func function global go guard if implements import in init int interface is lambda let long "
+  + "match mut namespace new nil None not null or and override package pass private protected protocol pub public raise return self Self short static string struct super "
+  + "switch then this throw throws true True try type typeof undefined union unless until use using var virtual void where while with yield echo fi done esac local "
+  + "SELECT FROM WHERE INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE JOIN LEFT INNER ON GROUP ORDER BY LIMIT AND OR NOT NULL AS").split(" "));
+const hashComments = /^(python|py|ruby|rb|bash|sh|shell|zsh|yaml|yml|toml|r|perl|make|makefile|dockerfile|elixir)$/;
+const plainText = /^(|text|txt|plain|plaintext|markdown|md|output|console|diff|html|xml|css|scss)$/;
+
+/// Colors comments, strings, numbers and common keywords. It only sorts text into spans, so the code stays as written.
+function colored(code, language) {
+  const name = language.toLowerCase();
+  if (plainText.test(name) || code.length > 50000) return [code];
+  const comment = hashComments.test(name) ? "(?<![^\\s])#.*" : name === "sql" || name === "lua" ? "--.*" : "(?<!:)\\/\\/.*|\\/\\*[\\s\\S]*?(?:\\*\\/|$)";
+  const pattern = new RegExp(`(${comment})|("""[\\s\\S]*?"""|"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\`(?:\\\\.|[^\`\\\\])*\`)|\\b(\\d[\\w.]*)|([A-Za-z_]\\w*)`, "g");
+  const nodes = [];
+  let end = 0;
+  for (const match of code.matchAll(pattern)) {
+    const kind = match[1] !== undefined ? "comment" : match[2] !== undefined ? "string" : match[3] !== undefined ? "number" : codeWords.has(match[4]) ? "word" : null;
+    if (!kind) continue;
+    nodes.push(code.slice(end, match.index), h("span", { className: "code-" + kind }, match[0]));
+    end = match.index + match[0].length;
+  }
+  return [...nodes, code.slice(end)];
+}
+
 function codeBlock(code, language) {
-  const copy = h("button", { type: "button", className: "plain", onclick: async () => {
-    try { await navigator.clipboard.writeText(code); copy.textContent = "Copied"; } catch { copy.textContent = "Couldn’t copy"; }
-    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-  } }, "Copy");
-  return h("div", { className: "code" }, h("div", {}, h("span", { className: "quiet" }, language), copy), h("pre", {}, h("code", {}, code)));
+  return h("div", { className: "code" }, h("div", {}, h("span", { className: "quiet" }, language), copyButton("Copy code", code)),
+    h("pre", { tabIndex: 0, role: "region", "aria-label": language ? `Code, ${language}` : "Code" }, h("code", {}, colored(code, language))));
 }
 
 // Providers

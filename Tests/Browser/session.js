@@ -275,6 +275,7 @@ async function api(session, method, path, body) {
   await page.getByRole('heading', { name: 'A second question' }).waitFor();
 
   held = await hold(page, 'DELETE', '/chats/*');
+  await page.getByLabel('Chat options').click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('button', { name: 'Delete for good?', exact: true }).click();
   await held.waiting;
