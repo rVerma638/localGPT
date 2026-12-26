@@ -5,7 +5,7 @@ const { assert, eventually, workflow } = require("./helper");
 
 /// A disposable folder for the backups. Its place is never printed.
 async function withFolder(body) {
-  const folder = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "localgpt-backups-test-"));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "localgpt-backups-test-"));
   try { await body(folder); } finally { for (const each of [folder, folder + "-away", folder + "-other"]) fs.rmSync(each, { recursive: true, force: true }); }
 }
 const files = (folder) => fs.readdirSync(folder).sort();
