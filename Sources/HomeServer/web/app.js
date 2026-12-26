@@ -2074,7 +2074,7 @@ const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kin
 // Backup
 
 const openBackup = () => openPage("backup", "Backup", async () => {
-  const backup = await api("GET", "/backup");
+  const [backup, move] = await Promise.all([api("GET", "/backup"), api("GET", "/migration")]);
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const last = h("p", { className: "quiet", role: "status" });
   const drawLast = (date) => { last.textContent = date ? "Last downloaded " + new Date(date).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) + "." : "No backup has been downloaded yet."; };
@@ -2104,8 +2104,68 @@ const openBackup = () => openPage("backup", "Backup", async () => {
     h("p", { className: "quiet" }, "One code opens your backups, on this Mac or a new one. Print it. Without it, a backup can’t be opened by anyone. A new code doesn’t change earlier backups, which keep the old one."), form, paper),
     h("section", { className: "section" }, h("h2", {}, "2. Backup file"),
       h("p", { className: "quiet" }, "It holds everyone’s accounts, chats and settings, and the providers’ keys, all encrypted. Save it somewhere other than this Mac, such as an external drive."),
-      problem, h("div", { className: "row" }, save), last)];
+      problem, h("div", { className: "row" }, save), last),
+    move.available && moveSection()].filter(Boolean);
 });
+
+const partNames = { chats: "Chats", files: "Files", facts: "Facts", digests: "Digests", schedules: "Schedules", results: "Digest results" };
+
+/// Shows what a move from localGPT.app would do. It only reads, on both sides.
+function moveSection() {
+  const problem = rowProblem();
+  const result = h("div", {});
+  let turn = 0;
+  const close = () => { turn++; result.replaceChildren(); show.hidden = false; cancel.hidden = true; show.focus(); };
+  // The server only reads, so nothing has to be undone.
+  const cancel = h("button", { type: "button", hidden: true, onclick: close }, "Cancel");
+  const show = h("button", { type: "button", onclick: async () => {
+    const mine = ++turn;
+    problem.hidden = true;
+    show.hidden = true;
+    cancel.hidden = false;
+    cancel.focus();
+    result.replaceChildren(h("p", { className: "quiet", role: "status" }, "Reading localGPT.app’s data…"));
+    try {
+      const preview = await api("POST", "/migration/preview", {});
+      if (mine !== turn || !result.isConnected) return;
+      cancel.hidden = true;
+      result.replaceChildren(movePreview(preview, close));
+      const title = result.querySelector("h3");
+      title.focus({ preventScroll: true });
+      title.scrollIntoView();
+    } catch (error) {
+      if (mine !== turn || !result.isConnected) return;
+      close();
+      problem.textContent = error.message;
+      problem.hidden = false;
+    }
+  } }, "Preview the move");
+  return h("section", { className: "section" }, h("h2", {}, "Move from localGPT.app"),
+    h("p", { className: "quiet" }, "See what would come to Home from localGPT.app on this Mac. Looking changes nothing here or there, and sends nothing to a provider."),
+    problem, h("div", { className: "row" }, show, cancel), result);
+}
+
+function movePreview({ parts, unmatched, hasInstructions, problems }, close) {
+  const cell = (value) => h("td", { className: "right" }, value.toLocaleString());
+  const list = (...items) => h("ul", { className: "lines" }, items.filter(Boolean).map((item) => h("li", {}, item)));
+  const { name } = state.account;
+  return h("div", { className: "panel" }, h("h3", { tabIndex: -1 }, "Preview. Nothing has been moved"),
+    h("div", { className: "table" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "What"), ...["Found", "Already here", "To add"].map((title) => h("th", { scope: "col", className: "right" }, title)))),
+      h("tbody", {}, parts.map(({ kind, found, duplicates }) => h("tr", {}, h("th", { scope: "row" }, partNames[kind]), cell(found), cell(duplicates), cell(found - duplicates)))))),
+    h("p", { className: "quiet" }, "Already here also counts something that is in localGPT.app twice. It would be added once."),
+    h("h3", {}, "Where it would go"),
+    list(`To your own account, ${name}. No one else would see it.`, "Schedules would start paused, so nothing runs in both apps.",
+      hasInstructions && "The shared instructions apply to everyone here, so you would decide about them separately."),
+    h("h3", {}, "What can’t move, or needs you"),
+    list("Provider keys are never moved. Enter them again in Providers and models.",
+      ...unmatched.map(({ service, chats }) => `${count(chats, "chat")} with ${service} could be read, but not continued, because Home has no provider for ${chats === 1 ? "it" : "them"}.`), ...problems),
+    h("h3", {}, "Ways to go back"),
+    list("localGPT.app keeps all its data, so you could go on using it.",
+      "Download a backup on this page before the move. Restored into a new Home, it brings everyone back to that moment.",
+      "Or remove single chats, files and digests here. That doesn’t change localGPT.app."),
+    h("div", { className: "row" }, h("button", { type: "button", onclick: close }, "Close preview")));
+}
 
 const openYou = () => openPage("you", "Your account", async () => {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
