@@ -2,6 +2,14 @@ import ChatCore
 import Foundation
 import Hummingbird
 
+/// Narrows a search. The times are in seconds since 1970, and `before` itself is left out.
+struct ChatFilter: Decodable, Equatable {
+    var provider: UUID?
+    var model: String?
+    var after: Int?
+    var before: Int?
+}
+
 /// Where a search found its words.
 struct ChatMatch: Encodable, Equatable {
     let chat: UUID
@@ -68,20 +76,26 @@ extension ChatStore {
     }
 
     /// Chats whose title, or one message, contains every word. The newest come first.
+    /// Without words, the filters choose alone. With dates, only messages written then count, and a chat needs one.
     /// It reads this person's file only, and keeps no index of it.
-    func search(_ text: String, limit: Int = 50) throws -> [ChatMatch] {
+    func search(_ text: String, in filter: ChatFilter = ChatFilter(), limit: Int = 50) throws -> [ChatMatch] {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !words.isEmpty else { return [] }
+        guard !words.isEmpty || filter != ChatFilter() else { return [] }
         return try db.locked {
             // The latest message that matches stands for its chat.
-            var found: [UUID: (message: Int, excerpt: String)] = [:]
-            _ = try db.rows("SELECT chat_id, id, text FROM message ORDER BY id DESC") { row in
+            var found: [UUID: (message: Int, excerpt: String)] = [:], current: Set<UUID> = []
+            _ = try db.rows("SELECT chat_id, id, text FROM message WHERE created >= ? AND created < ? ORDER BY id DESC",
+                            [.int(filter.after ?? 0), .int(filter.before ?? .max)]) { row in
                 let chat = try row.uuid(0)
-                guard found[chat] == nil else { return }
+                current.insert(chat)
+                guard !words.isEmpty, found[chat] == nil else { return }
                 let body = row.text(2)
                 if let excerpt = Self.excerpt(of: body, around: words) { found[chat] = (row.int(1), excerpt) }
             }
             return try Array(allChats().compactMap { chat in
+                guard current.contains(chat.id), filter.provider == nil || filter.provider == chat.providerID,
+                      filter.model == nil || filter.model == chat.model else { return nil }
+                if words.isEmpty { return ChatMatch(chat: chat.id, title: chat.title, archived: chat.archived) }
                 if let match = found[chat.id] {
                     return ChatMatch(chat: chat.id, title: chat.title, archived: chat.archived, message: match.message, excerpt: match.excerpt)
                 }
@@ -135,13 +149,14 @@ extension HomeServer {
 
         struct Search: Decodable {
             let text: String
+            let filter: ChatFilter?
         }
         // The words are sent in the body, so they never appear in an address.
         router.post("/api/chats/search") { request, _ in
             _ = try self.account(request)
             let form = try await Self.body(Search.self, request)
             guard form.text.count <= 500 else { throw HomeError.invalid("Search for fewer words.") }
-            return try Self.json(try self.store.chats(of: try self.account(request)).search(form.text))
+            return try Self.json(try self.store.chats(of: try self.account(request)).search(form.text, in: form.filter ?? ChatFilter()))
         }
     }
 }
