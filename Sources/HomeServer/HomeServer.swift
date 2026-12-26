@@ -75,6 +75,9 @@ public final class HomeServer: Sendable {
 
     /// Serves until the surrounding task is cancelled.
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
+        // Digests run here, so no browser or window needs to be open.
+        let schedules = Task(priority: .utility) { await self.runSchedules() }
+        defer { schedules.cancel() }
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
         } catch {
@@ -104,6 +107,7 @@ public final class HomeServer: Sendable {
         addBackup(to: router)
         addChats(to: router)
         addKnowledge(to: router)
+        addDigests(to: router)
         return router
     }
 
@@ -521,6 +525,8 @@ public final class HomeServer: Sendable {
     static func json(_ value: some Encodable, status: HTTPResponse.Status = .ok) throws -> Response {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        // Always in the same order, so the page can tell an unchanged answer from a changed one.
+        encoder.outputFormatting = .sortedKeys
         return Response(status: status, headers: [.contentType: "application/json; charset=utf-8"],
                         body: .init(byteBuffer: ByteBuffer(bytes: try encoder.encode(value))))
     }

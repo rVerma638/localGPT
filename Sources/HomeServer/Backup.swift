@@ -256,6 +256,8 @@ extension HomeStore {
                 try restored.db.transaction {
                     // Everyone signs in again, and links that were still out no longer work.
                     try restored.db.execute("DELETE FROM session; DELETE FROM link;")
+                    // The old Mac may still be running these. Each person starts their own again here.
+                    try restored.db.execute("UPDATE schedule SET state = 'paused' WHERE state = 'active'")
                     let owner = try restored.db.rows("SELECT id, name, role FROM account WHERE role = 'owner'", read: account)[0]
                     try restored.note(.restored, by: owner)
                 }

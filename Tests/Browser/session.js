@@ -317,6 +317,34 @@ async function api(session, method, path, body) {
   check('a file is not saved after its owner signed out', !saved);
 
   page = await open();
+  await enter(page, 'Sam');
+  await ready(page);
+  await button(page, 'Files and facts').click();
+  await page.getByLabel('Choose files').setInputFiles([{ ...text('List.md'), buffer: Buffer.from('- [ ] pack the lamp\n') }]);
+  await page.getByText('Added List.md').waitFor();
+  await button(page, 'Digests').click();
+  const making = page.locator('form', { hasText: 'Save digest' });
+  await making.getByLabel('Name').fill('Packing');
+  await making.getByRole('checkbox', { name: /List/ }).check();
+  await button(page, 'Save digest').click();
+  await button(page, 'Run now').waitFor();
+  check('a saved digest leaves an empty form', (await making.getByLabel('Name').inputValue()) === '');
+  await making.getByLabel('Name').fill('Half a name');
+  await making.getByRole('checkbox', { name: /List/ }).check();
+  await button(page, 'Run now').click();
+  await page.getByText('pack the lamp').waitFor();
+  check('running a digest leaves the half-filled form alone', (await making.getByLabel('Name').inputValue()) === 'Half a name'
+    && (await making.getByRole('checkbox', { name: /List/ }).isChecked()));
+  await button(page, 'Schedule').click();
+  await button(page, 'Save schedule').click();
+  await page.getByText(/^Every day at/).waitFor();
+  check('a saved schedule closes its form', !(await button(page, 'Save schedule').isVisible()));
+  let refreshes = 0;
+  await page.route(home + 'api/digests', () => refreshes++);
+  await page.waitForTimeout(12000);
+  check('a slow refresh is not asked for again', refreshes === 1);
+
+  page = await open();
   await page.route(home + 'api/chats', (route) => route.abort());
   await enter(page, 'Sam');
   await page.getByText('isn’t answering').waitFor({ timeout: 3000 }).catch(() => {});

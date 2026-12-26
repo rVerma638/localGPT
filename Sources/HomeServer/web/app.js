@@ -201,7 +201,7 @@ let frame, list, main;
 /// Shows the pages this person's role has a use for.
 function offerPages() {
   for (const id of ["admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
-  document.querySelector("#files").hidden = state.account.role === "child";
+  for (const id of ["files", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
   document.querySelector("#backup").hidden = state.account.role !== "owner";
 }
 
@@ -224,6 +224,7 @@ async function openHome() {
       list,
       h("div", { className: "foot" },
         h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
+        h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
         h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
@@ -290,7 +291,7 @@ function drawList(current) {
     type: "button", title: chat.title, "aria-current": String(chat.id === current),
     onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
   }, chat.title)));
-  for (const page of ["files", "admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  for (const page of ["files", "digests", "admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
   offerPages();
 }
 
@@ -735,6 +736,143 @@ async function openReader(id, ordinal = 0, fingerprint) {
     title.textContent ||= "Can’t open this";
     body.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message));
   }
+}
+
+// Digests
+
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+const moment = (date, timeZone) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: timeZone && timeZone !== zone() ? "short" : undefined });
+// 1 January 2023 was a Sunday, which is day 1.
+const weekdays = Array.from({ length: 7 }, (_, index) => new Date(2023, 0, 1 + index).toLocaleDateString(undefined, { weekday: "long" }));
+const clockTime = ({ hour, minute }) => new Date(2023, 0, 1, hour, minute).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+function rhythm(timing) {
+  const when = timing.frequency === "once" ? `Once, ${moment(timing.at, timing.zone)}` : timing.frequency === "daily" ? `Every day at ${clockTime(timing)}` : `Every ${weekdays[timing.weekday - 1]} at ${clockTime(timing)}`;
+  return timing.zone === zone() ? when : `${when} (${timing.zone})`;
+}
+
+const openDigests = () => openPage("digests", "Digests", async () => {
+  const turn = opening;
+  let view = await api("GET", "/digests");
+  const results = h("div", {}), schedules = h("div", {}), digests = h("div", {}), adding = h("div", {});
+  // Counts what buttons brought in, so a refresh that was asked for earlier doesn't undo it.
+  let changes = 0, asking = false;
+  const take = (next) => { changes++; view = next; draw(); drawForm(); };
+  const list = (items, empty) => items.length ? h("ul", { className: "files" }, items) : h("p", { className: "quiet" }, empty);
+  // Each part is drawn again only when it changed, so a button isn't replaced under someone's finger and a half-filled
+  // form stays.
+  const shown = new Map();
+  const redraw = (part, data, make) => {
+    const now = JSON.stringify(data);
+    if (shown.get(part) === now) return;
+    shown.set(part, now);
+    part.replaceChildren(...make());
+  };
+  const draw = () => {
+    redraw(results, view.runs, () => [list(view.runs.map((run) => runRow(run, take)), "No results yet.")]);
+    redraw(schedules, view.schedules, () => [list(view.schedules.map((schedule) => scheduleRow(schedule, take)), "Nothing is scheduled.")]);
+    redraw(digests, [view.digests, view.files.length > 0], () => [list(view.digests.map((digest) => digestRow(digest, take)), view.files.length ? "No digests yet." : "Add a text file in Files and facts first.")]);
+  };
+  const drawForm = () => redraw(adding, view.files, () => view.files.length ? [digestForm(view.files, (next) => { shown.delete(adding); take(next); })] : []);
+  draw();
+  drawForm();
+  const timer = setInterval(async () => {
+    if (turn !== opening) { clearInterval(timer); return; }
+    // An open form or a waiting question stays as it is.
+    if (asking || document.hidden || digests.querySelector("form") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
+    asking = true;
+    const before = changes, next = await api("GET", "/digests").catch(() => null);
+    asking = false;
+    if (next && before === changes && turn === opening && !digests.querySelector("form")) { view = next; draw(); }
+  }, 5000);
+  const part = (title, ...content) => h("section", { className: "section" }, h("h2", {}, title), ...content);
+  return [h("p", { className: "quiet" }, "A digest picks out the open checklist items in your texts, or their first lines. It’s made on the home Mac and sends nothing to a provider. Only you see yours."),
+    part("Results", results), part("Schedules", h("p", { className: "quiet" }, "Your browser can be closed. Home must be on. If the Mac was asleep, a run up to an hour late still happens, once."), schedules),
+    part("Your digests", digests), part("New digest", adding)];
+});
+
+function rowProblem() { return h("p", { className: "bad", role: "alert", hidden: true }); }
+
+function runRow(run, take) {
+  const problem = rowProblem();
+  const late = new Date(run.finished) - new Date(run.due) > 120000;
+  return h("li", {}, h("div", { className: "head" },
+    h("div", {}, h("strong", {}, run.name), h("small", {}, (run.scheduled ? "Scheduled for " : "Run by hand, ") + moment(run.due) + (late ? `, ran ${moment(run.finished)}` : ""))),
+    sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)))), problem,
+  run.problem ? h("p", { className: "bad" }, run.problem) : !run.lines.length ? h("p", { className: "quiet" }, "Nothing open. Every checklist item is done.")
+    : h("ul", { className: "lines" }, run.lines.map((line) => h("li", {}, line.text === undefined ? h("span", { className: "quiet" }, "This text was removed or changed.")
+      : [h("span", {}, line.text.trim()), " ", h("button", { type: "button", className: "link", onclick: () => openReader(line.source, line.ordinal ?? 0) }, `${line.title}, line ${line.line}`)]))));
+}
+
+const stateName = { active: "", paused: "Paused after moving to this Mac", stopped: "Stopped", done: "Done", missed: "The time passed while Home was off", failed: "Stopped, because a file was removed" };
+
+function scheduleRow(schedule, take) {
+  const problem = rowProblem();
+  const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })));
+  const again = ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
+  return h("li", {}, h("div", { className: "head" },
+    h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
+    h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"),
+      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id))))), problem);
+}
+
+function digestRow(digest, take) {
+  const problem = rowProblem();
+  const row = h("li", {}, h("div", { className: "head" },
+    h("div", {}, h("strong", {}, digest.name), h("small", {}, [...digest.files.map(({ entry }) => entry.title), digest.missing > 0 && `${digest.missing} removed`].filter(Boolean).join(", "))),
+    h("div", { className: "row" },
+      ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {}))) }, "Run now"),
+        h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(scheduleForm(digest, take)); } }, "Schedule"),
+        h("button", { type: "button", onclick: () => { state.asking = new Set(digest.files.map(({ entry }) => entry.id)); openChat(null); } }, "Ask")],
+      sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id))))), problem);
+  return row;
+}
+
+function scheduleForm(digest, take) {
+  const problem = rowProblem();
+  const two = (number) => String(number).padStart(2, "0");
+  const soon = new Date(Date.now() + 5 * 60000);
+  const frequency = h("select", { name: "frequency" }, [["daily", "Every day"], ["weekly", "Every week"], ["once", "Once"], ["soon", "In 20 seconds, to try it"]].map(([value, label]) => h("option", { value }, label)));
+  const day = h("label", {}, "Day", h("select", { name: "weekday" }, weekdays.map((name, index) => h("option", { value: index + 1 }, name))));
+  const time = field("Time", { name: "time", type: "time", value: "08:00" });
+  const at = field("Date and time", { name: "at", type: "datetime-local", value: `${soon.getFullYear()}-${two(soon.getMonth() + 1)}-${two(soon.getDate())}T${two(soon.getHours())}:${two(soon.getMinutes())}` });
+  const show = () => {
+    day.hidden = frequency.value !== "weekly";
+    time.hidden = !["daily", "weekly"].includes(frequency.value);
+    at.hidden = frequency.value !== "once";
+    // A hidden field must not hold back the form.
+    for (const part of [time, at]) part.querySelector("input").disabled = part.hidden;
+  };
+  frequency.addEventListener("change", show);
+  show();
+  const save = h("button", { type: "submit", className: "main" }, "Save schedule");
+  const form = h("form", { className: "panel", onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      const values = Object.fromEntries(new FormData(form));
+      const [hour, minute] = (values.time ?? "0:0").split(":").map(Number);
+      take(await api("POST", `/digests/${digest.id}/schedules`, { frequency: values.frequency, zone: zone(), hour, minute, weekday: Number(values.weekday),
+        at: values.at ? new Date(values.at).getTime() / 1000 : undefined }));
+      form.remove();
+    });
+  } }, h("label", {}, "Run", frequency), day, time, at, h("p", { className: "quiet" }, `Times are in ${zone()}.`), problem,
+  h("div", { className: "row" }, save, h("button", { type: "button", onclick: () => form.remove() }, "Cancel")));
+  return form;
+}
+
+function digestForm(files, take) {
+  const problem = rowProblem();
+  const save = h("button", { type: "submit", className: "main" }, "Save digest");
+  const form = h("form", { onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      const data = new FormData(form);
+      take(await api("POST", "/digests", { name: data.get("name"), files: data.getAll("file") }));
+    });
+  } }, field("Name", { name: "name", maxLength: 60 }),
+  h("fieldset", {}, h("legend", {}, "Texts to cover, up to 4"), h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id }),
+    h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))), problem, h("div", { className: "row" }, save));
+  return form;
 }
 
 /// The cited page as it looks in the PDF.

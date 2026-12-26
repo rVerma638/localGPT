@@ -31,7 +31,7 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
     }
 
     /// Restores a source that was validated when it was first added.
-    init(id: UUID, kind: Kind, title: String, text: String, fingerprint: String) {
+    package init(id: UUID, kind: Kind, title: String, text: String, fingerprint: String) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -56,7 +56,7 @@ public struct KnowledgeSource: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
-    var lines: [Substring] {
+    package var lines: [Substring] {
         text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     }
 }
