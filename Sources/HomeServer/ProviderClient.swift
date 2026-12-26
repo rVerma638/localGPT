@@ -178,23 +178,33 @@ struct ProviderClient: Sendable {
         }
     }
 
-    func replyRequest(model: ProviderModel, messages: [Message], instructions: String) throws -> URLRequest {
+    /// The longest reply to ask for, in tokens. Thinking counts toward it, so it is generous.
+    func outputLimit(of model: ProviderModel) -> Int {
+        switch provider.kind {
+        case .openAI: return 16_384
+        // It never exceeds what the model allows.
+        case .anthropic: return min(model.maxOutput ?? 16_000, 32_000)
+        case .compatible: return 8192
+        }
+    }
+
+    /// `output` is the longest reply the provider may write, in tokens.
+    func replyRequest(model: ProviderModel, messages: [Message], instructions: String, output: Int) throws -> URLRequest {
         let turns = messages.map { ["role": $0.role, "content": $0.text] }
         let path: String
         let payload: [String: Any]
         switch provider.kind {
         case .openAI:
             path = "/responses"
-            payload = ["model": model.id, "stream": true, "store": false, "max_output_tokens": 16_384,
+            payload = ["model": model.id, "stream": true, "store": false, "max_output_tokens": output,
                        "instructions": instructions, "input": turns]
         case .anthropic:
-            // Thinking counts toward this limit, so it is generous. It never exceeds what the model allows.
             path = "/messages"
-            payload = ["model": model.id, "stream": true, "max_tokens": min(model.maxOutput ?? 16_000, 32_000),
+            payload = ["model": model.id, "stream": true, "max_tokens": output,
                        "system": instructions, "messages": turns]
         case .compatible:
             path = "/chat/completions"
-            payload = ["model": model.id, "stream": true, "max_tokens": 8192,
+            payload = ["model": model.id, "stream": true, "max_tokens": output,
                        "stream_options": ["include_usage": true],
                        "messages": [["role": "system", "content": instructions]] + turns]
         }
