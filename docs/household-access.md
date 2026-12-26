@@ -2,14 +2,15 @@
 
 [Plan](backlog.md) · [Decisions](decisions.md) · Issue [#39](https://github.com/rVerma638/localGPT/issues/39)
 
-**Proposed on 26 December 2026. Design only.** Home still accepts connections from its own Mac and nowhere else. Nothing here is built, installed or switched on. The [open questions](#questions-for-the-owner) need the owner's answer before [#41](https://github.com/rVerma638/localGPT/issues/41) builds a prototype.
+**Design, 26 December 2026.** Home still accepts connections from its own Mac and nowhere else. Nothing here is installed or switched on. The owner asked for access that can be turned on or off and for a network provider that can be switched. The [answers](#decisions) say what the owner decided and what is still a working choice for the prototype in [#41](https://github.com/rVerma638/localGPT/issues/41).
 
 ## Proposal in short
 
 - Home keeps listening on 127.0.0.1 only.
-- The owner may put a private network in front of it. We propose [Tailscale](https://tailscale.com/docs/features/tailscale-serve) with its Serve feature, which passes encrypted connections from the household's own devices to that local address.
+- The owner may put a private network in front of it, and choose which one. The first is [Tailscale](https://tailscale.com/docs/features/tailscale-serve) with its Serve feature, which passes encrypted connections from the household's own devices to that local address.
 - Being on the private network only lets a device reach the door. Home still asks who is there. Each device is enrolled once, with a short-lived code, and each person signs in with their own password.
 - It is off until the owner turns it on, and turning it off leaves Home working on its Mac as today.
+- Home knows a network only by a short list of rules, so [another one can take its place](#switching-the-network).
 
 ## What has to be protected
 
@@ -20,7 +21,7 @@ Private chats and files, the providers' keys, the accounts, and the money a prov
 | Option | Encryption | Who can reach it | Outside the home | What the owner has to do | Verdict |
 |---|---|---|---|---|---|
 | This Mac only, as today | Not needed | People at the Mac | No | Nothing | Stays the default |
-| **Tailscale Serve** | From device to Mac, with a certificate browsers accept | Devices the owner let into the network | Yes | An account, an app on every device | **Proposed** |
+| **Tailscale Serve** | From device to Mac, with a certificate browsers accept | Devices the owner let into the network | Yes | An account, an app on every device | **First choice** |
 | HTTPS on the home network with Home's own certificate | From device to Mac | Everyone on the Wi-Fi, guests and gadgets included | No | Install a certificate on every device. On an iPhone it must also be [trusted by hand](https://support.apple.com/102390) | Fallback, if the owner wants no outside company |
 | WireGuard set up by hand | From device to Mac | Devices with a key | Yes, with an open port on the router | Keys, addresses and router settings | Too much to maintain without a terminal |
 | Cloudflare Tunnel, or Tailscale Funnel | Cloudflare handles the encryption itself, so it could read the traffic. Funnel is public | The internet, unless a further sign-in stands in front | Yes | An account | Rejected. Home isn't made for the open internet |
@@ -40,7 +41,21 @@ What it costs:
 - **The free plan has limits.** It covered [6 users](https://tailscale.com/pricing/) when this was written. Check again before relying on it.
 - **Two things to look after.** Device keys [end after 180 days](https://tailscale.com/docs/features/access-control/key-expiry) unless changed. A household would otherwise find Home unreachable one morning.
 
-The facts about Tailscale were read in its documentation on 26 December 2026 and not tried.
+The facts about Tailscale were read in its documentation and source code on 26 December 2026 and not tried.
+
+## Switching the network
+
+Everything that protects Home is in Home: the exact address, the device's enrollment, the person's sign-in and the shorter list of actions. A network only has to bring an encrypted request to 127.0.0.1 and pass on the address the browser asked for. So Home keeps three settings, on or off, which network, and one address, and each network adds two rules of its own.
+
+| Network | Which addresses it accepts | How it recognizes a request from the public internet |
+|---|---|---|
+| **Tailscale** | `https://` names under `ts.net` | Tailscale [marks requests that came through Funnel](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/serve.go), its public option. Home refuses them |
+| **Another private network** | Any other `https://` name that ends at a proxy on this Mac, such as a self-hosted network | It can't. The owner has to know that the network is private |
+
+- **Adding one** means adding its two rules. Accounts, devices, sessions and pages don't change.
+- **Switching** to another network or address ends every enrolled device, session and unused code. A browser keeps what it saved per address, so a device couldn't carry its secret over anyway. Each device is enrolled again, at the Mac.
+- **Off and on again** keeps the devices but ends their sessions, so everyone signs in again.
+- **Home doesn't install or control the network.** The owner sets it up and tells Home the address. Home could do that part later, per network.
 
 ## The trust boundary
 
@@ -89,7 +104,7 @@ Requests through the private network differ from local ones in three ways.
 2. **An enrolled device,** besides the person's session.
 3. **Fewer actions.** Setting up a home, restoring a backup, taking over as owner, showing or making the backup and recovery codes, downloading a backup, and adding or changing provider keys work only on the Mac. They can be opened up one by one later.
 
-Home can tell the two apart by the address in the request. Another program on the Mac could claim the local address, but it could already do that today. A device on the network can't, provided the proxy keeps the address the browser asked for. The prototype has to prove this first. If it doesn't hold, the proposal needs a separate local port for the proxy.
+Home can tell the two apart by the address in the request. Another program on the Mac could claim the local address, but it could already do that today. A device on the network can't, provided the proxy keeps the address the browser asked for. Tailscale's [source code](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/serve.go) sets the forwarded address to the one it received. That still has to be seen on a real device. If it doesn't hold for some network, that network needs a separate local port for its proxy.
 
 ## Enrolling a device
 
@@ -144,7 +159,7 @@ Serve can [resume by itself after a restart](https://tailscale.com/docs/referenc
 
 - **All devices are lost.** Sign in on the Mac and enroll again. The Mac never needs enrollment, so nobody can lock themselves out.
 - **The owner's password is lost.** The printed recovery code works as today, on the Mac only.
-- **The network account is lost.** Home and its data don't depend on it. Turn access off on the Mac, start a new network, save the new address and enroll again.
+- **The network account is lost, or its company changes its terms.** Home and its data don't depend on it. Turn access off on the Mac, start another network, save the new address and enroll again.
 - **The Mac is replaced.** A restored home has no devices, no sessions and no saved address, so an old phone can't reach it by accident. Access starts off. The earlier Mac has to leave the network first, or two homes would answer.
 
 ## What could go wrong
@@ -193,9 +208,11 @@ Everything runs in a temporary folder with made-up people, a stand-in provider a
 
 Left for real devices, only after the owner says so: how Serve passes the address on, Safari on an iPhone, waking and restarting the Mac, a phone away from home, removing a device from the real network, and expiry of its key.
 
-## Questions for the owner
+## Decisions
 
-1. **Is an outside company acceptable for the private network?** Proposed: yes, Tailscale. Without it, Home's own certificate on the home network is the fallback, and there is no access away from home.
-2. **Should every new device need a code from the Mac?** Proposed: yes. It costs a minute per device and means that a password alone never opens Home from elsewhere.
-3. **Should keys, backups and recovery stay on the Mac only?** Proposed: yes, to begin with.
-4. **Who gets a place on the private network,** and does Tailnet Lock belong to the first setup? Proposed: the adults' own devices, with Tailnet Lock once two devices of the owner can approve others.
+| Question | Answer | Whose |
+|---|---|---|
+| Is an outside company acceptable for the private network? | Build for Tailscale first. Access can be turned on or off, and the network can be switched | The owner, 26 December 2026 |
+| Should every new device need a code from the Mac? | Yes. A password alone never opens Home from elsewhere | Working choice, not confirmed by the owner |
+| Should keys, backups and recovery stay on the Mac only? | Yes, to begin with. One list in the code says what other devices can reach | Working choice, not confirmed by the owner |
+| Who gets a place on the private network, and does Tailnet Lock belong to the first setup? | The adults' own devices, with Tailnet Lock once two devices of the owner can approve others. This is set up in Tailscale, not in Home | Working choice, not confirmed by the owner |
