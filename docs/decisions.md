@@ -2,6 +2,20 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 025 · Automatic backups
+
+**26 December 2026 · [#57](https://github.com/rVerma638/localGPT/issues/57), on a branch, pending checks on the owner's Mac.** Adds to the backups in ADR 017, with the same file and the same code.
+
+- **Off until the owner sets it.** The owner names a folder that exists, daily or weekly, and how many to keep, from 1 to 60. It needs a backup code first. Home never makes the folder, so a disk that isn't connected gives an error instead of a copy in the wrong place.
+- **Checked before it counts.** The file is written under a temporary name, then read back and prepared for a restore in full, with the same code a new Mac runs. Only then does it get its name, and only after that are the oldest removed. If any step fails, the file goes and the earlier ones stay.
+- **Home deletes only its own.** It keeps a list of what it made, and leaves a file alone when its size changed. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
+- **A crash at any point** leaves the earlier backups whole. The next run tidies up.
+- **Failures are shown to the owner** in our own words and tried again after an hour. The activity log says that a backup was made, without its folder.
+- **Settings that change meanwhile win.** A new owner, a new code or other settings make a backup in progress worthless, so it is thrown away. Taking over ends automatic backups, because the earlier owner chose the folder. A restored home starts with them off, so two Macs never tidy the same folder.
+- **Not covered.** A set time of day, folders that need macOS to give permission, checking older backups again, and warning anyone but the owner. A folder on the same disk is allowed and marked, but doesn't protect against losing that disk. After a new code, older files still need the older code.
+
+The settings are stored as before, so the database version stays the same.
+
 ## ADR 024 · Estimated cost
 
 **26 December 2026 · [#26](https://github.com/rVerma638/localGPT/issues/26), on a branch, pending checks on the owner's Mac.** Adds to the limits in ADR 017, which still count tokens.
@@ -100,7 +114,7 @@ Status and choices are stored as settings, so the database version stays the sam
 - **A backup is one moment** ([#14](https://github.com/rVerma638/localGPT/issues/14)). Every database is held still while all are copied, so an account, its chats and its files always match. Anyone saving meanwhile waits. On a Mac's own disk the copies are clones and take little time. On another disk a large home waits longer.
 - **A restore is whole or absent.** The checked files wait in a folder of their own. Renaming that folder decides the restore, and the next start finishes a decided one. Before that a crash leaves an empty home. If the files can't be put in place while Home runs, setup is refused until it is opened again.
 - **Strays are set aside.** Chats and files found in a home without an owner move to a `set-aside-` folder, so a new owner never receives them and nothing is deleted. The app has no way to open that folder.
-- **Not covered.** Backups are made by hand, not on a schedule. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
+- **Not covered.** Backups on a schedule, which ADR 025 adds. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
 
 ## ADR 016 · Home runs as a background service
 
