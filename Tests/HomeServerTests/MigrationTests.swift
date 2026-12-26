@@ -148,7 +148,23 @@ enum PastVersions {
         );
         PRAGMA user_version = 9;
         """, rows: "INSERT INTO rate VALUES ('\(provider)', 'small', 1767268800, 'USD', '1', '2', 'made up');",
-             obstacle: ("CREATE TABLE rate(x)", "DROP TABLE rate"))
+             obstacle: ("CREATE TABLE rate(x)", "DROP TABLE rate")),
+        Step(sql: """
+        CREATE TABLE task(
+            id TEXT PRIMARY KEY NOT NULL, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, prompt TEXT NOT NULL, provider_id TEXT NOT NULL, provider TEXT NOT NULL,
+            model TEXT NOT NULL, files TEXT NOT NULL, timing TEXT NOT NULL, first INTEGER NOT NULL, processed INTEGER,
+            state TEXT NOT NULL CHECK(state IN ('active', 'paused', 'stopped', 'done', 'missed', 'failed'))
+        );
+        CREATE TABLE task_run(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            task_id TEXT REFERENCES task(id) ON DELETE SET NULL, name TEXT NOT NULL,
+            due INTEGER NOT NULL, started INTEGER NOT NULL, chat TEXT NOT NULL, problem TEXT NOT NULL, UNIQUE(task_id, due)
+        );
+        CREATE INDEX task_run_person ON task_run(account_id, id);
+        PRAGMA user_version = 10;
+        """, rows: "INSERT INTO task_run VALUES (1, '\(kim)', NULL, 'Morning', 1767268800, 1767268801, '', 'Made up.');",
+             obstacle: ("CREATE INDEX task_run_person ON setting(name)", "DROP INDEX task_run_person"))
     ]
 
     static let chats: [Step] = [
