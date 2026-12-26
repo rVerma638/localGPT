@@ -85,11 +85,6 @@ extension HomeStore {
         try setting(name).map { try JSONDecoder().decode(T.self, from: Data($0.utf8)) }
     }
 
-    /// Call it inside `locked`.
-    private func save(_ value: some Encodable, _ name: String) throws {
-        try set(name, to: String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
-    }
-
     private func save(_ shelf: BackupShelf) throws { try db.locked { try save(shelf, "backupShelf") } }
 
     func backupPlan() throws -> (plan: BackupPlan?, shelf: BackupShelf) {
