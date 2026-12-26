@@ -228,6 +228,93 @@ final class PromptTaskTests: HomeTestCase {
         }
     }
 
+    func testEachRunSaysHowItEndedAndWhereItCameFrom() async throws {
+        try await withTask { owner, kim, server, fake, provider, id in
+            func runs(_ browser: Browser) async throws -> [[String: Any]] {
+                let view = try await browser.object(.get, "/api/tasks")
+                return try XCTUnwrap(view["runs"] as? [[String: Any]])
+            }
+            func latest() async throws -> [String: Any] {
+                let all = try await runs(kim)
+                return try XCTUnwrap(all.first)
+            }
+            func ended() async throws -> [String: Any] {
+                for _ in 0..<200 {
+                    let run = try await latest()
+                    if run["status"] as? String != "running" { return run }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                return try await latest()
+            }
+            /// Starts from no tasks, and runs one at its first slot.
+            func ask(_ prompt: String, _ change: [String: Any] = [:]) async throws {
+                for task in try server.store.tasks(of: id) { try await kim.call(.delete, "/api/tasks/\(task.id)") }
+                try await kim.call(.post, "/api/tasks", self.form(provider, ["prompt": prompt].merging(change) { $1 }))
+                try await kim.approveTasks()
+                try await server.runDueTasks(now: self.at(1))
+            }
+            try await kim.add("Week.txt", Data("The picnic is on Friday.".utf8))
+            let files = try await kim.files(), file = try XCTUnwrap(files["Week.txt"])
+
+            try await ask("When is the picnic?", ["files": [file]])
+            var run = try await ended()
+            XCTAssertEqual(run["status"] as? String, "done")
+            XCTAssertEqual(run["problem"] as? String, "")
+            var source = try XCTUnwrap(run["source"] as? [String: Any])
+            XCTAssertEqual([source["provider"] as? String, source["model"] as? String], ["Fake", "small"])
+            XCTAssertEqual(source["files"] as? [String], ["Week.txt"])
+
+            // Its file is gone, so nothing is sent. The task is still there to say what it was about.
+            for task in try server.store.tasks(of: id) { try await kim.call(.delete, "/api/tasks/\(task.id)") }
+            try await kim.call(.post, "/api/tasks", self.form(provider, ["files": [file]]))
+            try await kim.approveTasks()
+            try await kim.call(.delete, "/api/files/\(file)")
+            try await server.runDueTasks(now: self.at(1))
+            run = try await latest()
+            XCTAssertEqual(run["status"] as? String, "skipped")
+            XCTAssertNil(run["chat"])
+            source = try XCTUnwrap(run["source"] as? [String: Any])
+            XCTAssertEqual(source["files"] as? [String], [])
+            XCTAssertEqual(source["missing"] as? Int, 1)
+            XCTAssertNotEqual(run["problem"] as? String, "")
+
+            // The provider's connection ends early. The reason is Home's, not the provider's.
+            try await ask("please drop")
+            run = try await ended()
+            XCTAssertEqual(run["status"] as? String, "failed")
+            XCTAssertNotEqual(run["problem"] as? String, "")
+            XCTAssertNotNil(run["chat"])
+            XCTAssertFalse(kim.received.contains(secret))
+
+            try await ask("please wait")
+            run = try await latest()
+            XCTAssertEqual(run["status"] as? String, "running")
+            let chat = try XCTUnwrap(run["chat"] as? String)
+            try await kim.call(.post, "/api/chats/\(chat)/stop", [:], expect: 204)
+            run = try await ended()
+            XCTAssertEqual(run["status"] as? String, "stopped")
+            await fake.release()
+            try await kim.call(.delete, "/api/chats/\(chat)", expect: 204)
+            run = try await latest()
+            XCTAssertEqual(run["status"] as? String, "deleted")
+            XCTAssertNil(run["chat"])
+
+            // Home stopped while it was sending.
+            try await ask("Never sent", ["name": "Later"])
+            let task = try XCTUnwrap(try server.store.tasks(of: id).first)
+            XCTAssertNotNil(try server.store.claim(task, for: id, due: self.at(25), now: self.at(25)))
+            run = try await latest()
+            XCTAssertEqual(run["status"] as? String, "running")
+            try server.store.endInterruptedTaskRuns()
+            run = try await latest()
+            XCTAssertEqual(run["status"] as? String, "uncertain")
+
+            let others = try await runs(owner)
+            XCTAssertTrue(others.isEmpty)
+            for word in ["picnic", "Week.txt", "Never sent"] { XCTAssertFalse(owner.received.contains(word), word) }
+        }
+    }
+
     func testARestoredHomeStartsWithTasksPaused() async throws {
         try await withTask { _, _, server, _, _, id in
             let store = server.store, owner = try XCTUnwrap(try store.account(named: "Sam"))
