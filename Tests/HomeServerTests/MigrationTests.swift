@@ -17,8 +17,6 @@ enum PastVersions {
         var rows = ""
         /// Something in the way of the step's last change, as a full disk or a crash would be, and how to clear it.
         var obstacle: (add: String, clear: String)?
-        /// The oldest version the obstacle can be put into.
-        var since = 1
     }
 
     static let sam = "00000000-0000-4000-8000-000000000001", kim = "00000000-0000-4000-8000-000000000002"
@@ -135,11 +133,11 @@ enum PastVersions {
         """, obstacle: ("CREATE INDEX run_person ON setting(name)", "DROP INDEX run_person")),
         // Only the number changes. Chat files moved to their version 3.
         Step(sql: "PRAGMA user_version = 7;"),
+        // One change and its number. Nothing can stand in its way from version 1, which has no usage yet.
         Step(sql: """
         ALTER TABLE usage ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 8;
-        """, rows: "INSERT INTO usage(account_id, at, provider, model, input, output, held) VALUES ('\(kim)', 1767268801, 'Stand-in', 'small', 0, 0, 40);",
-             obstacle: ("ALTER TABLE usage ADD COLUMN held INTEGER", "ALTER TABLE usage DROP COLUMN held"), since: 4),
+        """, rows: "UPDATE usage SET held = 40 WHERE id = 1;"),
         Step(sql: """
         ALTER TABLE usage ADD COLUMN provider_id TEXT NOT NULL DEFAULT '';
         UPDATE usage SET provider_id = (SELECT id FROM provider WHERE name = usage.provider)
@@ -149,7 +147,7 @@ enum PastVersions {
             input TEXT NOT NULL, output TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider_id, model)
         );
         PRAGMA user_version = 9;
-        """, rows: "INSERT INTO rate VALUES ('\(provider)', 'small', 1767268800, 'USD', '1.5', '2', 'made up');",
+        """, rows: "INSERT INTO rate VALUES ('\(provider)', 'small', 1767268800, 'USD', '1', '2', 'made up');",
              obstacle: ("CREATE TABLE rate(x)", "DROP TABLE rate")),
         Step(sql: """
         CREATE TABLE task(
@@ -165,11 +163,15 @@ enum PastVersions {
         );
         CREATE INDEX task_run_person ON task_run(account_id, id);
         PRAGMA user_version = 10;
-        """, rows: """
-        INSERT INTO task VALUES ('\(schedule)', '\(kim)', 'Morning', 'What is on?', '\(provider)', 'Stand-in', 'small', '[]',
-            '{"daily":{"hour":8,"minute":0,"zoneID":"UTC"}}', 1767268800, 1767268800, 'stopped');
-        INSERT INTO task_run VALUES (1, '\(kim)', '\(schedule)', 'Morning', 1767268800, 1767268801, '', 'made up');
-        """, obstacle: ("CREATE INDEX task_run_person ON setting(name)", "DROP INDEX task_run_person"))
+        """, rows: "INSERT INTO task_run VALUES (1, '\(kim)', NULL, 'Morning', 1767268800, 1767268801, '', 'Made up.');",
+             obstacle: ("CREATE INDEX task_run_person ON setting(name)", "DROP INDEX task_run_person")),
+        Step(sql: """
+        ALTER TABLE usage ADD COLUMN task_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE task ADD COLUMN budget TEXT NOT NULL DEFAULT '{"tokens":0}';
+        CREATE INDEX usage_task ON usage(account_id, task_id, at);
+        PRAGMA user_version = 11;
+        """, rows: "UPDATE usage SET task_id = 'made up' WHERE id = 1;",
+             obstacle: ("CREATE INDEX usage_task ON setting(name)", "DROP INDEX usage_task"))
     ]
 
     static let chats: [Step] = [
@@ -346,7 +348,7 @@ final class MigrationTests: HomeTestCase {
             for (index, step) in kind.steps.enumerated() {
                 guard let obstacle = step.obstacle else { continue }
                 // From the version just before, and from the oldest, whose earlier steps are done and stay done.
-                for start in Set([step.since, index]) {
+                for start in Set([1, index]) {
                     let name = "\(kind.purpose.prefix(4)) step \(index + 1) from \(start)"
                     let place = subfolder(name)
                     try make(kind, version: start, in: place)

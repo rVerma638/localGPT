@@ -92,8 +92,9 @@ extension HomeStore {
     static let shortestReply = 256
 
     /// The check and the booking are one transaction, so messages sent at the same moment can't use the same tokens.
-    /// The longest reply is booked too, and the provider is asked not to write more than that.
-    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, now: Date = Date()) throws -> ReplyBill.Booking {
+    /// The longest reply is booked too, and the provider is asked not to write more than that. A task's own limit is
+    /// checked in the same transaction, and the reply is as long as both limits allow.
+    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, task: PromptTask? = nil, now: Date = Date()) throws -> ReplyBill.Booking {
         try db.locked {
             try db.transaction {
                 let estimate = Self.tokens(inBytes: bytes)
@@ -103,11 +104,16 @@ extension HomeStore {
                     guard left >= min(output, Self.shortestReply) else { throw HomeError.monthlyLimit }
                     output = min(output, left)
                 }
+                if let task {
+                    guard let room = try task.budget.room(for: estimate, output: output, after: try used(byTask: task.id, of: person, now: now),
+                                                          at: try savedRate(of: ModelChoice(provider: provider.id, model: model))) else { throw HomeError.taskLimit }
+                    output = room
+                }
                 try db.execute("DELETE FROM usage WHERE at < ?", [.int(Int(now.timeIntervalSince1970) - 400 * 86_400)])
                 try db.execute("""
-                INSERT INTO usage(account_id, at, provider, model, input, output, held, provider_id) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+                INSERT INTO usage(account_id, at, provider, model, input, output, held, provider_id, task_id) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
                 """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate), .int(output),
-                      .text(provider.id.uuidString)])
+                      .text(provider.id.uuidString), .text(task?.id.uuidString ?? "")])
                 return .init(entry: try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0], output: output)
             }
         }
