@@ -124,6 +124,116 @@ final class BackupPlanTests: HomeTestCase {
         XCTAssertEqual(try files(other).count, 1)
     }
 
+    /// The same name and length say nothing about what is in a file.
+    func testAReplacementOfTheSameLengthIsNotDeleted() throws {
+        let (store, _, _) = try home(keep: 1)
+        try store.keepBackup(now: start)
+        let first = try XCTUnwrap(try store.backupPlan().shelf.kept.first), file = place.appendingPathComponent(first.name)
+        let theirs = Data(repeating: 7, count: first.size)
+        try theirs.write(to: file)
+        try store.keepBackup(now: start.addingTimeInterval(86_400))
+        XCTAssertEqual(try Data(contentsOf: file), theirs)
+        XCTAssertFalse(try store.backupPlan().shelf.kept.contains(first), "it isn't a backup any more")
+
+        // One changed byte is enough, also with the old time on the file.
+        let second = try XCTUnwrap(try store.backupPlan().shelf.kept.first), next = place.appendingPathComponent(second.name)
+        let time = try FileManager.default.attributesOfItem(atPath: next.path)[.modificationDate] as? Date
+        var data = try Data(contentsOf: next)
+        data[data.count / 2] ^= 1
+        let handle = try FileHandle(forWritingTo: next)
+        try handle.write(contentsOf: data)
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(time)], ofItemAtPath: next.path)
+        try store.keepBackup(now: start.addingTimeInterval(2 * 86_400))
+        XCTAssertEqual(try Data(contentsOf: next), data)
+
+        // A link to the real backup isn't the backup.
+        let third = try XCTUnwrap(try store.backupPlan().shelf.kept.first), link = place.appendingPathComponent(third.name)
+        try FileManager.default.moveItem(at: link, to: other.appendingPathComponent("moved"))
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other.appendingPathComponent("moved"))
+        try store.keepBackup(now: start.addingTimeInterval(3 * 86_400))
+        XCTAssertNoThrow(try FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+        XCTAssertEqual(try files(other), ["moved"])
+        // An untouched one still goes.
+        try store.keepBackup(now: start.addingTimeInterval(4 * 86_400))
+        XCTAssertEqual(try files(place).count, 4)
+        XCTAssertEqual(try store.backupPlan().shelf.kept.count, 1)
+    }
+
+    func testNothingIsDeletedThatChangedAfterItWasRead() throws {
+        let (store, sam, _) = try home(keep: 1)
+        try store.keepBackup(now: start)
+        let first = try XCTUnwrap(try store.backupPlan().shelf.kept.first), file = place.appendingPathComponent(first.name)
+        let theirs = Data(repeating: 7, count: first.size)
+        try store.keepBackup(now: start.addingTimeInterval(86_400)) { at, found in
+            guard at == "pruning" else { return }
+            XCTAssertEqual(found, file)
+            try FileManager.default.removeItem(at: file)
+            try theirs.write(to: file)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), theirs)
+        try FileManager.default.removeItem(at: file)
+        try store.keepBackup(now: start.addingTimeInterval(2 * 86_400))
+        XCTAssertEqual(try files(place).count, 1)
+
+        // The owner's newest choice counts, also between the new backup and the deleting.
+        let choices: [(String, () throws -> Void)] = [
+            ("more to keep", { try store.setBackupPlan(try BackupPlan.checked(folder: self.place.path, every: .day, keep: 5, home: self.folder), by: sam.id) }),
+            ("backups off", { try store.setBackupPlan(nil, by: sam.id) })
+        ]
+        for (index, (name, choose)) in choices.enumerated() {
+            try store.setBackupPlan(try BackupPlan.checked(folder: place.path, every: .day, keep: 1, home: folder), by: sam.id)
+            let before = try files(place)
+            var asked = false
+            try store.keepBackup(now: start.addingTimeInterval(Double(3 + index) * 86_400)) { at, _ in
+                guard at == "pruning" else { return }
+                asked = true
+                try choose()
+            }
+            XCTAssertTrue(asked, name)
+            XCTAssertEqual(try files(place).count, before.count + 1, name)
+        }
+    }
+
+    /// A hidden file someone else left under the name that earlier builds used is neither written over nor removed.
+    func testAFileThatWasThereBeforeIsLeftAlone() throws {
+        let (store, _, _) = try home(keep: 1)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let name = "localGPT Home " + format.string(from: start) + ".localgpthome"
+        let theirs = place.appendingPathComponent("." + name + ".partial"), mine = Data("mine".utf8)
+        try mine.write(to: theirs)
+        try store.keepBackup(now: start)
+        XCTAssertEqual(try Data(contentsOf: theirs), mine)
+        // Nor one that appears under the final name at the last moment.
+        XCTAssertThrowsError(try store.keepBackup(now: start.addingTimeInterval(86_400)) { at, file in
+            guard at == "checked" else { return }
+            try mine.write(to: self.place.appendingPathComponent("localGPT Home " + format.string(from: self.start.addingTimeInterval(86_400)) + ".localgpthome"))
+        })
+        XCTAssertEqual(try files(place).count, 3)
+        XCTAssertEqual(try store.backupPlan().shelf.kept.map(\.name), [name])
+    }
+
+    /// Home stopped after the file got its name and before that was saved.
+    func testAnUnfinishedBackupCountsOnlyWhenItIsWhole() throws {
+        for whole in [true, false] {
+            let (store, _, _) = try home(keep: 5)
+            try store.keepBackup(now: start)
+            var shelf = try store.backupPlan().shelf
+            let made = shelf.kept.removeLast(), file = place.appendingPathComponent(made.name)
+            shelf.pending = made
+            let saved = String(decoding: try JSONEncoder().encode(shelf), as: UTF8.self)
+            try store.db.locked { try store.db.execute("UPDATE setting SET value = ? WHERE name = 'backupShelf'", [.text(saved)]) }
+            if !whole { try Data(repeating: 7, count: made.size).write(to: file) }
+            try store.keepBackup(now: start.addingTimeInterval(86_400))
+            XCTAssertEqual(try store.backupPlan().shelf.kept.contains(made), whole)
+            XCTAssertEqual(try files(place).count, 2)
+            for old in try files(place) { try FileManager.default.removeItem(at: place.appendingPathComponent(old)) }
+            try FileManager.default.removeItem(at: folder)
+        }
+    }
+
     /// Goes on from a copy of both folders taken at each point, as after a crash there.
     func testACrashAtAnyPointKeepsAGoodBackup() throws {
         let (store, owner, code) = try home(keep: 1)
@@ -139,7 +249,7 @@ final class BackupPlanTests: HomeTestCase {
             }
             copies.append((point, copy.appendingPathComponent("home"), copy.appendingPathComponent("place")))
         }
-        XCTAssertEqual(copies.map(\.point), ["written", "checked", "kept"])
+        XCTAssertEqual(copies.map(\.point), ["written", "checked", "kept", "pruning"])
         for copy in copies {
             try FileManager.default.removeItem(at: place)
             try FileManager.default.copyItem(at: copy.place, to: place)
