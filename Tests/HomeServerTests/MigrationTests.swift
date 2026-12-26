@@ -164,7 +164,14 @@ enum PastVersions {
         CREATE INDEX task_run_person ON task_run(account_id, id);
         PRAGMA user_version = 10;
         """, rows: "INSERT INTO task_run VALUES (1, '\(kim)', NULL, 'Morning', 1767268800, 1767268801, '', 'Made up.');",
-             obstacle: ("CREATE INDEX task_run_person ON setting(name)", "DROP INDEX task_run_person"))
+             obstacle: ("CREATE INDEX task_run_person ON setting(name)", "DROP INDEX task_run_person")),
+        Step(sql: """
+        ALTER TABLE usage ADD COLUMN task_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE task ADD COLUMN budget TEXT NOT NULL DEFAULT '{"tokens":0}';
+        CREATE INDEX usage_task ON usage(account_id, task_id, at);
+        PRAGMA user_version = 11;
+        """, rows: "UPDATE usage SET task_id = 'made up' WHERE id = 1;",
+             obstacle: ("CREATE INDEX usage_task ON setting(name)", "DROP INDEX usage_task"))
     ]
 
     static let chats: [Step] = [

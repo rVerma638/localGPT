@@ -12,6 +12,7 @@ struct PromptTask: Equatable {
     let provider: String
     let files: [UUID]
     let timing: Recurrence
+    let budget: TaskBudget
     let first: Date
     let processed: Date?
     let state: DigestSchedule.State
@@ -44,7 +45,7 @@ extension HomeStore {
     private static let taskRunCount = 100
     private static let goneTask = HomeError.missing("This task has been removed.")
     private static let uncertain = "Home stopped while this was being sent. The provider may have received it and may charge for it, so it wasn’t sent again."
-    private static let taskColumns = "id, name, prompt, provider_id, provider, model, files, timing, first, processed IS NOT NULL, processed, state"
+    private static let taskColumns = "id, name, prompt, provider_id, provider, model, files, timing, first, processed IS NOT NULL, processed, state, budget"
 
     private static func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
     private static func date(_ seconds: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }
@@ -56,6 +57,7 @@ extension HomeStore {
                           choice: ModelChoice(provider: try row.uuid(3), model: row.text(5)), provider: row.text(4),
                           files: try JSONDecoder().decode([UUID].self, from: row.data(6)),
                           timing: try JSONDecoder().decode(Recurrence.self, from: row.data(7)),
+                          budget: try JSONDecoder().decode(TaskBudget.self, from: row.data(12)),
                           first: date(row.int(8)), processed: row.int(9) == 1 ? date(row.int(10)) : nil, state: state)
     }
 
@@ -66,7 +68,7 @@ extension HomeStore {
         try db.rows("SELECT \(Self.taskColumns) FROM task WHERE account_id = ? ORDER BY rowid", [.text(person.uuidString)], read: Self.task)
     }
 
-    func addTask(_ name: String, prompt: String, provider: Provider, model: String, files: [UUID], timing: Recurrence,
+    func addTask(_ name: String, prompt: String, provider: Provider, model: String, files: [UUID], timing: Recurrence, budget: TaskBudget,
                  for person: UUID, now: Date = Date()) throws {
         let first = try Self.start(timing.next, now: now)
         try db.locked {
@@ -74,10 +76,10 @@ extension HomeStore {
                 guard try active(person).role.canChat else { throw HomeError.childChat }
                 guard try savedTasks(of: person).count < Self.taskCount else { throw HomeError.busy("Remove a task you no longer need first.") }
                 try db.execute("""
-                INSERT INTO task(id, account_id, name, prompt, provider_id, provider, model, files, timing, first, processed, state)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active')
+                INSERT INTO task(id, account_id, name, prompt, provider_id, provider, model, files, timing, budget, first, processed, state)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active')
                 """, [.text(UUID().uuidString), .text(person.uuidString), .text(name), .text(prompt), .text(provider.id.uuidString), .text(provider.name),
-                      .text(model), .text(try Self.text(files)), .text(try Self.text(timing)), .int(Self.seconds(first))])
+                      .text(model), .text(try Self.text(files)), .text(try Self.text(timing)), .text(try Self.text(budget)), .int(Self.seconds(first))])
             }
         }
     }
@@ -124,7 +126,7 @@ extension HomeStore {
             let waiting = try db.rows("""
             SELECT \(Self.taskColumns), account_id FROM task WHERE state = 'active'
                 AND account_id IN (SELECT id FROM account WHERE status = 'active' AND role != 'child')
-            """) { (try Self.task($0), try $0.uuid(12)) }
+            """) { (try Self.task($0), try $0.uuid(13)) }
             return try waiting.compactMap { task, person in
                 switch task.timing.standing(first: task.first, processed: task.processed, now: now) {
                 case .due(let due): return (task, person, due)

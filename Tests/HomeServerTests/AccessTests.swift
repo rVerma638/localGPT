@@ -54,7 +54,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .patch, "/api/schedules/:id", ["active": false]), Route(.signedIn, .delete, "/api/schedules/:id"),
         Route(.signedIn, .delete, "/api/runs/:run"),
         Route(.signedIn, .get, "/api/tasks"),
-        Route(.signedIn, .post, "/api/tasks", ["name": "Added", "prompt": "Hi", "provider": some, "model": "small", "when": ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]]),
+        Route(.signedIn, .post, "/api/tasks", ["name": "Added", "prompt": "Hi", "provider": some, "model": "small", "when": ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"], "limit": ["tokens": 5]]),
         Route(.signedIn, .post, "/api/tasks/preview", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
         Route(.signedIn, .patch, "/api/tasks/:id", ["active": false]), Route(.signedIn, .delete, "/api/tasks/:id"),
         Route(.signedIn, .get, "/api/demo"),

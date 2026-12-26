@@ -31,7 +31,7 @@ final class RecurrenceTests: HomeTestCase {
         let store = try HomeStore(folder: folder, key: key)
         let person = try store.createOwner(name: "Sam", password: try PasswordHash("correct horse battery")).id
         let provider = Provider(id: UUID(), name: "Fake", kind: .compatible, address: URL(string: "https://example.com/v1")!, key: secret)
-        try store.addTask("Morning", prompt: "What is on today?", provider: provider, model: "small", files: [], timing: timing, for: person, now: now)
+        try store.addTask("Morning", prompt: "What is on today?", provider: provider, model: "small", files: [], timing: timing, budget: TaskBudget(tokens: 100_000, money: nil), for: person, now: now)
         return (store, person)
     }
 
