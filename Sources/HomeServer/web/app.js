@@ -289,8 +289,12 @@ function addDevice() {
 }
 
 /// Loading the page again would show only the refusal, so it asks from here.
-const accessClosed = () => plainPage("Home isn’t open to this device", h("p", {}, "Access from other devices is turned off, or Home has moved to another address. The owner can check that on the Mac where Home runs."),
-  h("button", { type: "button", className: "main", onclick: start }, "Try again"));
+function accessClosed() {
+  // After another try the page stays, so the keyboard does too.
+  if (root.querySelector(".closed")) { tell("Home still isn’t open to this device."); return; }
+  plainPage("Home isn’t open to this device", h("p", {}, "Access from other devices is turned off, or Home has moved to another address. The owner can check that on the Mac where Home runs."),
+    h("button", { type: "button", className: "main closed", onclick: start }, "Try again"));
+}
 
 const passwordPair = (label) => [
   field(label + ", at least 10 characters", { name: "password", type: "password", autocomplete: "new-password", minLength: 10, maxLength: 256 }),
@@ -2079,9 +2083,13 @@ document.addEventListener("visibilitychange", lookAgain);
 addEventListener("hashchange", () => { if (linkCode() || codeInLink("device")) location.reload(); });
 addEventListener("storage", (event) => { if (event.key === "session" || event.key === null) location.reload(); });
 
+let starts = 0;
 async function start() {
+  // Only the newest try counts. The answer to an earlier one would end what it began.
+  const turn = ++starts;
   try {
     const { needsSetup, needsDevice, account } = await api("GET", "/state");
+    if (turn !== starts) return;
     if (account) state.account = account; else session.end();
     if (needsDevice) addDevice();
     else if (needsSetup) setUp(codeInLink("setup"));
@@ -2091,6 +2099,7 @@ async function start() {
       if (account) await openHome(); else signIn();
     }
   } catch (error) {
+    if (turn !== starts) return;
     if (error.status === 403 && !onMac) { session.end(); accessClosed(); return; }
     root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), trouble(error, () => location.reload()))));
   }
