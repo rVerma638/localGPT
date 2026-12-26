@@ -5,7 +5,7 @@ const { assert, eventually, workflow } = require("./helper");
 
 /// A disposable folder for the backups. Its place is never printed.
 async function withFolder(body) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "localgpt-backups-test-"));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "localgpt_backups_test_with_a_name_too_long_for_a_small_phone_"));
   try { await body(folder); } finally { for (const each of [folder, folder + "-away", folder + "-other"]) fs.rmSync(each, { recursive: true, force: true }); }
 }
 const files = (folder) => fs.readdirSync(folder).sort();
@@ -56,7 +56,9 @@ workflow("The owner sets up automatic backups, sees a failure, and turns them of
   await part(owner).getByText("Every week, keeping the newest 2.").waitFor();
   await part(owner).getByText("on the same disk as the home").waitFor();
   assert.deepEqual(files(folder), [], "saving makes no backup yet");
-  assert.equal((await plan(owner)).folder, folder);
+  // Home saves where a folder behind a link really is.
+  const saved = (await plan(owner)).folder;
+  assert.equal(fs.realpathSync(saved), fs.realpathSync(folder));
 
   // By keyboard, and more often than are kept.
   await eventually("the first one", async () => {
@@ -93,7 +95,7 @@ workflow("The owner sets up automatic backups, sees a failure, and turns them of
 
   // Keeping fewer says what goes. Leaving it changes nothing.
   await owner.button("Change", part(owner)).press("Enter");
-  assert.equal(await place.inputValue(), folder);
+  assert.equal(await place.inputValue(), saved);
   assert.equal(await often.inputValue(), "week");
   await keep.fill("1");
   await part(owner).getByText("The next backup will delete 2 of the 2 that are there now.").waitFor();
@@ -117,7 +119,7 @@ workflow("The owner sets up automatic backups, sees a failure, and turns them of
   assert.equal(files(folder).length, 2, "the files stay");
   await owner.goTo("Usage and activity");
   await owner.text("Sam turned off automatic backups").waitFor();
-  for (const secret of [code, folder]) {
+  for (const secret of [code, path.basename(folder)]) {
     assert.ok(!home.server.output.includes(secret), "the server printed something private");
     assert.equal(await page.getByText(secret).count(), 0, "the activity shows something private");
   }
@@ -149,7 +151,7 @@ workflow("Automatic backups are the owner's alone and end when someone takes ove
   await kim.button("Backup").waitFor();
   await kim.goTo("Backup");
   await part(kim).getByText("Make a backup code first.").waitFor();
-  assert.equal(await kim.page.getByText(folder).count(), 0, "the earlier owner's folder isn't shown");
+  assert.equal(await kim.page.getByText(path.basename(folder)).count(), 0, "the earlier owner's folder isn't shown");
   assert.equal(await plan(kim), undefined);
   assert.equal(files(folder).length, 1, "the files stay");
 

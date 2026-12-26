@@ -1951,7 +1951,7 @@ function automaticBackups(plan, hasCode) {
       take({});
     }, "Automatic backups are off. The files stay where they are.");
     return [h("p", {}, h("span", { className: "badge good" }, "On"), ` Every ${everyWord[plan.every]}, keeping the newest ${plan.keep}.`),
-      h("p", { className: "quiet" }, "Folder: ", h("code", {}, plan.folder)),
+      h("p", { className: "quiet place" }, "Folder: ", h("code", {}, plan.folder)),
       plan.sameDisk && h("p", { className: "bad" }, "This folder is on the same disk as the home. If that disk fails, the home and these backups are lost together. A folder on an external disk is safer."),
       plan.problem && h("p", { className: "bad", role: "alert" }, "The last try failed, and nothing was deleted. " + plan.problem),
       h("p", {}, newest ? `Last backup: ${date(newest.made)}, ${sizeOf(newest.size)}, read back and checked.` : "No backup has been made here yet."),
