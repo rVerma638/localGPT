@@ -6,7 +6,7 @@ import Hummingbird
 import Logging
 
 /// The home server: accounts, providers and chats for one household, reached from a browser.
-/// It accepts connections from this Mac only.
+/// It accepts connections from this Mac only. A private network's proxy on this Mac may bring in other devices, which no app turns on yet.
 public final class HomeServer: Sendable {
     public static let defaultPort = 8470
 
@@ -23,6 +23,8 @@ public final class HomeServer: Sendable {
     /// It is worth nothing once there is an owner.
     let setupCode: String
     private let presenceKey: SymmetricKey
+    /// Nil in every app. Only tests make it.
+    let devices: DeviceAccess?
     let folder: URL
     private let mainKey: Data
     private let build: String
@@ -33,17 +35,26 @@ public final class HomeServer: Sendable {
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) async throws -> HomeServer {
+        try await open(folder: folder, key: key, build: build, port: port, otherDevices: false)
+    }
+
+    /// `otherDevices` allows the prototype for a private network. The apps leave it out.
+    package static func open(folder: URL, key: Data, build: String = "", port: Int, otherDevices: Bool) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, otherDevices: otherDevices)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil) throws {
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, otherDevices: Bool = false) throws {
         self.lock = lock
         self.folder = folder
-        current = CurrentStore(try HomeStore(folder: folder, key: key))
+        let store = try HomeStore(folder: folder, key: key)
+        current = CurrentStore(store)
+        // Before anyone sets up or restores a home here, so neither inherits a device.
+        if try !store.hasOwner() { DeviceAccess.clear(in: folder) }
+        devices = otherDevices ? try DeviceAccess(folder: folder, key: store.mainKey) : nil
         mainKey = key
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
@@ -100,10 +111,11 @@ public final class HomeServer: Sendable {
 
     func router() -> Router<BasicRequestContext> {
         let router = Router()
-        router.add(middleware: LocalOnly())
+        router.add(middleware: Door(devices: devices) { try self.store.isActive($0) })
         addPages(to: router)
         addAccounts(to: router)
         addPeople(to: router)
+        addDevices(to: router)
         addLedger(to: router)
         addProviders(to: router)
         addBackup(to: router)
@@ -170,7 +182,16 @@ public final class HomeServer: Sendable {
     }
 
     func signedIn(_ account: Account, password: PasswordHash) throws -> Response {
-        try Self.json(SignedIn(account: account, session: try store.createSession(for: account, password: password)))
+        try Self.json(SignedIn(account: account, session: try startSession(for: account, password: password, on: DeviceAccess.current)))
+    }
+
+    /// A session made on another device works only together with that device's secret.
+    func startSession(for account: Account, password: PasswordHash, on device: DeviceAccess.Caller?) throws -> String {
+        guard let device, let devices else { return try store.createSession(for: account, password: password) }
+        let token = Data.random(32).token, bound = device.bound(token)
+        try devices.note(session: HomeStore.digest(bound), on: device.id)
+        try store.createSession(for: account, password: password, token: bound)
+        return token
     }
 
     private struct SignedIn: Encodable {
@@ -181,6 +202,8 @@ public final class HomeServer: Sendable {
     private struct State: Encodable {
         let needsSetup: Bool
         let account: Account?
+        /// True on another device that has to be enrolled before anyone can sign in there. Left out otherwise.
+        var needsDevice: Bool?
     }
 
     private func addAccounts(to router: Router<BasicRequestContext>) {
@@ -188,7 +211,8 @@ public final class HomeServer: Sendable {
             // Only a missing session means signed out. The page forgets everything then, so trouble must not look like it.
             let account: Account?
             do { account = try self.account(request) } catch HomeError.signIn { account = nil }
-            return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account))
+            return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account,
+                                        needsDevice: DeviceAccess.isUnknown ? true : nil))
         }
 
         router.get("/api/presence/:challenge") { _, context in
@@ -505,11 +529,13 @@ public final class HomeServer: Sendable {
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             let instructions = ChatInstructions.forSend(text: try self.store.instructions(), at: Date(), in: zone)
             do {
-                return try Self.json(try await self.replies.start(
+                let chat = try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     about: files.isEmpty ? nil : try self.question(about: files, for: account), client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id),
-                    onSign: { try? self.store.record($0, for: choice.id, of: chosen) }))
+                    onSign: { try? self.store.record($0, for: choice.id, of: chosen) })
+                await self.noteStart(of: chat.id, request)
+                return try Self.json(chat)
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
             }
@@ -624,10 +650,13 @@ private final class CurrentStore: @unchecked Sendable {
     private static let busy = HomeError.busy("A backup is being restored. Wait for it to finish.")
 }
 
-/// Turns away other websites that try to reach this server through the browser, sets the page's security
-/// rules, and keeps internal error details out of replies.
-struct LocalOnly: RouterMiddleware {
+/// Turns away other websites that try to reach this server through the browser, and devices that aren't enrolled.
+/// It also sets the page's security rules, and keeps internal error details out of replies.
+struct Door: RouterMiddleware {
     typealias Context = BasicRequestContext
+
+    let devices: DeviceAccess?
+    let isActive: @Sendable (UUID) throws -> Bool
 
     private static let rules: HTTPFields = [
         .contentSecurityPolicy: "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
@@ -637,18 +666,25 @@ struct LocalOnly: RouterMiddleware {
         .cacheControl: "no-store"
     ]
 
-    private func check(_ request: Request) throws {
+    /// Returns the private network's address when the request came through it.
+    private func check(_ request: Request) throws -> String? {
         // A hostile site can point its own name at this Mac, so the name in the request must be a local one.
         let authority = request.head.authority ?? ""
         let host = authority.split(separator: ":", maxSplits: 1).first.map { $0.lowercased() }
-        guard let host, ["127.0.0.1", "localhost"].contains(host) else { throw HomeError.notAllowed }
-        guard request.method != .get, request.method != .head else { return }
-        guard request.headers[.origin] == "http://" + authority else { throw HomeError.notAllowed }
+        var remote: String?
+        if host.map(["127.0.0.1", "localhost"].contains) != true {
+            // Only the exact address the owner saved. Nothing else in the request says where it came from.
+            guard let found = try devices?.network(at: authority), !found.network.isPublic(request.headers) else { throw HomeError.notAllowed }
+            remote = found.address
+        }
+        guard request.method != .get, request.method != .head else { return remote }
+        guard request.headers[.origin] == remote ?? "http://" + authority else { throw HomeError.notAllowed }
         if request.method != .delete {
             // Neither type can be sent by another site's plain form.
             let type = request.headers[.contentType] ?? ""
             guard type.hasPrefix("application/json") || type == "application/octet-stream" else { throw HomeError.notAllowed }
         }
+        return remote
     }
 
     private struct Problem: Encodable {
@@ -659,8 +695,17 @@ struct LocalOnly: RouterMiddleware {
                 next: (Request, Context) async throws -> Response) async throws -> Response {
         var response: Response
         do {
-            try check(request)
-            response = try await next(request, context)
+            if try check(request) != nil, let devices {
+                let (headers, caller) = try devices.admit(request.method, request.uri.path, request.headers, isActive: isActive)
+                var head = request.head
+                head.headerFields = headers
+                let request = Request(head: head, body: request.body)
+                response = try await DeviceAccess.$current.withValue(caller) {
+                    try await DeviceAccess.$isUnknown.withValue(caller == nil) { try await next(request, context) }
+                }
+            } else {
+                response = try await next(request, context)
+            }
         } catch let error as HomeError {
             response = try HomeServer.json(Problem(error: error.localizedDescription), status: .init(code: error.status))
         } catch let error as HTTPError {

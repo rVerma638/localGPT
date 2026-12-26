@@ -1,0 +1,445 @@
+import ChatCore
+import Foundation
+import HTTPTypes
+import Hummingbird
+import Logging
+import NIOEmbedded
+import XCTest
+@testable import HomeServer
+
+/// A browser on another device, as Home sees it behind a private network's proxy on the same Mac.
+private final class Remote {
+    static let address = "https://home.example.ts.net"
+
+    let server: HomeServer
+    var authority = "home.example.ts.net"
+    var origin: String? = Remote.address
+    var session: String?
+    var secret: String?
+    var extra: HTTPFields = [:]
+    var received = ""
+
+    init(_ server: HomeServer) { self.server = server }
+
+    private final class Box: @unchecked Sendable { var buffer = ByteBuffer() }
+
+    private struct Collected: ResponseBodyWriter {
+        let box = Box()
+        mutating func write(_ buffer: ByteBuffer) async throws { box.buffer.writeImmutableBuffer(buffer) }
+        consuming func finish(_ trailingHeaders: HTTPFields?) async throws {}
+    }
+
+    func send(_ method: HTTPRequest.Method, _ path: String, _ body: [String: Any]? = nil) async throws -> (status: Int, body: String) {
+        var headers = extra
+        if let session { headers[.authorization] = "Bearer " + session }
+        if let secret { headers[DeviceAccess.deviceHeader] = secret }
+        if method != .get { headers[.origin] = origin }
+        if body != nil { headers[.contentType] = "application/json" }
+        let data = try body.map { ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: $0)) } ?? ByteBuffer()
+        let request = Request(head: .init(method: method, scheme: "http", authority: authority, path: path, headerFields: headers), body: .init(buffer: data))
+        let context = BasicRequestContext(source: ApplicationRequestContextSource(channel: EmbeddedChannel(), logger: Logger(label: "test")))
+        let response = try await server.router().buildResponder().respond(to: request, context: context)
+        let writer = Collected()
+        try await response.body.write(writer)
+        let text = String(buffer: writer.box.buffer)
+        received += text
+        return (Int(response.status.code), text)
+    }
+
+    @discardableResult
+    func call(_ method: HTTPRequest.Method, _ path: String, _ body: [String: Any]? = nil, expect status: Int = 200) async throws -> Any? {
+        let answer = try await send(method, path, body)
+        XCTAssertEqual(answer.status, status, "\(method) \(path): \(answer.body)")
+        let object = try? JSONSerialization.jsonObject(with: Data(answer.body.utf8))
+        if answer.status == 200, let started = (object as? [String: Any])?["session"] as? String { session = started }
+        return object
+    }
+
+    /// Enrolls with a code the way the page would.
+    func enroll(_ code: String, _ name: String = "Sam", _ password: String = "correct horse battery", device: String = "Phone") async throws {
+        let answer = try await call(.post, "/api/devices", ["code": code, "name": name, "password": password, "device": device]) as? [String: Any]
+        secret = try XCTUnwrap(answer?["secret"] as? String)
+    }
+
+    func signIn(_ name: String = "Sam", _ password: String = "correct horse battery", expect status: Int = 200) async throws {
+        try await call(.post, "/api/session", ["name": name, "password": password], expect: status)
+    }
+}
+
+final class DeviceAccessTests: HomeTestCase {
+    private static let form: [String: Any] = ["on": true, "network": "tailscale", "address": Remote.address]
+
+    override func server() throws -> HomeServer { try HomeServer(folder: folder, key: key, otherDevices: true) }
+
+    private func withAccess(_ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
+        try await withHome { owner, server, fake, provider in
+            try await owner.call(.put, "/api/admin/access", Self.form)
+            try await body(owner, server, fake, provider)
+        }
+    }
+
+    private func code(_ browser: Browser, for person: String? = nil) async throws -> String {
+        let made = try await browser.object(.post, "/api/devices/code", person.map { ["person": $0] } ?? [:])
+        let link = try XCTUnwrap(made["link"] as? String)
+        XCTAssertTrue(link.hasPrefix(Remote.address + "/#device="))
+        return String(link.split(separator: "=", maxSplits: 1)[1])
+    }
+
+    private func device(_ browser: Browser, _ server: HomeServer, _ name: String = "Phone") async throws -> Remote {
+        let device = Remote(server)
+        try await device.enroll(try await code(browser), device: name)
+        return device
+    }
+
+    // MARK: Off
+
+    func testNoAppAllowsIt() async throws {
+        let server = try HomeServer(folder: folder, key: key)
+        XCTAssertNil(server.devices)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(DeviceAccess.file).path))
+        try await server.application().test(.router) { client in
+            let owner = Browser(client)
+            try await self.setUp(owner, server)
+            try await owner.call(.put, "/api/admin/access", Self.form, expect: 404)
+            try await owner.call(.post, "/api/devices/code", [:], expect: 404)
+        }
+        try await Remote(server).call(.get, "/", expect: 403)
+        let apps = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/HomeApp").standardizedFileURL
+        for file in try FileManager.default.contentsOfDirectory(at: apps, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("otherDevices"), file.lastPathComponent)
+        }
+    }
+
+    func testItIsOffUntilTheOwnerTurnsItOn() async throws {
+        try await withHome { owner, server, _, _ in
+            let remote = Remote(server)
+            try await remote.call(.get, "/", expect: 403)
+            let before = try await owner.object(.get, "/api/admin/access")
+            XCTAssertEqual(before["on"] as? Bool, false)
+            XCTAssertEqual((before["networks"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["tailscale", "other"])
+            try await owner.call(.post, "/api/devices/code", [:], expect: 400)
+            try await owner.call(.put, "/api/admin/access", ["on": true], expect: 400)
+            try await owner.call(.put, "/api/admin/access", Self.form)
+            try await remote.call(.get, "/")
+
+            let phone = try await self.device(owner, server)
+            try await phone.call(.get, "/api/chats")
+            // The proxy may still run. Home's own switch is enough.
+            try await owner.call(.put, "/api/admin/access", ["on": false])
+            try await phone.call(.get, "/", expect: 403)
+            try await phone.call(.get, "/api/chats", expect: 403)
+            try await owner.call(.get, "/api/chats")
+
+            // On again, the device is still known, but its session ended.
+            try await owner.call(.put, "/api/admin/access", ["on": true])
+            try await phone.call(.get, "/api/chats", expect: 401)
+            try await phone.signIn()
+            try await phone.call(.get, "/api/chats")
+        }
+    }
+
+    // MARK: The door
+
+    func testOnlyTheSavedAddressIsAnswered() async throws {
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server)
+            for name in ["evil.example", "home.example.ts.net.evil.example", "xhome.example.ts.net", "example.ts.net", "home.example.ts.net:8443",
+                         "home.example.ts.net.", "home.example.ts.net@127.0.0.1", ""] {
+                phone.authority = name
+                try await phone.call(.get, "/api/state", expect: 403)
+            }
+            phone.authority = "HOME.example.ts.net"
+            try await phone.call(.get, "/api/chats")
+            phone.authority = "home.example.ts.net"
+            for origin in [nil, "https://evil.example", "http://home.example.ts.net", "http://127.0.0.1", Remote.address + ".evil.example"] {
+                phone.origin = origin
+                try await phone.call(.post, "/api/facts", ["title": "Planted", "text": "Planted"], expect: 403)
+            }
+            let files = try await owner.files()
+            XCTAssertEqual(files, [:])
+        }
+    }
+
+    func testAPublicRequestIsRefused() async throws {
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server)
+            phone.extra[.init("Tailscale-Funnel-Request")!] = "?1"
+            try await phone.call(.get, "/", expect: 403)
+            try await phone.call(.get, "/api/chats", expect: 403)
+        }
+    }
+
+    /// The network says who someone is there. Home doesn't listen, because any program on the Mac could say the same.
+    func testNamesFromTheNetworkMeanNothing() async throws {
+        try await withAccess { _, server, _, _ in
+            let stranger = Remote(server)
+            for name in ["Tailscale-User-Login", "Tailscale-User-Name", "X-Forwarded-User", "X-Forwarded-For"] { stranger.extra[.init(name)!] = "Sam" }
+            stranger.extra[.init("X-Forwarded-Host")!] = "127.0.0.1"
+            try await stranger.call(.get, "/api/chats", expect: 401)
+            let state = try await stranger.call(.get, "/api/state") as? [String: Any]
+            XCTAssertNil(state?["account"])
+            XCTAssertEqual(state?["needsDevice"] as? Bool, true)
+        }
+    }
+
+    /// Every address of the server, tried by the owner on an enrolled device. A new one stays on the Mac until it is listed.
+    func testWhatOtherDevicesReach() async throws {
+        let all = Set(AccessTests.routes.map(\.name))
+        XCTAssertEqual(DeviceAccess.reachable.filter { $0.contains("/api/") }.subtracting(all), [], "These no longer exist.")
+        let onlyOnTheMac = all.subtracting(DeviceAccess.reachable)
+        XCTAssertEqual(onlyOnTheMac, [
+            "GET /api/presence/:challenge", "POST /api/setup", "POST /api/join", "POST /api/join/check", "POST /api/restore",
+            "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
+            "POST /api/admin/providers", "PATCH /api/admin/providers/:id", "DELETE /api/admin/providers/:id",
+            "GET /api/admin/access", "PUT /api/admin/access", "POST /api/devices/code"
+        ])
+        try await withAccess { owner, server, _, provider in
+            let phone = try await self.device(owner, server), stranger = Remote(server)
+            for route in AccessTests.routes {
+                let form = route.method == .get || route.method == .delete ? nil : route.form
+                // The real provider, so a change that got through would show.
+                let path = route.path(provider)
+                if onlyOnTheMac.contains(route.name) {
+                    let answer = try await phone.send(route.method, path, form)
+                    XCTAssertEqual(answer.status, 403, route.name)
+                    XCTAssertTrue(answer.body.contains("only be done on the Mac"), route.name)
+                } else if !["/api/state", "/api/devices"].contains(route.path) {
+                    try await stranger.call(route.method, path, form, expect: 401)
+                }
+            }
+            try await phone.call(.get, "/api/chats")
+            for path in ["/api//chats", "/api/chats/", "/API/chats", "/api/backup/", "/api/%62ackup"] {
+                let answer = try await phone.send(.get, path)
+                XCTAssertEqual(answer.status, 403, path)
+            }
+            XCTAssertEqual(try server.store.providers().map(\.name), ["Fake"])
+            XCTAssertFalse(phone.received.contains(secret))
+        }
+    }
+
+    // MARK: Enrolling
+
+    func testACodeWorksOnceForItsPersonAndForTenMinutes() async throws {
+        try await withAccess { owner, server, _, _ in
+            let devices = try XCTUnwrap(server.devices), sam = try XCTUnwrap(try server.store.account(named: "Sam")).account.id
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            let used = try await self.code(owner)
+            try await Remote(server).enroll(used, device: "First")
+            let replaced = try await self.code(owner), kims = try await self.code(kim)
+            let expired = try devices.makeCode(for: sam, now: Date(timeIntervalSinceNow: -DeviceAccess.codeLifetime - 1)).code
+            var answers: Set<String> = []
+            for (code, name, password) in [(used, "Sam", "correct horse battery"), (replaced, "Sam", "correct horse battery"), (expired, "Sam", "correct horse battery"),
+                                           ("made up", "Sam", "correct horse battery"), (kims, "Sam", "correct horse battery"), (kims, "Kim", "wrong password"), (kims, "Nobody", "a family password")] {
+                let answer = try await Remote(server).send(.post, "/api/devices", ["code": code, "name": name, "password": password, "device": "Extra"])
+                XCTAssertEqual(answer.status, 403)
+                answers.insert(answer.body)
+            }
+            XCTAssertEqual(answers.count, 1, "the answer must not say what was wrong")
+            XCTAssertEqual(try devices.devices().map(\.name), ["First"])
+            // Mistakes don't use up the code.
+            try await Remote(server).enroll(kims, "Kim", "a family password", device: "Second")
+            XCTAssertEqual(try devices.devices().map(\.name), ["First", "Second"])
+        }
+    }
+
+    func testOneCodeFromManyBrowsersEnrollsOneDevice() async throws {
+        try await withAccess { owner, server, _, _ in
+            let code = try await self.code(owner), devices = try XCTUnwrap(server.devices)
+            let made = await withTaskGroup(of: Bool.self) { group in
+                for number in 0..<8 { group.addTask { (try? devices.enroll(code: code, name: "Device \(number)")) != nil } }
+                return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+            }
+            XCTAssertEqual(made, 1)
+            XCTAssertEqual(try devices.devices().count, 1)
+        }
+    }
+
+    /// Without a code a stranger on the network can neither guess a password nor make its owner wait.
+    func testAStrangerCannotGuessOrLockAnyoneOut() async throws {
+        try await withAccess { owner, server, _, _ in
+            let stranger = Remote(server)
+            var answers: Set<String> = []
+            for name in ["Sam", "Nobody"] {
+                for _ in 0..<6 {
+                    let answer = try await stranger.send(.post, "/api/session", ["name": name, "password": "correct horse battery"])
+                    answers.insert(answer.body)
+                 }
+                for _ in 0..<6 { try await stranger.call(.post, "/api/devices", ["code": "guess", "name": name, "password": "wrong password", "device": "X"], expect: 403) }
+            }
+            XCTAssertEqual(answers.count, 1)
+            try await Browser(owner.client).call(.post, "/api/session", ["name": "Sam", "password": "correct horse battery"])
+            // With a code the guesses count.
+            let code = try await self.code(owner)
+            for _ in 0..<5 { try await stranger.call(.post, "/api/devices", ["code": code, "name": "Sam", "password": "wrong password", "device": "X"], expect: 403) }
+            try await stranger.call(.post, "/api/devices", ["code": code, "name": "Sam", "password": "correct horse battery", "device": "X"], expect: 429)
+        }
+    }
+
+    func testAnAdminMakesACodeForAMember() async throws {
+        try await withAccess { owner, server, _, _ in
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            let people = try await owner.people(), id = try XCTUnwrap(people["Kim"]?["id"] as? String), sam = try XCTUnwrap(people["Sam"]?["id"] as? String)
+            try await kim.call(.post, "/api/devices/code", ["person": sam], expect: 403)
+            try await owner.call(.post, "/api/devices/code", ["person": UUID().uuidString], expect: 403)
+            let tablet = Remote(server)
+            try await tablet.enroll(try await self.code(owner, for: id), "Kim", "a family password", device: "Tablet")
+            let account = try await tablet.call(.get, "/api/state") as? [String: Any]
+            XCTAssertEqual((account?["account"] as? [String: Any])?["name"] as? String, "Kim")
+        }
+    }
+
+    // MARK: Taking access away
+
+    func testASessionNeedsItsOwnDevice() async throws {
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server), tablet = try await self.device(owner, server, "Tablet"), thief = Remote(server)
+            thief.session = phone.session
+            try await thief.call(.get, "/api/chats", expect: 401)
+            thief.secret = tablet.secret
+            try await thief.call(.get, "/api/chats", expect: 401)
+            // Nor does it work on the Mac, and the Mac's own session doesn't work elsewhere.
+            let local = Browser(owner.client)
+            local.session = phone.session
+            try await local.call(.get, "/api/chats", expect: 401)
+            thief.session = owner.session
+            thief.secret = phone.secret
+            try await thief.call(.get, "/api/chats", expect: 401)
+            try await phone.call(.get, "/api/chats")
+        }
+    }
+
+    func testRemovingADeviceEndsItAtOnceAndNothingElse() async throws {
+        try await withAccess { owner, server, fake, provider in
+            let phone = try await self.device(owner, server), tablet = try await self.device(owner, server, "Tablet")
+            func ask(_ device: Remote) async throws -> String {
+                let chat = try await device.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"]) as? [String: Any]
+                return try XCTUnwrap(chat?["id"] as? String)
+            }
+            let first = try await ask(phone), second = try await ask(tablet)
+            let answer = try await tablet.call(.get, "/api/devices"), list = try XCTUnwrap(answer as? [[String: Any]])
+            XCTAssertEqual(list.map { $0["isThis"] as? Bool }, [false, true])
+            let lost = try XCTUnwrap((list[0]["device"] as? [String: Any])?["id"] as? String)
+            // From the other device, because the Mac may be far away.
+            try await tablet.call(.delete, "/api/devices/\(lost)", expect: 204)
+            try await phone.call(.get, "/api/chats", expect: 401)
+            try await phone.signIn(expect: 401)
+            let stopped = try await owner.finishedReply(in: first)
+            XCTAssertEqual(stopped["state"] as? String, "stopped")
+            await fake.release()
+            let finished = try await owner.finishedReply(in: second)
+            XCTAssertEqual(finished["state"] as? String, "done")
+            try await tablet.call(.get, "/api/chats")
+            try await owner.call(.get, "/api/chats")
+            try await tablet.call(.delete, "/api/devices/\(lost)", expect: 404)
+        }
+    }
+
+    func testAPersonsDevicesGoWithTheirAccess() async throws {
+        try await withAccess { owner, server, _, _ in
+            let kim = Browser(owner.client), devices = try XCTUnwrap(server.devices)
+            try await kim.join(try await owner.invite("Kim"))
+            let phone = try await self.device(owner, server), kims = Remote(server)
+            try await kims.enroll(try await self.code(kim), "Kim", "a family password", device: "Kim’s phone")
+            let unused = try await self.code(kim)
+            // A member sees and removes only their own.
+            let seen = try await kims.call(.get, "/api/devices") as? [[String: Any]]
+            XCTAssertEqual(seen?.count, 1)
+            let sams = try XCTUnwrap(try devices.devices().first { $0.name == "Phone" }).id
+            try await kims.call(.delete, "/api/devices/\(sams)", expect: 404)
+
+            let id = try await owner.people()["Kim"]?["id"] as? String ?? ""
+            try await owner.call(.patch, "/api/admin/people/\(id)", ["access": false])
+            try await kims.call(.get, "/api/chats", expect: 401)
+            XCTAssertEqual(try devices.devices().map(\.name), ["Phone"])
+            try await owner.call(.patch, "/api/admin/people/\(id)", ["access": true])
+            try await kims.signIn("Kim", "a family password", expect: 401)
+            try await Remote(server).call(.post, "/api/devices", ["code": unused, "name": "Kim", "password": "a family password", "device": "X"], expect: 403)
+            try await phone.call(.get, "/api/chats")
+        }
+    }
+
+    func testANewPasswordEndsOtherSessionsButKeepsDevices() async throws {
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server), tablet = try await self.device(owner, server, "Tablet")
+            try await phone.call(.post, "/api/password", ["current": "correct horse battery", "new": "another long password"], expect: 204)
+            try await phone.call(.get, "/api/chats")
+            try await tablet.call(.get, "/api/chats", expect: 401)
+            try await tablet.signIn("Sam", "another long password")
+        }
+    }
+
+    // MARK: Switching and starting again
+
+    func testAnotherNetworkStartsWithoutDevices() async throws {
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server), devices = try XCTUnwrap(server.devices)
+            let unused = try await self.code(owner)
+            try await owner.call(.put, "/api/admin/access", ["on": true, "network": "other"], expect: 400)
+            try await phone.call(.get, "/api/chats")
+            try await owner.call(.put, "/api/admin/access", ["on": true, "network": "other", "address": "https://home.private.test:8443/"])
+            try await phone.call(.get, "/", expect: 403)
+            phone.authority = "home.private.test:8443"
+            phone.origin = "https://home.private.test:8443"
+            try await phone.call(.get, "/")
+            try await phone.call(.get, "/api/chats", expect: 401)
+            try await phone.call(.post, "/api/devices", ["code": unused, "name": "Sam", "password": "correct horse battery", "device": "X"], expect: 403)
+            XCTAssertEqual(try devices.devices(), [])
+            let made = try await owner.object(.post, "/api/devices/code", [:]), link = try XCTUnwrap(made["link"] as? String)
+            phone.secret = nil
+            try await phone.enroll(String(link.split(separator: "=", maxSplits: 1)[1]))
+            try await phone.call(.get, "/api/chats")
+        }
+    }
+
+    func testWhichAddressesCanBeSaved() throws {
+        let tailscale = TailscaleNetwork(), other = OtherNetwork()
+        XCTAssertEqual(try HouseholdNetworks.address(" HTTPS://Home.Example.ts.net:443/ ", on: tailscale), "https://home.example.ts.net")
+        XCTAssertEqual(try HouseholdNetworks.address("https://home.private.test:8443", on: other), "https://home.private.test:8443")
+        for bad in ["", "home.example.ts.net", "http://home.example.ts.net", "https://home.example.ts.net/page", "https://home.example.ts.net?x", "https://sam@home.example.ts.net",
+                    "https://*.example.ts.net", "https://example.ts.net", "https://home.example.ts.net.evil.example", "https://home..ts.net", "https://hóme.example.ts.net"] {
+            XCTAssertThrowsError(try HouseholdNetworks.address(bad, on: tailscale), bad)
+        }
+        for bad in ["https://home.example.ts.net", "https://localhost", "https://home.localhost", "https://127.0.0.1", "https://192.168.1.4", "https://[::1]", "https://home", "https://home.test:0"] {
+            XCTAssertThrowsError(try HouseholdNetworks.address(bad, on: other), bad)
+        }
+    }
+
+    func testDevicesSurviveARestartButNotANewHome() async throws {
+        var secret: String?, session: String?
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server)
+            (secret, session) = (phone.secret, phone.session)
+        }
+        do {
+            let phone = Remote(try server())
+            (phone.secret, phone.session) = (secret, session)
+            try await phone.call(.get, "/api/chats")
+            XCTAssertNil(HomeStore.purpose(ofFile: DeviceAccess.file), "a backup must not carry devices")
+        }
+        // A home without an owner is new, whatever an earlier one left in the folder.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(HomeStore.file))
+        let fresh = try server()
+        XCTAssertEqual(try fresh.devices?.devices(), [])
+        XCTAssertEqual(try fresh.devices?.settings(), DeviceAccess.Settings())
+    }
+
+    func testNothingSecretIsSavedOrLogged() async throws {
+        try await withAccess { owner, server, _, _ in
+            let code = try await self.code(owner), phone = Remote(server)
+            try await phone.enroll(code)
+            let events = try await owner.call(.get, "/api/admin/activity")
+            let log = String(describing: events as Any)
+            XCTAssertTrue(log.contains("deviceAdded") && log.contains("devicesOn"))
+            let devices = try await owner.call(.get, "/api/devices")
+            for text in [log, String(describing: devices as Any)] {
+                for word in [code, phone.secret ?? "", phone.session ?? ""] { XCTAssertFalse(text.contains(word)) }
+            }
+            for name in try FileManager.default.contentsOfDirectory(atPath: self.folder.path) {
+                let bytes = (try? Data(contentsOf: self.folder.appendingPathComponent(name))) ?? Data()
+                for word in [code, phone.secret ?? "", phone.session ?? "", "Phone"] { XCTAssertNil(bytes.range(of: Data(word.utf8)), name) }
+            }
+        }
+    }
+}

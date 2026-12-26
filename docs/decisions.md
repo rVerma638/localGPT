@@ -2,6 +2,30 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 039 · Other devices, as a prototype that no app turns on
+
+**26 December 2026 · Prototype for [#41](https://github.com/rVerma638/localGPT/issues/41).** It builds the server part of [ADR 031](#adr-031--private-access-from-other-devices). `HomeServer` makes `DeviceAccess` only for tests. Without it there is no file, no code and no address but this Mac's. Home listens on 127.0.0.1 either way.
+
+- **A file of its own, `access.v1.db`,** encrypted like the others. `home.v1.db` keeps its version. Backups leave the file out, and a home without an owner deletes it, so a restored or new home has no devices and access is off.
+- **The network is two rules** in `HouseholdNetwork`: which names are its own, and how a public request looks. Tailscale is the first. "Another private network" takes any other HTTPS name. Changing the network or address ends every device, session and code.
+- **A session is tied to its device.** Home saves a digest of the browser's token together with the device's secret. A copied token is worth nothing elsewhere, on the Mac included.
+- **One list says what other devices reach,** `DeviceAccess.reachable`. Whatever isn't on it answers "only on the Mac". A test compares it with every address of the server.
+- **A code is checked before the password,** so a stranger on the network can't guess passwords or make someone wait.
+- **Removing a device** ends its sessions and the replies it started. The person's other devices go on.
+
+| Request | Who | What it does |
+|---|---|---|
+| `GET /api/admin/access` | Owner, on the Mac | `on`, `network`, `address`, and `networks` with `id`, `name` and `note` |
+| `PUT /api/admin/access` | Owner, on the Mac | `on`, with `network` and `address` when they change. Answers like `GET` |
+| `POST /api/devices/code` | Anyone signed in, on the Mac. `person` for someone an admin manages | `link` and `expires`. The code follows `#device=` |
+| `POST /api/devices` | A device with a code | `code`, `name`, `password`, `device`. Answers with `account`, `session` and `secret`, which the page then sends as `X-Home-Device` |
+| `GET /api/devices` | Your own, and everyone's for an admin | `device`, `person`, `isYours`, `isThis` |
+| `DELETE /api/devices/:id` | Your own, or any for an admin | Ends it at once |
+
+`GET /api/state` adds `needsDevice: true` on a device that isn't enrolled. All of these answer 404 where the prototype is off, after the check of who asks.
+
+**Not part of it:** a page ([#44](https://github.com/rVerma638/localGPT/issues/44)), joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
+
 ## ADR 031 · Private access from other devices
 
 **26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.

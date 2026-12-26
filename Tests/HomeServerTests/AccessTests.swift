@@ -10,9 +10,9 @@ import XCTest
 
 /// Checks every address of the server, so a new one can't miss the rules by accident.
 final class AccessTests: HomeTestCase {
-    private enum Level { case anyone, signedIn, admin, owner }
+    enum Level { case anyone, signedIn, admin, owner }
 
-    private struct Route {
+    struct Route {
         let level: Level
         let method: HTTPRequest.Method
         let path: String
@@ -32,10 +32,11 @@ final class AccessTests: HomeTestCase {
     private static let some = UUID().uuidString
 
     /// Add each new address here with who may use it. `testEveryAddressIsListed` fails until it is.
-    private static let routes: [Route] = [
+    static let routes: [Route] = [
         Route(.anyone, .get, "/api/state"), Route(.anyone, .get, "/api/presence/:challenge"), Route(.anyone, .post, "/api/setup"),
         Route(.anyone, .post, "/api/session"), Route(.anyone, .delete, "/api/session"), Route(.anyone, .post, "/api/join"),
         Route(.anyone, .post, "/api/join/check"), Route(.anyone, .post, "/api/restore"),
+        Route(.anyone, .post, "/api/devices"),
 
         Route(.signedIn, .post, "/api/password", ["current": "not this one", "new": "another password"]),
         Route(.signedIn, .delete, "/api/sessions/others"), Route(.signedIn, .get, "/api/usage"),
@@ -52,7 +53,8 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .put, "/api/digests/:id", ["name": "Changed", "files": [some]]), Route(.signedIn, .delete, "/api/digests/:id"), Route(.signedIn, .post, "/api/digests/:id/run"),
         Route(.signedIn, .post, "/api/digests/:id/schedules", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
         Route(.signedIn, .patch, "/api/schedules/:id", ["active": false]), Route(.signedIn, .delete, "/api/schedules/:id"),
-        Route(.signedIn, .delete, "/api/runs/:run"),
+        Route(.signedIn, .delete, "/api/runs/:run"), Route(.signedIn, .post, "/api/devices/code"),
+        Route(.signedIn, .get, "/api/devices"), Route(.signedIn, .delete, "/api/devices/:id"),
 
         Route(.admin, .get, "/api/admin/people"), Route(.admin, .post, "/api/admin/people", ["name": "Pat", "role": "member"]),
         Route(.admin, .patch, "/api/admin/people/:id", ["access": false]), Route(.admin, .post, "/api/admin/people/:id/link"),
@@ -65,6 +67,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
+        Route(.owner, .get, "/api/admin/access"), Route(.owner, .put, "/api/admin/access", ["on": false]),
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"])
     ]

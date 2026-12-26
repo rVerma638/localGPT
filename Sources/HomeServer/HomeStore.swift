@@ -264,8 +264,8 @@ final class HomeStore: @unchecked Sendable {
     static func digest(_ token: String) -> Data { Data(SHA256.hash(data: Data(("session 2 " + token).utf8))) }
 
     /// Fails if access was turned off, or the password changed, while the sign-in was being checked.
-    func createSession(for account: Account, password: PasswordHash, now: Date = Date()) throws -> String {
-        let token = Data.random(32).token
+    @discardableResult
+    func createSession(for account: Account, password: PasswordHash, token: String = Data.random(32).token, now: Date = Date()) throws -> String {
         try db.locked {
             try db.execute("DELETE FROM session WHERE expires <= ?", [.int(Int(now.timeIntervalSince1970))])
             try db.execute("""
@@ -288,6 +288,10 @@ final class HomeStore: @unchecked Sendable {
 
     func endSession(_ token: String) throws {
         try db.locked { try db.execute("DELETE FROM session WHERE digest = ?", [.data(Self.digest(token))]) }
+    }
+
+    func endSessions(_ digests: [Data]) throws {
+        try db.locked { for digest in digests { try db.execute("DELETE FROM session WHERE digest = ?", [.data(digest)]) } }
     }
 
     // MARK: Providers
