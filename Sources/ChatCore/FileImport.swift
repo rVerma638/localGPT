@@ -68,7 +68,7 @@ public enum FileImport {
         var sections: [TextSection] = []
         var size = 0
         for index in 0..<pdf.pageCount {
-            let text = autoreleasepool { pdf.page(at: index)?.string ?? "" }.replacingOccurrences(of: "\0", with: "")
+            let text = autoreleasepool { pdf.page(at: index).map(words) ?? "" }.replacingOccurrences(of: "\0", with: "")
             guard text.contains(where: { !$0.isWhitespace }) else { continue }
             size += text.utf8.count
             guard size <= extractedByteLimit else { throw Failure.size(extractedByteLimit) }
@@ -81,6 +81,19 @@ public enum FileImport {
         throw Failure.text
         #endif
     }
+
+    #if canImport(PDFKit)
+    /// A page's text, then what was typed into its form fields. PDFKit leaves those out of the page's own text.
+    private static func words(on page: PDFPage) -> String {
+        let text = page.string ?? ""
+        let typed = page.annotations.compactMap { field -> String? in
+            guard field.widgetFieldType == .text, field.shouldDisplay, !field.isPasswordField,
+                  let value = field.widgetStringValue, !text.contains(value) else { return nil }
+            return value
+        }
+        return ([text] + typed).joined(separator: "\n")
+    }
+    #endif
 
     /// A picture of one page, for browsers that can't open a PDF at a page.
     package static func picture(ofPage number: Int, in bytes: Data, width: CGFloat = 1400) -> Data? {
