@@ -125,6 +125,7 @@ extension HomeServer {
             let when: RecurrenceForm
         }
         router.post("/api/tasks") { request, _ in
+            _ = try self.reader(request)
             guard self.runsPromptTasks else { throw Self.notYet }
             let form = try await Self.body(Form.self, request)
             let person = try self.reader(request), now = Date()
@@ -153,8 +154,8 @@ extension HomeServer {
         struct Change: Decodable { let active: Bool }
         router.patch("/api/tasks/:id") { request, context in
             let form = try await Self.body(Change.self, request)
-            guard self.runsPromptTasks || !form.active else { throw Self.notYet }
             let person = try self.reader(request)
+            guard self.runsPromptTasks || !form.active else { throw Self.notYet }
             try self.store.setTask(try Self.id(context), active: form.active, of: person.id)
             return try self.tasksView(person)
         }
