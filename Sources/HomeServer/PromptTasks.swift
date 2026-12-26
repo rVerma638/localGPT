@@ -68,6 +68,12 @@ extension HomeStore {
         try db.rows("SELECT \(Self.taskColumns) FROM task WHERE account_id = ? ORDER BY rowid", [.text(person.uuidString)], read: Self.task)
     }
 
+    /// Call it inside `locked`.
+    func ownTask(_ id: UUID, of person: UUID) throws -> PromptTask {
+        guard let task = try savedTasks(of: person).first(where: { $0.id == id }) else { throw Self.goneTask }
+        return task
+    }
+
     func addTask(_ name: String, prompt: String, provider: Provider, model: String, files: [UUID], timing: Recurrence, budget: TaskBudget,
                  for person: UUID, now: Date = Date()) throws {
         let first = try Self.start(timing.next, now: now)
@@ -88,7 +94,7 @@ extension HomeStore {
     func setTask(_ id: UUID, active: Bool, of person: UUID, now: Date = Date()) throws {
         try db.locked {
             try db.transaction {
-                guard let task = try savedTasks(of: person).first(where: { $0.id == id }) else { throw Self.goneTask }
+                let task = try ownTask(id, of: person)
                 if active {
                     guard task.state != .active else { return }
                     try db.execute("UPDATE task SET state = 'active', processed = NULL, first = ? WHERE id = ?",

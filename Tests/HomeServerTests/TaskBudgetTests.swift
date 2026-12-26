@@ -150,6 +150,7 @@ final class TaskBudgetTests: HomeTestCase {
             try await owner.call(.post, "/api/tasks", self.form(provider, ["tokens": 100_000], "First"))
             try await owner.call(.post, "/api/tasks", self.form(provider, ["tokens": 20], "Second"))
             try await owner.call(.post, "/api/tasks", self.form(provider, money, "Third"))
+            try await owner.approveTasks()
             try await owner.call(.put, rates, ["model": "small"])
             try await server.runDueTasks(now: self.hour)
             var view = try await owner.object(.get, "/api/tasks")
@@ -176,6 +177,7 @@ final class TaskBudgetTests: HomeTestCase {
             try await owner.call(.post, "/api/admin/providers/\(provider)/test", ["model": "small"])
             let sam = try XCTUnwrap(try server.store.account(named: "Sam")?.account.id)
             for _ in 0..<2 { try await owner.call(.post, "/api/tasks", self.form(provider, ["tokens": 100_000], "please wait")) }
+            try await owner.approveTasks()
             try await owner.call(.put, "/api/admin/people/\(sam)/limit", ["tokens": 1_000])
             try await server.runDueTasks(now: self.hour)
             let runs = try server.store.taskRuns(of: sam)
@@ -185,6 +187,7 @@ final class TaskBudgetTests: HomeTestCase {
             // Stopping the first one doesn't free what the provider may still charge for.
             await server.replies.stopAll(of: sam)
             try await owner.call(.post, "/api/tasks", self.form(provider, ["tokens": 100_000]))
+            try await owner.approveTasks()
             try await server.runDueTasks(now: self.hour.addingTimeInterval(60))
             let sent = await fake.requests.count
             XCTAssertEqual(sent, 2)
