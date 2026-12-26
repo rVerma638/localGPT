@@ -47,7 +47,7 @@ workflow("New results are counted until they are opened, for their person only",
   await page.setViewportSize({ width: 320, height: 640 });
   await owner.button("Menu 2 new").waitFor();
   await owner.goTo("Digests");
-  if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + "/notices-phone.png" });
+  await owner.picture("notices-phone");
   assert.equal(await page.evaluate(() => { const node = document.querySelector(".scroll"); return node.scrollWidth - node.clientWidth; }), 0, "it fits a small phone");
   await news(owner).getByRole("button", { name: /^Open Open items/ }).press("Enter");
   await owner.button("Menu 1 new").waitFor();
