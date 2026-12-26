@@ -4,7 +4,9 @@
 // It needs an empty localGPT Home with made-up data and Playwright:
 //   node Tests/Browser/chat.js '<setup link from the app>'
 // Never point it at a home in use: it creates accounts. It sends nothing outside this Mac.
-const { chromium } = require('playwright');
+// Set BROWSER=webkit to use WebKit.
+const name = process.env.BROWSER || 'chromium';
+const { [name]: engine } = require('playwright');
 const http = require('http');
 const url = process.argv[2];
 
@@ -48,12 +50,27 @@ const fake = http.createServer((q, r) => {
 });
 
 (async () => {
+  // Some waits, such as reading from the page, have no limit of their own.
+  let last = 'the start';
+  setTimeout(() => {
+    console.log('FAIL took over 4 minutes, stuck after: ' + last);
+    process.exit(1);
+  }, 240000);
   await new Promise((ready) => fake.listen(0, '127.0.0.1', ready));
-  const b = await chromium.launch();
+  const b = await engine.launch();
   const errs = [];
   const c = await b.newContext({
     viewport: { width: 1200, height: 800 },
-    permissions: ['clipboard-read', 'clipboard-write'],
+    // Only Chromium knows these. They let the test read the clipboard back.
+    permissions: name === 'chromium' ? ['clipboard-read', 'clipboard-write'] : [],
+  });
+  // Elsewhere the test notes what the browser accepted.
+  await c.addInitScript(() => {
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = async (text) => {
+      await write(text);
+      window.accepted = text;
+    };
   });
   const p = await c.newPage();
   p.setDefaultTimeout(6000);
@@ -68,11 +85,13 @@ const fake = http.createServer((q, r) => {
   });
   const ok = (n, v) => {
     console.log(v ? 'ok  ' : 'FAIL', n);
+    last = n;
     if (!v) process.exitCode = 1;
   };
   const btn = (name, exact = true) => p.getByRole('button', { name, exact });
   const box = () => p.getByLabel('Message', { exact: true });
-  const clip = () => p.evaluate(() => navigator.clipboard.readText());
+  const clip = () =>
+    p.evaluate((read) => (read ? navigator.clipboard.readText() : (window.accepted ?? '')), name === 'chromium');
   const row = (t) => p.locator('nav .list button', { hasText: t }).first();
   const menu = async (n) => {
     await p.getByLabel('Chat options').click();
@@ -344,8 +363,9 @@ const fake = http.createServer((q, r) => {
         release();
       })(),
     ]);
-    await answer.finished();
-    await p.waitForTimeout(100);
+    // Chromium on a Mac may never report the end of a held request, so this doesn't wait for it.
+    ok(`the late ${method} was accepted`, answer.ok());
+    await p.waitForTimeout(500);
     await p.unroute('**/api/chats/*', hold);
     return p.locator('#people[aria-current=page]').count();
   };
@@ -360,6 +380,11 @@ const fake = http.createServer((q, r) => {
     await btn('Delete for good?').click();
   });
   ok('a late delete keeps the page marked', (await thrown) === 1);
+  const kept = await p.evaluate(async () => {
+    const headers = { Authorization: 'Bearer ' + localStorage.getItem('session') };
+    return (await (await fetch('/api/chats', { headers })).json()).map((chat) => chat.title);
+  });
+  ok('leaving the page doesn’t cancel the delete', !kept.includes('Something to throw away') && kept.length > 1);
   ok(
     'and removes the right chat',
     (await row('Something to throw').count()) === 0 && (await row('Dinner plan').count()) === 1,
