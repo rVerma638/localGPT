@@ -39,7 +39,7 @@ extension HomeServer {
         let missing: Int
     }
 
-    private enum RunStatus: String, Encodable {
+    enum RunStatus: String, Encodable {
         case done, failed, stopped
         /// Being sent, or being answered.
         case running
@@ -73,9 +73,28 @@ extension HomeServer {
         let runs: [RunView]
     }
 
+    func known(in chats: ChatStore) throws -> [UUID: ChatSummary] {
+        Dictionary(try chats.chats().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// How a run ended. `known` are the person's chats.
+    func outcome(of run: PromptRun, in chats: ChatStore, known: [UUID: ChatSummary]) throws -> (chat: ChatSummary?, reply: ChatMessage?, status: RunStatus) {
+        let chat = run.chat.flatMap { known[$0] }
+        let reply = try chat.flatMap { try chats.messages(in: $0.id).first { $0.role == "assistant" } }
+        let status: RunStatus = switch reply?.state {
+        case .done: .done
+        case .failed: .failed
+        case .stopped: .stopped
+        case .pending: .running
+        case nil where run.isUncertain: .uncertain
+        case nil: run.chat != nil ? .deleted : run.problem.isEmpty ? .running : .skipped
+        }
+        return (chat, reply, status)
+    }
+
     private func tasksView(_ person: Account, now: Date = Date()) throws -> Response {
         let chats = try store.chats(of: person)
-        let known = Dictionary(try chats.chats().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let known = try known(in: chats)
         let titles = Dictionary(try views(for: person).map { ($0.entry.id, $0.entry.title) }, uniquingKeysWith: { first, _ in first })
         func source(_ provider: String, _ model: String, _ files: [UUID]) -> Source {
             let found = files.compactMap { titles[$0] }
@@ -95,16 +114,7 @@ extension HomeServer {
                          state: task.state, upcoming: task.next(now: now).map { [$0] + task.timing.preview(after: $0, count: 4) } ?? [])
             },
             runs: try store.taskRuns(of: person.id).prefix(30).map { run in
-                let chat = run.chat.flatMap { known[$0] }
-                let reply = try chat.flatMap { try chats.messages(in: $0.id).first { $0.role == "assistant" } }
-                let status: RunStatus = switch reply?.state {
-                case .done: .done
-                case .failed: .failed
-                case .stopped: .stopped
-                case .pending: .running
-                case nil where run.isUncertain: .uncertain
-                case nil: run.chat != nil ? .deleted : run.problem.isEmpty ? .running : .skipped
-                }
+                let (chat, reply, status) = try outcome(of: run, in: chats, known: known)
                 return RunView(id: run.id, name: run.name, due: run.due, started: run.started, chat: chat?.id, state: reply?.state, status: status,
                                source: chat.map { source($0.providerName, $0.model, $0.files) }
                                    ?? tasks.first { $0.id == run.task }.map { source($0.provider, $0.choice.model, $0.files) },

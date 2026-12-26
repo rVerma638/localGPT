@@ -182,6 +182,7 @@ summary { cursor: pointer; color: var(--tint); }
 .fields p { margin: 0; overflow-wrap: anywhere; }
 .badge { flex: none; display: inline-block; padding: 1px 9px; border: 1px solid var(--line); border-radius: 99px; font-size: 13px; color: var(--quiet); white-space: nowrap; }
 .badge.good { color: var(--ink); border-color: var(--tint); }
+.badge.new { margin-left: 8px; color: var(--ink); border-color: var(--tint); }
 .badge.bad { color: var(--bad); border-color: currentColor; }
 .health { margin: 10px 0; }
 .health p { margin: 0 0 6px; }
