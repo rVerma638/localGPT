@@ -168,7 +168,7 @@ final class PeopleTests: HomeTestCase {
             do {
                 _ = try await server.replies.start(person: kim.id, store: chats, chat: nil, prompt: "Too late", client: ProviderClient(provider: chosen),
                                                    model: ProviderModel(id: "small", label: "small", maxOutput: nil), instructions: "",
-                                                   bill: ReplyBill(reserve: { _ in throw Ended() }, settle: { _, _ in }), onSign: { _ in })
+                                                   bill: ReplyBill(reserve: { _, _ in throw Ended() }, settle: { _, _ in }), onSign: { _ in })
                 XCTFail("The reply started.")
             } catch is Ended {}
             let sent = await fake.requests.count

@@ -70,18 +70,21 @@ extension HomeServer {
     /// Returns why the model couldn't answer, or nil if it did. It counts toward the admin's own usage and limit.
     private func tryOut(_ model: ProviderModel, of provider: Provider, bill: ReplyBill) async throws -> String? {
         let client = ProviderClient(provider: provider)
-        let request = try client.replyRequest(model: model, messages: [Message(role: "user", text: "Reply with the word OK.")],
-                                              instructions: "This is a connection test. Answer in one word.")
-        let entry = try bill.reserve(request.httpBody?.count ?? 0)
+        let wanted = client.outputLimit(of: model)
+        func request(_ output: Int) throws -> URLRequest {
+            try client.replyRequest(model: model, messages: [Message(role: "user", text: "Reply with the word OK.")],
+                                    instructions: "This is a connection test. Answer in one word.", output: output)
+        }
+        let booking = try bill.reserve(try request(wanted).httpBody?.count ?? 0, wanted), entry = booking.entry
         let tally = TestTally()
         var served = false
         do {
-            let (_, _, body, cancel) = try await ProviderTransport.accepted(request)
+            let (_, _, body, cancel) = try await ProviderTransport.accepted(try request(booking.output))
             defer { cancel() }
             served = true
             let ending = try await client.read(body) { await tally.add($0) }
             let bytes = await tally.bytes
-            bill.settle(entry, .served(await tally.usage, bytes: bytes, complete: true))
+            bill.settle(entry, .served(await tally.usage, bytes: bytes, ProviderClient.ranOut(ending) ? .atLimit : .complete))
             if bytes == 0, ProviderClient.ranOut(ending) {
                 try store.record(.ranOut, for: model.id, of: provider)
                 return "The model was still thinking when it reached its length limit, so this test doesn’t show whether it can chat. You can test it again or try it in a chat."
@@ -95,7 +98,7 @@ extension HomeServer {
         } catch {
             let failure = error as? ProviderFailure ?? .interrupted
             bill.settle(entry, served || failure == .interrupted
-                ? .served(await tally.usage, bytes: await tally.bytes, complete: false) : .notServed)
+                ? .served(await tally.usage, bytes: await tally.bytes, .brokenOff) : .notServed)
             try store.record(.testFailed(failure), for: model.id, of: provider)
             switch failure {
             case .unsupported, .tooLong: return "This model can’t take the messages Home sends, so it can’t chat here. Choose another model."
