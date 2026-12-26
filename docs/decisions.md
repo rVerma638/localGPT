@@ -2,6 +2,15 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 031 · Private access from other devices
+
+**26 December 2026 · Proposed, design only. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and four questions for the owner.
+
+- **Home keeps listening on 127.0.0.1 only.** A private network in front of it, Tailscale Serve by proposal, carries encrypted connections from the household's devices.
+- **The network isn't an identity.** Home's accounts stay the only one. Each device is enrolled once with a code from the Mac, and the person still signs in.
+- **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
+- **Keys, backups, codes, setup and takeover stay on the Mac.**
+
 ## ADR 021 · Provider status and model tests
 
 A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.

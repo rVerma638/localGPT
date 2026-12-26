@@ -1,0 +1,201 @@
+# Private access from other devices
+
+[Plan](backlog.md) · [Decisions](decisions.md) · Issue [#39](https://github.com/rVerma638/localGPT/issues/39)
+
+**Proposed on 26 December 2026. Design only.** Home still accepts connections from its own Mac and nowhere else. Nothing here is built, installed or switched on. The [open questions](#questions-for-the-owner) need the owner's answer before [#41](https://github.com/rVerma638/localGPT/issues/41) builds a prototype.
+
+## Proposal in short
+
+- Home keeps listening on 127.0.0.1 only.
+- The owner may put a private network in front of it. We propose [Tailscale](https://tailscale.com/docs/features/tailscale-serve) with its Serve feature, which passes encrypted connections from the household's own devices to that local address.
+- Being on the private network only lets a device reach the door. Home still asks who is there. Each device is enrolled once, with a short-lived code, and each person signs in with their own password.
+- It is off until the owner turns it on, and turning it off leaves Home working on its Mac as today.
+
+## What has to be protected
+
+Private chats and files, the providers' keys, the accounts, and the money a provider charges. The people are one household. The likely dangers are a lost phone, a guest's device, a former member's device, a guessed password, and a setting that opens Home to the internet by mistake.
+
+## Options
+
+| Option | Encryption | Who can reach it | Outside the home | What the owner has to do | Verdict |
+|---|---|---|---|---|---|
+| This Mac only, as today | Not needed | People at the Mac | No | Nothing | Stays the default |
+| **Tailscale Serve** | From device to Mac, with a certificate browsers accept | Devices the owner let into the network | Yes | An account, an app on every device | **Proposed** |
+| HTTPS on the home network with Home's own certificate | From device to Mac | Everyone on the Wi-Fi, guests and gadgets included | No | Install a certificate on every device. On an iPhone it must also be [trusted by hand](https://support.apple.com/102390) | Fallback, if the owner wants no outside company |
+| WireGuard set up by hand | From device to Mac | Devices with a key | Yes, with an open port on the router | Keys, addresses and router settings | Too much to maintain without a terminal |
+| Cloudflare Tunnel, or Tailscale Funnel | Cloudflare handles the encryption itself, so it could read the traffic. Funnel is public | The internet, unless a further sign-in stands in front | Yes | An account | Rejected. Home isn't made for the open internet |
+| SSH tunnel | From device to Mac | Whoever may sign in to the Mac | Yes, with an open port | A terminal on every device | Rejected. It also gives access to the Mac |
+| Home listens on the network without encryption | None | Everyone on the Wi-Fi | No | Nothing | Never. Passwords and chats could be read |
+
+### Why Tailscale Serve
+
+- **Home's listener doesn't change.** Serve passes requests to `http://127.0.0.1` and [supports no other proxy address](https://tailscale.com/docs/reference/tailscale-cli/serve). There is no new port on the home network, no router change and no certificate code in Home.
+- **Browsers accept it without a warning.** The certificate is a normal one, and [its private key stays on the Mac](https://tailscale.com/docs/how-to/set-up-https-certificates).
+- **It works away from home** and needs no terminal on the family's phones.
+
+What it costs:
+
+- **An outside company decides who is on the network.** Its servers pass on the devices' public keys, not what they say to each other. If those servers were taken over, someone could add a device. [Tailnet Lock](https://tailscale.com/docs/features/tailnet-lock) closes that gap and is part of the free plan. It has to be set up with care, because losing its recovery secrets can't be undone. Home's own sign-in and enrollment stand behind it either way.
+- **The Mac's name becomes public.** Every certificate is listed in [public logs](https://tailscale.com/docs/how-to/set-up-https-certificates), with the machine's full name. It needs a neutral name, such as `home`, and never a family name or an address.
+- **The free plan has limits.** It covered [6 users](https://tailscale.com/pricing/) when this was written. Check again before relying on it.
+- **Two things to look after.** Device keys [end after 180 days](https://tailscale.com/docs/features/access-control/key-expiry) unless changed. A household would otherwise find Home unreachable one morning.
+
+The facts about Tailscale were read in its documentation on 26 December 2026 and not tried.
+
+## The trust boundary
+
+```mermaid
+flowchart LR
+  subgraph out["Not trusted"]
+    net["Internet and home Wi-Fi"]
+  end
+  subgraph tail["Private network · may reach the door"]
+    phone["Enrolled phone<br/>browser"]
+    guest["Another device<br/>on the network"]
+  end
+  subgraph mac["Home Mac · trusted"]
+    serve["Private network's proxy<br/>ends the encryption"]
+    local["Browser on the Mac"]
+    subgraph home["localGPT Home · 127.0.0.1 only"]
+      gate["1 · Address check<br/>2 · Device enrolled?<br/>3 · Signed in?<br/>4 · May this person do it?"]
+      data[("Encrypted accounts,<br/>chats, files, keys")]
+    end
+  end
+  provider["AI provider"]
+  net -. "no open port" .-x serve
+  phone == "encrypted" ==> serve
+  guest == "encrypted" ==> serve
+  serve -- "local, named address" --> gate
+  local -- "local address, no enrollment" --> gate
+  gate --> data
+  gate -- "HTTPS, only after 1 to 4" --> provider
+```
+
+| Part | Trusted for | Not trusted for |
+|---|---|---|
+| The Mac and its login account | Everything. Whoever controls it can reach the data, as today | |
+| Other programs on the Mac | Nothing | They can call 127.0.0.1 too, so Home never takes "it came through the proxy" as proof |
+| The private network | Encryption, and keeping strangers out | Saying who someone is. Home ignores its [identity headers](https://tailscale.com/docs/features/tailscale-serve), because any program on the Mac could send the same ones |
+| An enrolled device | Being one the household let in | Anything without a signed-in person |
+| A signed-in person | What their role allows, checked at every request | Anyone else's chats and files |
+
+## Identity
+
+Home's accounts stay the only identity. The network's accounts aren't matched to people, so a shared tablet works and Home can move to another network later.
+
+Requests through the private network differ from local ones in three ways.
+
+1. **One exact address.** Home accepts the address the owner saved, such as `https://home.example.ts.net`, and nothing else. No wildcard and no address taken from the request. A change needs an `Origin` header with the same address, as it does today for the local one.
+2. **An enrolled device,** besides the person's session.
+3. **Fewer actions.** Setting up a home, restoring a backup, taking over as owner, showing or making the backup and recovery codes, downloading a backup, and adding or changing provider keys work only on the Mac. They can be opened up one by one later.
+
+Home can tell the two apart by the address in the request. Another program on the Mac could claim the local address, but it could already do that today. A device on the network can't, provided the proxy keeps the address the browser asked for. The prototype has to prove this first. If it doesn't hold, the proposal needs a separate local port for the proxy.
+
+## Enrolling a device
+
+```mermaid
+sequenceDiagram
+  participant M as Home page on the Mac
+  participant H as localGPT Home
+  participant D as New device
+  M->>H: Signed-in person asks for a device code
+  H-->>M: One-time link and QR code, 10 minutes
+  Note over D: Joins the private network first
+  D->>H: Opens the link over HTTPS
+  D->>H: Code, own name and password, device name
+  H->>H: Uses up the code and saves a digest of the device's secret
+  H-->>D: Device secret and session
+  H-->>M: "New device" in the activity log and device list
+```
+
+- **The code** carries 256 random bits after `#`, so it isn't sent or logged when the page is opened. It lasts 10 minutes, works once, and belongs to the person who asked for it. An admin can make one for a member. A new code ends the old one.
+- **The password is still needed,** so a photographed code isn't enough. Wrong passwords count toward the same wait as signing in.
+- **The device's secret** is 256 random bits. Home keeps only a digest, as it does for sessions. A session made on a device works only together with that device's secret.
+- **What is kept about a device:** a name the person chose, its owner, when it was added and the day it was last used. No location, network address or browser details. The page for it is [#44](https://github.com/rVerma638/localGPT/issues/44).
+- **Joining Home** with an invitation can enroll the device in the same step. The invitation still lasts 3 days, but the device part is then approved on the Mac by the person who invited.
+- **Browsers may forget.** Safari can clear what a page saved when it hasn't been used for a while. The device then has to be enrolled again. The prototype should measure this, also for a page on the home screen ([#46](https://github.com/rVerma638/localGPT/issues/46)).
+
+## Taking access away
+
+| What happened | What to do | What ends, and when |
+|---|---|---|
+| A phone is lost | The person or an admin removes the device in Home | Its sessions and its replies in progress end at once. A page left open clears itself at its next request |
+| The same, and the phone can't be found | Also remove it from the private network | It can't reach the door any more |
+| Someone leaves the household | Turn off their access, as today, and remove their devices from the network | Every session, device, invitation and unused code of theirs |
+| A password is known to others | Change it | Every other session. Devices stay enrolled |
+| A code went astray | Make a new one, or wait 10 minutes | The code |
+| Something looks wrong | Turn off access from other devices, on the Mac | Every device session. Home goes on working on the Mac |
+
+Home's own removal comes first, because it works when the network's website can't be reached. The network's removal alone isn't enough: Home would still count the device as enrolled.
+
+## Restarts
+
+| Event | What works afterwards |
+|---|---|
+| Home restarts | Enrolled devices and sessions stay. Interrupted replies are marked and never sent again, as today |
+| The Mac restarts | Nothing until someone logs in to the Mac. Home starts at login ([ADR 016](decisions.md)), and so do the [App Store and standalone versions](https://tailscale.com/docs/concepts/macos-variants) of Tailscale. After a power cut away from home, Home stays unreachable |
+| The Mac sleeps | Nothing until it wakes. Home doesn't keep it awake |
+| The private network's service is down | The Mac itself, always. Devices that are already connected may go on for a while |
+| The network's app is removed or signed out | The Mac itself. Home shows that other devices can't reach it, and changes no setting |
+
+Serve can [resume by itself after a restart](https://tailscale.com/docs/reference/tailscale-cli/serve). So turning off access in Home must be enough by itself: with it off, Home refuses the saved address even while the proxy still runs.
+
+## Recovery
+
+- **All devices are lost.** Sign in on the Mac and enroll again. The Mac never needs enrollment, so nobody can lock themselves out.
+- **The owner's password is lost.** The printed recovery code works as today, on the Mac only.
+- **The network account is lost.** Home and its data don't depend on it. Turn access off on the Mac, start a new network, save the new address and enroll again.
+- **The Mac is replaced.** A restored home has no devices, no sessions and no saved address, so an old phone can't reach it by accident. Access starts off. The earlier Mac has to leave the network first, or two homes would answer.
+
+## What could go wrong
+
+| Danger | What stands in the way |
+|---|---|
+| A stranger on the internet | No public address, no open port |
+| A guest on the Wi-Fi | Home doesn't listen there |
+| A guest's device on the private network | Not enrolled, so it sees a sign-in page without names and can't sign in |
+| Someone adds a device to the network from outside | Same as above. Tailnet Lock, if the owner chose it |
+| A hostile website open on an enrolled phone | Exact address check, `Origin` check, no cookies |
+| A website that points its own name at the Mac | The name isn't the saved address |
+| Password guessing | Only from enrolled devices, with the growing wait that exists today |
+| A person locks someone out by guessing on purpose | Still possible within the household. The Mac shows it in the activity log |
+| A stolen, unlocked phone | The person's own chats are readable until the device is removed. Keys, backups and codes aren't reachable |
+| A malicious program on the Mac | Not stopped, as today |
+
+## Children
+
+Nothing here lets a child in. A child account still can't chat before the parental controls exist. Which account a child's device uses on the private network is a separate question for the owner and the network's terms.
+
+## Acceptance plan for the prototype
+
+Everything runs in a temporary folder with made-up people, a stand-in provider and names that end in `.test`. The stand-in for the private network is a small HTTPS proxy on the same machine, with a certificate made for the test and thrown away afterwards. No Tailscale account, router, firewall, system certificate or real device is used. The prototype ([#41](https://github.com/rVerma638/localGPT/issues/41)) passes when every row does.
+
+| # | Check | Expected |
+|---|---|---|
+| 1 | Start Home with the default settings and list its listeners | 127.0.0.1 only. The proxy's address is refused |
+| 2 | Turn access on and list the listeners again | Still 127.0.0.1 only |
+| 3 | Ask through the proxy with the saved name, another name, a name with an extra ending, and the local name | Only the saved name is answered. The page can't pass for a local one |
+| 4 | Send a change with a missing, foreign or `http` origin | Refused, and nothing changes |
+| 5 | Read the traffic between browser and proxy | No password, code, secret or chat text is readable. Plain HTTP is refused |
+| 6 | Enroll with a fresh code and the right password | One device appears, with the name the person chose |
+| 7 | Use a code twice, after 10 minutes, after a newer one was made, and for another person | Each fails with the same words. No device appears |
+| 8 | Use one code from two browsers at the same moment | Exactly one succeeds |
+| 9 | Sign in with the right password on a device that isn't enrolled | Refused, without saying whether the name exists |
+| 10 | Copy a session to another browser without the device's secret | Refused |
+| 11 | Remove a device while it shows a reply and another device of the same person shows one too | The first reply stops and its page clears itself. The second goes on |
+| 12 | Turn off the person's access, then change a password | As in the table above |
+| 13 | Turn access off while two devices are signed in and the proxy still runs | Both are refused. The Mac's own page goes on |
+| 14 | Try setup, restore, takeover, codes, backup download and provider keys through the proxy | Each is refused, for the owner too |
+| 15 | Kill Home during an enrollment and during a reply, then start it | The code is used or unused, never half. The reply is marked and not sent again |
+| 16 | Restore a backup of a home with devices | No device, session or saved address is left |
+| 17 | Search every log, the output and the activity log for the seeded passwords, codes, secrets and chat words | None is found |
+| 18 | Send made-up identity headers directly and through the proxy | They change nothing |
+
+Left for real devices, only after the owner says so: how Serve passes the address on, Safari on an iPhone, waking and restarting the Mac, a phone away from home, removing a device from the real network, and expiry of its key.
+
+## Questions for the owner
+
+1. **Is an outside company acceptable for the private network?** Proposed: yes, Tailscale. Without it, Home's own certificate on the home network is the fallback, and there is no access away from home.
+2. **Should every new device need a code from the Mac?** Proposed: yes. It costs a minute per device and means that a password alone never opens Home from elsewhere.
+3. **Should keys, backups and recovery stay on the Mac only?** Proposed: yes, to begin with.
+4. **Who gets a place on the private network,** and does Tailnet Lock belong to the first setup? Proposed: the adults' own devices, with Tailnet Lock once two devices of the owner can approve others.
