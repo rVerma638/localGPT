@@ -41,6 +41,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .delete, "/api/sessions/others"), Route(.signedIn, .get, "/api/usage"),
         Route(.signedIn, .get, "/api/models"), Route(.signedIn, .get, "/api/chats"), Route(.signedIn, .get, "/api/chats/:id"),
         Route(.signedIn, .patch, "/api/chats/:id", ["title": "Changed", "pinned": true]), Route(.signedIn, .post, "/api/chats/search", ["text": "wombat"]),
+        Route(.signedIn, .put, "/api/folders", ["from": "Trips", "to": "Travel"]),
         Route(.signedIn, .put, "/api/models/preferred", ["provider": some, "model": "small"]),
         Route(.signedIn, .delete, "/api/chats/:id"), Route(.signedIn, .post, "/api/chats/:id/stop"), Route(.signedIn, .get, "/api/chats/:id/reply"),
         Route(.signedIn, .post, "/api/messages", ["provider": some, "model": "small", "text": "Hi"]),

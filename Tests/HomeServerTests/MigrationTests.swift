@@ -164,7 +164,12 @@ enum PastVersions {
         ALTER TABLE chat ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE chat ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 3;
-        """, rows: "UPDATE chat SET pinned = 1;", obstacle: ("ALTER TABLE chat ADD COLUMN archived INTEGER", "ALTER TABLE chat DROP COLUMN archived"))
+        """, rows: "UPDATE chat SET pinned = 1;", obstacle: ("ALTER TABLE chat ADD COLUMN archived INTEGER", "ALTER TABLE chat DROP COLUMN archived")),
+        // home.v1.db keeps its version. A build from before this refuses the chats, and changes nothing in them.
+        Step(sql: """
+        ALTER TABLE chat ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+        PRAGMA user_version = 4;
+        """, rows: "UPDATE chat SET folder = 'Trips';", obstacle: ("ALTER TABLE chat ADD COLUMN folder TEXT", "ALTER TABLE chat DROP COLUMN folder"))
     ]
 }
 

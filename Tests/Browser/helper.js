@@ -213,6 +213,14 @@ class Person {
     return { name: file.suggestedFilename().normalize("NFC"), text: fs.readFileSync(await file.path(), "utf8") };
   }
 
+  /// For someone to look at. Does nothing unless SCREENSHOTS names a folder.
+  async picture(name, options) {
+    if (!process.env.SCREENSHOTS) return;
+    // For each picture in WebKit, Playwright adds an empty style to the page, and the page's own rules refuse it.
+    this.pictured = ENGINE === "webkit";
+    try { await this.page.screenshot({ path: path.join(process.env.SCREENSHOTS, name + ".png"), ...options }); } finally { this.pictured = false; }
+  }
+
   openChat(title) { return this.button(title, this.chatList).click(); }
   stopReply() { return this.button("Stop").click(); }
 
@@ -292,7 +300,11 @@ class Home {
     });
     page.on("dialog", (dialog) => { report("dialog: " + dialog.message()); dialog.dismiss(); });
     // Refused requests are logged by the browser itself, and each workflow checks the ones it expects.
-    page.on("console", (line) => { if (line.type() === "error" && !/Failed to load resource/.test(line.text())) report("console: " + line.text()); });
+    page.on("console", (line) => {
+      if (line.type() !== "error" || /Failed to load resource/.test(line.text())) return;
+      if (person.pictured && /^Refused to apply a stylesheet because its hash/.test(line.text())) return;
+      report("console: " + line.text());
+    });
     page.on("response", (response) => {
       this.#bodies.push(response.body().then((body) => body.toString() + JSON.stringify(response.headers()), () => ""));
     });

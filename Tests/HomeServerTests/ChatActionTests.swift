@@ -15,6 +15,11 @@ final class ChatActionTests: HomeTestCase {
         return id
     }
 
+    private func chats(_ browser: Browser) async throws -> [[String: Any]] {
+        let found = try await browser.call(.get, "/api/chats") as? [[String: Any]]
+        return try XCTUnwrap(found)
+    }
+
     private func search(_ browser: Browser, _ text: String) async throws -> [[String: Any]] {
         let found = try await browser.call(.post, "/api/chats/search", ["text": text]) as? [[String: Any]]
         return try XCTUnwrap(found)
@@ -44,6 +49,69 @@ final class ChatActionTests: HomeTestCase {
             XCTAssertEqual(messages?.count, 2)
             try await browser.call(.patch, "/api/chats/\(id)", ["archived": false])
             _ = try await self.ask(browser, provider, "More", in: id)
+        }
+    }
+
+    func testFoldersHoldChatsAndNothingElse() async throws {
+        try await withHome { browser, _, fake, provider in
+            func folders() async throws -> [String: String] {
+                let chats = try await self.chats(browser)
+                return Dictionary(uniqueKeysWithValues: chats.map { ($0["id"] as? String ?? "", $0["folder"] as? String ?? "none") })
+            }
+            let picnic = try await self.ask(browser, provider, "Plan a picnic"), boiler = try await self.ask(browser, provider, "Reset the boiler")
+            var all = try await folders()
+            XCTAssertEqual(all, [picnic: "", boiler: ""])
+            try await browser.call(.patch, "/api/chats/\(picnic)", ["folder": "  Trips "])
+            // The same folder in other letters, however it is typed.
+            try await browser.call(.patch, "/api/chats/\(boiler)", ["folder": "TRIPS"])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "Trips", boiler: "Trips"])
+            for name in ["two\nlines", String(repeating: "a", count: 61)] {
+                try await browser.call(.patch, "/api/chats/\(picnic)", ["folder": name], expect: 400)
+                try await browser.call(.put, "/api/folders", ["from": "Trips", "to": name], expect: 400)
+            }
+
+            // Pinning, archiving and restoring leave the folder alone.
+            for change in [["pinned": true], ["archived": true], ["archived": false, "pinned": false]] {
+                let chat = try await browser.object(.patch, "/api/chats/\(picnic)", change)
+                XCTAssertEqual(chat["folder"] as? String, "Trips")
+            }
+            _ = try await self.ask(browser, provider, "More", in: picnic)
+            try await browser.call(.patch, "/api/chats/\(boiler)", ["folder": "House"])
+            try await browser.call(.put, "/api/folders", ["from": "Trips", "to": "trips"])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "trips", boiler: "House"])
+            try await browser.call(.put, "/api/folders", ["from": "trips", "to": "house"])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "House", boiler: "House"])
+
+            // Removing a folder keeps every chat and message.
+            try await browser.call(.put, "/api/folders", ["from": "House", "to": ""])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "", boiler: ""])
+            let messages = try await browser.object(.get, "/api/chats/\(picnic)")["messages"] as? [Any]
+            XCTAssertEqual(messages?.count, 4)
+            for name in ["House", "Never", ""] { try await browser.call(.put, "/api/folders", ["from": name, "to": "Other"], expect: 404) }
+            let sent = await fake.requests.count
+            XCTAssertEqual(sent, 3)
+        }
+    }
+
+    /// The same folder name with two people is two folders.
+    func testFoldersOfOnePersonAreNoOneElses() async throws {
+        try await withHome { owner, _, _, provider in
+            let member = Browser(owner.client)
+            try await member.join(try await owner.invite("Kim"))
+            let mine = try await self.ask(owner, provider, "Mine"), theirs = try await self.ask(member, provider, "Theirs")
+            try await owner.call(.patch, "/api/chats/\(mine)", ["folder": "Secret"])
+            try await owner.call(.patch, "/api/chats/\(theirs)", ["folder": "Secret"], expect: 404)
+            try await member.call(.put, "/api/folders", ["from": "Secret", "to": "Seen"], expect: 404)
+            try await member.call(.patch, "/api/chats/\(theirs)", ["folder": "secret"])
+            let chats = try await self.chats(member)
+            XCTAssertEqual(chats.map { $0["folder"] as? String }, ["secret"], "not the owner's spelling, which would show that theirs exists")
+            try await owner.call(.put, "/api/folders", ["from": "Secret", "to": ""])
+            let kept = try await self.chats(member)
+            XCTAssertEqual(kept.map { $0["folder"] as? String }, ["secret"])
         }
     }
 

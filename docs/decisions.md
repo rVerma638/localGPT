@@ -20,6 +20,7 @@ Status and choices are stored as settings, so the database version stays the sam
 **25 December 2026 · On a branch stacked on step 6, pending checks on the owner's Mac.**
 
 - **Chats can be renamed, pinned, archived and restored.** These live in each person's own encrypted chat file. An archived chat can be read and searched, and the server refuses new messages until it is restored.
+- **Folders are names on chats.** Each person sorts their own chats, and a folder lasts as long as a chat is in it. Removing one keeps its chats. Pinned chats are the favorites, and archived ones keep their folder for when they are restored. Chat files move to version 4 for this, one way. home.v1.db keeps its version, so a build from before this opens the home and refuses each person's chats without changing them.
 - **Search reads the person's file directly.** It opens no one else's and keeps no index, so there is no second copy of the text. Revisit this if a large history makes it slow.
 - **Unsent text stays in the browser tab.** It is kept in session storage with the open chat's ID, marked with the person, so a reload brings both back. It is not encrypted. It goes when the session ends in that tab, and it is never sent to the server before Send. Another tab doesn't see it.
 - **Nothing is sent again by itself.** After a failed or stopped reply a person can send the question again, edit it or ask in a new chat. When the page can't tell whether the reply finished, it offers only to check.
