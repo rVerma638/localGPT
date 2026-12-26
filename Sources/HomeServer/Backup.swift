@@ -177,49 +177,70 @@ extension HomeStore {
     /// The largest file that a restore accepts.
     static let backupLimit = 8 * 1024 * 1024 * 1024
 
-    /// Refuses to make a file that couldn't be restored.
-    func prepareBackup(limit: Int = backupLimit) throws -> PreparedBackup {
+    /// Refuses to make a file that couldn't be restored. `copied` lets tests act between two copies.
+    func prepareBackup(limit: Int = backupLimit, copied: (String) -> Void = { _ in }) throws -> PreparedBackup {
         func check(_ size: Int) throws {
             guard size <= limit else {
                 throw HomeError.busy("This home is larger than the \(limit >> 30) GB that a backup can hold, so no backup was made. Remove what is no longer needed, then try again.")
             }
         }
-        guard let code = try db.locked({ try setting("backupCode") }) else {
-            throw HomeError.busy("Make a backup code first.")
-        }
         let scratch = try Self.scratchFolder(in: folder)
         do {
-            var urls: [URL] = [], files: [BackupFormat.Contents.File] = [], size = 0
-            func add(_ database: CipherDatabase, _ name: String) throws {
-                let copy = scratch.appendingPathComponent(name)
-                // A write transaction with nothing written yet: the file is complete, and nobody else can change it.
-                try database.locked {
-                    try database.transaction { try FileManager.default.copyItem(at: folder.appendingPathComponent(name), to: copy) }
+            // Everything is copied while nothing can change, so the parts belong to the same moment.
+            let (code, names) = try holdingEverything { databases -> (String, [String]) in
+                guard let code = try setting("backupCode") else { throw HomeError.busy("Make a backup code first.") }
+                let names = databases.map(\.name)
+                try check(names.reduce(0) { sum, name in
+                    let found = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(name).path)
+                    return sum + ((found[.size] as? NSNumber)?.intValue ?? 0)
+                })
+                for name in names {
+                    try FileManager.default.copyItem(at: folder.appendingPathComponent(name), to: scratch.appendingPathComponent(name))
+                    copied(name)
                 }
-                let found = try BackupFormat.digest(of: copy)
-                urls.append(copy)
+                return (code, names)
+            }
+            var files: [BackupFormat.Contents.File] = [], size = 0
+            for name in names {
+                let found = try BackupFormat.digest(of: scratch.appendingPathComponent(name))
                 files.append(.init(name: name, size: found.size, digest: found.digest))
                 size += found.size
-                try check(size)
             }
-            func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
-            // Accounts last, so a person who joins meanwhile is not listed without their chats.
-            for person in try people() {
-                if exists(Self.chatFile(person.id)) {
-                    try add(try chats(of: Account(id: person.id, name: person.name, role: person.role)).db, Self.chatFile(person.id))
-                }
-                if exists(Self.libraryFile(person.id)) { try add(try library(of: person.id).db, Self.libraryFile(person.id)) }
-            }
-            if exists(Self.libraryFile(nil)) { try add(try library(of: nil).db, Self.libraryFile(nil)) }
-            try add(db, Self.file)
             let contents = BackupFormat.Contents(key: mainKey.withUnsafeBytes { Data($0) }, made: Date(), files: files)
             let header = try BackupFormat.header(contents, code: code)
             try check(header.count + size)
-            return PreparedBackup(header: header, files: urls, size: header.count + size, folder: scratch)
+            return PreparedBackup(header: header, files: names.map(scratch.appendingPathComponent), size: header.count + size, folder: scratch)
         } catch {
             try? FileManager.default.removeItem(at: scratch)
             throw error
         }
+    }
+
+    /// Runs `body` while no database of this home can change, be added or be opened. A write that has started finishes
+    /// first, and later ones wait. No other code may hold two databases at once, or the two could wait for each other.
+    private func holdingEverything<T>(_ body: ([(name: String, db: CipherDatabase)]) throws -> T) throws -> T {
+        try opening {
+            // The accounts first. Nobody can join after that, so the list of people is final.
+            try hold(db) {
+                func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
+                var databases = [(name: Self.file, db: db)]
+                for person in try db.rows("SELECT id FROM account ORDER BY id", read: { try $0.uuid(0) }) {
+                    if exists(Self.chatFile(person)) { databases.append((Self.chatFile(person), try openChats(of: person).db)) }
+                    if exists(Self.libraryFile(person)) { databases.append((Self.libraryFile(person), try openLibrary(of: person).db)) }
+                }
+                if exists(Self.libraryFile(nil)) { databases.append((Self.libraryFile(nil), try openLibrary(of: nil).db)) }
+                func holdRest(_ index: Int) throws -> T {
+                    guard index < databases.count else { return try body(databases) }
+                    return try hold(databases[index].db) { try holdRest(index + 1) }
+                }
+                return try holdRest(1)
+            }
+        }
+    }
+
+    /// A write transaction with nothing written yet: the file is complete, and nobody else can change it.
+    private func hold<T>(_ database: CipherDatabase, _ body: () throws -> T) throws -> T {
+        try database.locked { try database.transaction(body) }
     }
 
     func backupSent(by owner: Account, now: Date = Date()) throws {
@@ -279,15 +300,87 @@ final class PreparedRestore {
 
     deinit { try? FileManager.default.removeItem(at: scratch) }
 
-    /// Quick: it only renames files. The accounts file goes last, so until then the home still counts as empty.
-    func install() throws -> HomeStore {
-        let names = try FileManager.default.contentsOfDirectory(atPath: scratch.path)
-            .filter { $0 != HomeStore.file && HomeStore.purpose(ofFile: $0) != nil }
-        for name in names + [HomeStore.file] {
-            guard rename(scratch.appendingPathComponent(name).path, folder.appendingPathComponent(name).path) == 0 else {
-                throw HomeError.storage
+    /// Quick: it only renames. Giving the folder its final name decides it. A crash before that leaves the home empty,
+    /// and after it the next start finishes the work. `step` lets tests stop at every point between.
+    func install(step: (String) throws -> Void = { _ in }) throws -> HomeStore {
+        // On disk before the decision is, in case the power fails.
+        for name in try FileManager.default.contentsOfDirectory(atPath: scratch.path) { try flush(scratch.appendingPathComponent(name)) }
+        try flush(scratch)
+        try HomeStore.setAsideStrays(in: folder)
+        try step("cleared")
+        try HomeStore.move(scratch, to: folder.appendingPathComponent(HomeStore.decided))
+        do {
+            try flush(folder)
+            try step("decided")
+            try HomeStore.finishRestore(in: folder, key: key, step: step)
+            return try HomeStore(folder: folder, key: key)
+        } catch {
+            throw HomeStore.unfinishedRestore
+        }
+    }
+}
+
+/// Has a file, or the names in a folder, written to disk.
+private func flush(_ item: URL) throws {
+    let file = open(item.path, O_RDONLY)
+    guard file >= 0 else { throw HomeError.storage }
+    defer { close(file) }
+    guard fsync(file) == 0 else { throw HomeError.storage }
+}
+
+/// Putting a restored backup in place, so that a crash at any point ends with either the whole backup or an empty home.
+extension HomeStore {
+    /// Exists only from the moment a restore is decided until all its files are in place.
+    static let decided = "restore-decided"
+    private static let aside = "set-aside-"
+    static let unfinishedRestore = HomeError.busy("The backup is fine, but putting it in place was interrupted. Quit localGPT Home and open it again to finish.")
+
+    static func isRestoreDecided(in folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(decided).path)
+    }
+
+    static func move(_ file: URL, to target: URL) throws {
+        guard rename(file.path, target.path) == 0 else { throw HomeError.storage }
+    }
+
+    /// Chats and files in a home without an owner belong to nobody who can sign in, such as those an earlier version's
+    /// interrupted restore left. A new owner must not receive them, and they may be someone's only copy, so they
+    /// are moved to a folder of their own instead of deleted. Call it only for a home without an owner.
+    static func setAsideStrays(in folder: URL) throws {
+        let strays = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0 != file && purpose(ofFile: $0) != nil }
+        guard !strays.isEmpty else { return }
+        let target = folder.appendingPathComponent(aside + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        for name in strays {
+            // An unfinished write's journal is needed to read the database again.
+            for part in [name + "-journal", name] where FileManager.default.fileExists(atPath: folder.appendingPathComponent(part).path) {
+                try move(folder.appendingPathComponent(part), to: target.appendingPathComponent(part))
             }
         }
-        return try HomeStore(folder: folder, key: key)
+        try flush(folder)
+    }
+
+    /// Finishes a restore that was decided, and does nothing without one. It can be interrupted and run again any number
+    /// of times. The accounts file goes last, so until then the home has no owner. Call it only while holding the folder's lock.
+    static func finishRestore(in folder: URL, key: Data, step: (String) throws -> Void = { _ in }) throws {
+        guard isRestoreDecided(in: folder) else { return }
+        let staged = folder.appendingPathComponent(decided)
+        let names = try FileManager.default.contentsOfDirectory(atPath: staged.path).filter { purpose(ofFile: $0) != nil }
+        if names.contains(file), FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path),
+           try HomeStore(folder: folder, key: key).hasOwner() {
+            // Only an earlier version, which doesn't know about the restore, can have set the home up meanwhile.
+            try move(staged, to: folder.appendingPathComponent(aside + UUID().uuidString))
+            return
+        }
+        for name in names.filter({ $0 != file }).sorted() + names.filter({ $0 == file }) {
+            let target = folder.appendingPathComponent(name)
+            // An old journal would be applied to the new file.
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name + "-journal"))
+            try move(staged.appendingPathComponent(name), to: target)
+            try flush(folder)
+            try step(name)
+        }
+        try FileManager.default.removeItem(at: staged)
+        try step("done")
     }
 }

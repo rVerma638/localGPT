@@ -61,6 +61,9 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Activity.** Sign-ins and changes to people, providers, limits and codes, kept for a year. Admins see it. It holds names and settings, never messages, keys or links.
 - **One backup file.** It holds copies of the databases as they are, encrypted with the main key, and a sealed list with that key and a digest of every file. A printed code of 125 random bits seals the list. The owner can see the code again with their password. The Keychain isn't copied.
 - **Restoring only fills an empty home.** It needs the setup link from the app, so it can't replace a home in use. Every byte is checked, the files are encrypted again with the new Mac's own key, and the accounts file goes in last. Sessions and links are removed.
+- **A backup is one moment** ([#14](https://github.com/rVerma638/localGPT/issues/14)). Every database is held still while all are copied, so an account, its chats and its files always match. Anyone saving meanwhile waits. On a Mac's own disk the copies are clones and take little time. On another disk a large home waits longer.
+- **A restore is whole or absent.** The checked files wait in a folder of their own. Renaming that folder decides the restore, and the next start finishes a decided one. Before that a crash leaves an empty home. If the files can't be put in place while Home runs, setup is refused until it is opened again.
+- **Strays are set aside.** Chats and files found in a home without an owner move to a `set-aside-` folder, so a new owner never receives them and nothing is deleted. The app has no way to open that folder.
 - **Not covered.** Backups are made by hand, not on a schedule. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
 
 ## ADR 016 · Home runs as a background service
