@@ -193,6 +193,8 @@ summary { cursor: pointer; color: var(--tint); }
   /* The model gets a line of its own, so its name can be read, and room for a finger whatever the pointer is. */
   .compose .row { flex-wrap: wrap; }
   .compose .choices { display: contents; }
+  .compose .choices button { padding-inline: 8px; }
+  .compose .row > .main { margin-left: auto; }
   .compose select { flex: 1 0 100%; max-width: 100%; min-height: 44px; }
   header { padding-inline: 12px; }
   main { padding-left: env(safe-area-inset-left); }
@@ -210,7 +212,7 @@ summary { cursor: pointer; color: var(--tint); }
   nav > input[type=search] { min-height: 44px; }
   button.link { padding-block: 6px; }
   button.marker { padding: 4px 9px; }
-  .compose select, .compose .choices button { min-height: 44px; font-size: 16px; }
+  .compose select { min-height: 44px; font-size: 16px; }
   .models label { min-height: 48px; }
 }
 
@@ -251,6 +253,9 @@ label.check > input { margin: 0; }
 .picker .models { max-height: 220px; }
 .picker .row { flex-wrap: wrap; }
 .picker p { margin: 0; }
+.templates li { flex-wrap: nowrap; align-items: center; }
+.templates .use { flex: 1; text-align: left; overflow: hidden; }
+.templates .use > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compose .choices { justify-content: start; flex: 1; }
 .compose .choices button { font-size: 14px; white-space: nowrap; }
 dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--ink); }

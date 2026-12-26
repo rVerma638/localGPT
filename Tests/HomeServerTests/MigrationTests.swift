@@ -169,7 +169,11 @@ enum PastVersions {
         Step(sql: """
         ALTER TABLE chat ADD COLUMN folder TEXT NOT NULL DEFAULT '';
         PRAGMA user_version = 4;
-        """, rows: "UPDATE chat SET folder = 'Trips';", obstacle: ("ALTER TABLE chat ADD COLUMN folder TEXT", "ALTER TABLE chat DROP COLUMN folder"))
+        """, rows: "UPDATE chat SET folder = 'Trips';", obstacle: ("ALTER TABLE chat ADD COLUMN folder TEXT", "ALTER TABLE chat DROP COLUMN folder")),
+        Step(sql: """
+        CREATE TABLE template(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL);
+        PRAGMA user_version = 5;
+        """, rows: "INSERT INTO template VALUES ('\(digest)', 'Weekly plan', 'Plan dinners for');", obstacle: ("CREATE TABLE template(x)", "DROP TABLE template"))
     ]
 }
 

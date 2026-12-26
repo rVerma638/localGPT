@@ -420,7 +420,7 @@ function ask(title, action, submit, done, after, ...content) {
     let worked = false;
     await run(save, problem, async () => { await submit(Object.fromEntries(new FormData(form))); worked = true; }, done);
     if (worked && dialog.open) close();
-  } }, content.flat(), problem, h("div", { className: "row" }, save, h("button", { type: "button", onclick: close }, "Cancel")));
+  } }, content.flat().filter(Boolean), problem, h("div", { className: "row" }, save, h("button", { type: "button", onclick: close }, "Cancel")));
   const dialog = h("dialog", { className: "small", "aria-label": title, onclose: () => dialog.remove(),
     oncancel: (event) => { event.preventDefault(); close(); } }, h("h2", {}, title), form);
   root.append(dialog);
@@ -739,6 +739,7 @@ async function openChat(id, message) {
 
   // The files are chosen before the first question and stay with the chat, like its model.
   const about = state.chat ? null : filePicker(turn);
+  const templates = templatePicker(turn, input, () => { setDraft(id, input.value); fit(); update(); });
   const lost = saved && saved.files.length < saved.chat.files.length;
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
@@ -752,8 +753,8 @@ async function openChat(id, message) {
     compose = null;
   } else {
     compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && swapped, input,
-      about?.panel,
-      h("div", { className: "row" }, state.chat ? h("span") : h("div", { className: "row choices" }, picker, about.button), button)));
+      about?.panel, templates.panel,
+      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && picker, about?.button, templates.button), button)));
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -1071,6 +1072,57 @@ function filePicker(turn) {
   } });
   label();
   return { panel, button, chosen: () => state.asking.size ? [...state.asking] : undefined };
+}
+
+/// Puts saved text into the message box to look over. Nothing is sent, and what was already written stays.
+function templatePicker(turn, input, changed) {
+  const panel = h("div", { className: "picker", hidden: true });
+  const problem = rowProblem();
+  const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
+    if (!panel.hidden) { close(); return; }
+    panel.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    panel.replaceChildren(h("p", { className: "quiet", role: "status" }, "Opening your templates…"));
+    try {
+      const templates = await api("GET", "/templates");
+      if (turn === opening) draw(templates);
+    } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
+  } }, "Templates");
+  const close = () => { panel.hidden = true; button.setAttribute("aria-expanded", "false"); };
+  const insert = ({ text }) => {
+    const written = input.value.trimEnd();
+    const next = written ? written + "\n\n" + text : text;
+    problem.hidden = next.length <= input.maxLength && !input.readOnly;
+    if (!problem.hidden) { problem.textContent = input.readOnly ? "Your message is being sent. Try again in a moment." : "With this template the message would be too long."; return; }
+    input.value = next;
+    changed();
+    close();
+    input.focus();
+    input.setSelectionRange(next.length, next.length);
+    input.scrollTop = input.scrollHeight;
+    say("Template added to your message.");
+  };
+  /// Adds a template, or changes `old`. A new one starts with what is written in the message box.
+  const edit = (old) => {
+    const back = () => (panel.isConnected ? button : main.querySelector("h1")).focus();
+    const text = h("textarea", { name: "text", rows: 6, required: true, maxLength: 20000, value: old?.text ?? input.value });
+    const wrong = rowProblem();
+    const { dialog, close } = ask(old ? "Change a template" : "New template", "Save",
+      async (values) => draw(await api(old ? "PUT" : "POST", old ? "/templates/" + old.id : "/templates", { name: values.name, text: text.value })),
+      old ? "Template changed." : "Template saved.", back,
+      field("Name", { name: "name", maxLength: 60, autocomplete: "off", value: old?.name ?? "" }), h("label", {}, "Text", text),
+      old && sureButton("Remove template", "Remove it for good?", wrong, async () => { draw(await api("DELETE", "/templates/" + old.id)); close(); }, "Template removed."), wrong);
+    dialog.querySelector("input").focus();
+  };
+  const draw = (templates) => {
+    problem.hidden = true;
+    panel.replaceChildren(templates.length ? h("ul", { className: "models templates" }, templates.map((template) => h("li", {},
+      h("button", { type: "button", className: "plain use", onclick: () => insert(template) }, h("span", {}, template.name), h("small", {}, template.text.slice(0, 120))),
+      h("button", { type: "button", className: "plain", "aria-label": "Edit " + template.name, onclick: () => edit(template) }, "Edit"))))
+      : h("p", { className: "quiet" }, "No templates yet. Save text you use often, and add it to a message with one press."),
+    problem, h("div", { className: "row" }, h("p", { className: "quiet" }, "Only you see yours."), h("button", { type: "button", onclick: () => edit() }, "New template")));
+  };
+  return { panel, button };
 }
 
 /// Shows a file's text, starting at the cited passage, over the page it was opened from.
