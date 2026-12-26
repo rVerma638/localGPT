@@ -72,10 +72,33 @@ workflow("A new role counts at once in every open browser", async (home) => {
   }
 });
 
+// Pages look every ten seconds, so a wait of ten could end just before they do.
+const LOOKS = 25_000;
+
 workflow("Open pages follow a new role without a reload", async (home) => {
   const { browsers, promote, demote } = await twoBrowsers(home);
   await promote();
-  for (const kim of browsers) await kim.button("People").waitFor();
+  for (const kim of browsers) await kim.button("People").waitFor({ timeout: LOOKS });
   await demote();
-  for (const kim of browsers) await eventually("the admin pages are gone", async () => !await kim.button("People").isVisible());
+  for (const kim of browsers) await eventually("the admin pages are gone", async () => !await kim.button("People").isVisible(), LOOKS);
+});
+
+workflow("A new role shows when another page is opened meanwhile", async (home) => {
+  const { browsers: [kim], promote, demote } = await twoBrowsers(home);
+  let arrive;
+  // Holds the answer about the account until the new page is open.
+  await kim.page.route("**/api/state", async (route) => {
+    const answer = await route.fetch();
+    await new Promise((done) => { arrive = done; });
+    await route.fulfill({ response: answer });
+  });
+  for (const [change, shown] of [[promote, true], [demote, false]]) {
+    await change();
+    arrive = null;
+    await kim.page.evaluate(() => dispatchEvent(new Event("focus")));
+    await eventually("the page asks", () => arrive);
+    await kim.goTo("New chat");
+    arrive();
+    await eventually("the menu fits the role", async () => await kim.button("People").isVisible() === shown);
+  }
 });
