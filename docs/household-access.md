@@ -128,7 +128,7 @@ sequenceDiagram
 - **The device's secret** is 256 random bits. Home keeps only a digest, as it does for sessions. A session made on a device works only together with that device's secret.
 - **What is kept about a device:** a name the person chose, its owner, when it was added and the day it was last used. No location, network address or browser details. The page for it is [#44](https://github.com/rVerma638/localGPT/issues/44).
 - **Joining Home** with an invitation can enroll the device in the same step. The invitation still lasts 3 days, but the device part is then approved on the Mac by the person who invited.
-- **Browsers may forget.** Safari can clear what a page saved when it hasn't been used for a while. The device then has to be enrolled again. The prototype should measure this, also for a page on the home screen ([#46](https://github.com/rVerma638/localGPT/issues/46)).
+- **Browsers may forget.** Safari can clear what a page saved when it hasn't been used for a while. The device then has to be enrolled again. This has to be measured on a real phone, in Safari and from the home screen ([#46](https://github.com/rVerma638/localGPT/issues/46)).
 
 ## Taking access away
 
@@ -209,6 +209,17 @@ Everything runs in a temporary folder with made-up people, a stand-in provider a
 `DeviceAccessTests` and `Tests/Browser/devices.test.js` run these checks. `Tests/Browser/device-pages.test.js` repeats checks 6, 7, 11 and 13 with the page itself ([#44](https://github.com/rVerma638/localGPT/issues/44)). Joining Home with an invitation from another device isn't built.
 
 Left for real devices, only after the owner says so: how Serve passes the address on, Safari on an iPhone, waking and restarting the Mac, a phone away from home, removing a device from the real network, and expiry of its key.
+
+On an iPhone, for the home screen:
+
+1. Open Home's address in Safari, add it to the home screen, and check the icon and the name.
+2. Open it from there, paste a link from the Mac and sign in. Safari itself should still ask to be added.
+3. Ask something, switch to another app for a minute and come back. The reply should be there, once.
+4. Turn on airplane mode, close the app and open it again. No chat, name or draft may show, also in the app switcher after signing out.
+5. Turn the connection on again. Home should open without a new link.
+6. Leave it unused for more than a week and open it. Write down whether it has to be added again.
+7. Export a chat and open a file. There must be a way back to Home.
+8. Turn the phone sideways, use the largest text size, and go through the pages with VoiceOver.
 
 ## Decisions
 

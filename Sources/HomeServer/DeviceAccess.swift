@@ -219,7 +219,8 @@ final class DeviceAccess: @unchecked Sendable {
     /// Everything that isn't listed works only on the Mac, so a new address stays there until someone decides otherwise.
     /// Setup, joining, restoring, taking over, codes, backups, provider keys and these settings are left out on purpose.
     static let reachable: Set<String> = [
-        "GET /", "GET /app.js", "GET /style.css", "GET /api/state", "POST /api/session", "DELETE /api/session", "POST /api/devices",
+        "GET /", "GET /app.js", "GET /style.css", "GET /manifest.webmanifest", "GET /icon-180.png", "GET /icon-192.png", "GET /icon-512.png",
+        "GET /api/state", "POST /api/session", "DELETE /api/session", "POST /api/devices",
         "GET /api/devices", "DELETE /api/devices/:id",
         "POST /api/password", "DELETE /api/sessions/others", "GET /api/usage", "GET /api/models", "PUT /api/models/preferred",
         "GET /api/chats", "GET /api/chats/:id", "PATCH /api/chats/:id", "DELETE /api/chats/:id", "POST /api/chats/search",
@@ -234,7 +235,8 @@ final class DeviceAccess: @unchecked Sendable {
         "PUT /api/admin/providers/:id/models", "GET /api/admin/instructions", "PUT /api/admin/instructions"
     ]
     /// These work before a device is enrolled. The page and its state hold nothing private.
-    private static let open: Set<String> = ["GET /", "GET /app.js", "GET /style.css", "GET /api/state", "POST /api/devices"]
+    private static let open: Set<String> = ["GET /", "GET /app.js", "GET /style.css", "GET /manifest.webmanifest", "GET /icon-180.png", "GET /icon-192.png",
+                                            "GET /icon-512.png", "GET /api/state", "POST /api/devices"]
 
     private static let patterns = reachable.map { ($0, $0.split(separator: "/", omittingEmptySubsequences: false)) }
 

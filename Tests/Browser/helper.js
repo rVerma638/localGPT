@@ -221,8 +221,8 @@ class Person {
     await this.button("Sign out " + this.name).waitFor();
   }
 
-  async signIn() {
-    if (!this.page.url().startsWith(this.home.server.origin)) await this.page.goto(this.home.server.origin);
+  async signIn(address = this.home.server.origin) {
+    if (!this.page.url().startsWith(address)) await this.page.goto(address);
     await this.page.getByLabel("Name", { exact: true }).fill(this.name);
     await this.page.getByLabel("Password", { exact: true }).fill(this.password);
     await this.button("Sign in").click();
