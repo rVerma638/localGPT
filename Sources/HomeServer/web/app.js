@@ -1850,7 +1850,8 @@ const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kin
 // Backup
 
 const openBackup = () => openPage("backup", "Backup", async () => {
-  const backup = await api("GET", "/backup");
+  const [backup, { plan }] = await Promise.all([api("GET", "/backup"), api("GET", "/backup/plan")]);
+  const automatic = automaticBackups(plan, backup.hasCode);
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const last = h("p", { className: "quiet", role: "status" });
   const drawLast = (date) => { last.textContent = date ? "Last downloaded " + new Date(date).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) + "." : "No backup has been downloaded yet."; };
@@ -1871,6 +1872,7 @@ const openBackup = () => openPage("backup", "Backup", async () => {
     const { code } = await api("POST", "/backup/code", { current: password.lastChild.value, replace });
     password.lastChild.value = "";
     save.disabled = false;
+    automatic.codeMade();
     paper.replaceChildren(h("div", { className: "panel paper" }, h("h3", {}, "localGPT Home backup code"), h("p", { className: "recovery" }, code),
       h("p", {}, "A backup file opens only with this code. To restore, open localGPT Home on a Mac where it hasn’t been set up, choose Restore a backup, and enter it. Keep this page apart from the backup files."),
       h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: () => print() }, "Print"))));
@@ -1882,8 +1884,101 @@ const openBackup = () => openPage("backup", "Backup", async () => {
     h("p", { className: "quiet" }, "One code opens your backups, on this Mac or a new one. Print it. Without it, a backup can’t be opened by anyone. A new code doesn’t change earlier backups, which keep the old one."), form, paper),
     h("section", { className: "section" }, h("h2", {}, "2. Backup file"),
       h("p", { className: "quiet" }, "It holds everyone’s accounts, chats and settings, and the providers’ keys, all encrypted. Save it somewhere other than this Mac, such as an external drive."),
-      problem, h("div", { className: "row" }, save), last)];
+      problem, h("div", { className: "row" }, save), last),
+    automatic.section];
 });
+
+const everyWord = { day: "day", week: "week" };
+const sizeOf = (bytes) => bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
+
+/// Backups that Home makes by itself. The owner says where, how often and how many to keep, and can stop them.
+function automaticBackups(plan, hasCode) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const body = h("div", {});
+  let changing = false;
+  const date = (when) => new Date(when).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const take = (next) => { plan = next.plan ?? null; changing = false; draw(); };
+
+  const form = () => {
+    const folder = field("Folder on the home Mac", { name: "folder", autocomplete: "off", autocapitalize: "off", spellcheck: false, maxLength: 1000, value: plan?.folder ?? "", placeholder: "/Volumes/Backups" });
+    const every = h("select", { name: "every" }, [["day", "Every day"], ["week", "Every week"]].map(([value, label]) => h("option", { value, selected: plan?.every === value }, label)));
+    const keep = field("Backups to keep, 1 to 60", { name: "keep", type: "number", min: 1, max: 60, step: 1, inputMode: "numeric", value: plan?.keep ?? 7 });
+    const effect = h("p", { role: "status" });
+    /// What the numbers mean, before anything is saved.
+    const explain = () => {
+      const count = Number(keep.lastChild.value), here = plan?.folder === folder.lastChild.value.trim() ? plan.kept.length : 0;
+      if (!keep.lastChild.checkValidity()) { effect.textContent = "Choose how many to keep, from 1 to 60."; return; }
+      const going = here + 1 - count;
+      effect.textContent = `Home keeps the newest ${count === 1 ? "backup" : `${count} backups`}, which reaches back about ${count} ${everyWord[every.value]}${count === 1 ? "" : "s"}. `
+        + "Each time a new one has been checked, older ones that Home made in this folder are deleted for good."
+        + (going > 1 ? ` The next backup will delete ${going} of the ${here} that are there now.` : "")
+        + (plan && here === 0 ? " Backups in the earlier folder stay there, and Home no longer deletes them." : "");
+    };
+    for (const part of [folder.lastChild, every, keep.lastChild]) part.addEventListener("input", explain);
+    explain();
+    const save = h("button", { type: "submit", className: "main" }, plan ? "Save changes" : "Turn on automatic backups");
+    return h("form", { className: "panel", onsubmit: (event) => {
+      event.preventDefault();
+      run(save, problem, async () => {
+        const wasOn = Boolean(plan);
+        take(await api("PUT", "/backup/plan", { folder: folder.lastChild.value.trim(), every: every.value, keep: Number(keep.lastChild.value) }));
+        tell(wasOn ? "Automatic backups changed." : "Automatic backups are on.");
+      });
+    } }, folder, h("p", { className: "quiet" }, "Enter the full path of a folder that’s already there, on another disk if you can. In Finder, hold Option while you right-click the folder, and choose Copy as Pathname."),
+    h("label", {}, "How often", every), keep, effect,
+    h("div", { className: "row" }, save, plan && h("button", { type: "button", onclick: () => { changing = false; problem.hidden = true; draw(); body.querySelector("[data-change]").focus(); } }, "Cancel")));
+  };
+
+  const overview = () => {
+    const [newest] = plan.kept;
+    const now = h("button", { type: "button", className: "main", "data-busy": "Backing up…", onclick: () => run(now, problem, async () => {
+      try {
+        take(await api("POST", "/backup/plan/run", {}));
+        tell("Backup made and checked.");
+      } catch (error) {
+        // The server keeps the reason too, so it is shown once, where it stays.
+        const latest = await api("GET", "/backup/plan").catch(() => null);
+        if (latest) take(latest);
+        if (latest?.plan?.problem !== error.message) throw error;
+      }
+      body.querySelector("[data-now]")?.focus();
+    }) }, "Back up now");
+    now.dataset.now = "";
+    const change = h("button", { type: "button", onclick: () => { changing = true; problem.hidden = true; draw(); body.querySelector("form input").focus(); } }, "Change");
+    change.dataset.change = "";
+    const off = sureButton("Turn off", "Turn off automatic backups?", problem, async () => {
+      await api("DELETE", "/backup/plan");
+      take({});
+    }, "Automatic backups are off. The files stay where they are.");
+    return [h("p", {}, h("span", { className: "badge good" }, "On"), ` Every ${everyWord[plan.every]}, keeping the newest ${plan.keep}.`),
+      h("p", { className: "quiet" }, "Folder: ", h("code", {}, plan.folder)),
+      plan.sameDisk && h("p", { className: "bad" }, "This folder is on the same disk as the home. If that disk fails, the home and these backups are lost together. A folder on an external disk is safer."),
+      plan.problem && h("p", { className: "bad", role: "alert" }, "The last try failed, and nothing was deleted. " + plan.problem),
+      h("p", {}, newest ? `Last backup: ${date(newest.made)}, ${sizeOf(newest.size)}, read back and checked.` : "No backup has been made here yet."),
+      h("div", { className: "row" }, now, change, off),
+      plan.kept.length > 0 && h("details", { className: "kept" }, h("summary", {}, `Kept now (${plan.kept.length})`),
+        h("ul", { className: "files" }, plan.kept.map((file) => h("li", {}, file.name, h("small", {}, `${date(file.made)}, ${sizeOf(file.size)}`)))))].filter(Boolean);
+  };
+
+  const draw = () => {
+    if (plan && !changing) body.replaceChildren(...overview());
+    else if (!hasCode) body.replaceChildren(h("p", {}, "Make a backup code first. Automatic backups open with the same one."));
+    else body.replaceChildren(...plan ? [] : [h("p", {}, "Automatic backups are off.")], form());
+  };
+  draw();
+  const mine = opening;
+  // A backup that Home made meanwhile shows up. Nothing is redrawn under someone's hands.
+  refreshPage = async (turn) => {
+    const busy = () => mine !== turn || turn !== opening || changing || !plan || body.querySelector("[data-asking], :disabled, details[open]");
+    if (busy()) return;
+    const before = plan, next = await api("GET", "/backup/plan");
+    if (!busy() && plan === before && JSON.stringify(next.plan) !== JSON.stringify(plan)) take(next);
+  };
+  return { codeMade: () => { if (!hasCode) { hasCode = true; draw(); } },
+    section: h("section", { className: "section" }, h("h2", {}, "3. Automatic backups"),
+      h("p", { className: "quiet" }, "Home can save backups by itself while it’s on, also with no page open. Each one is read back and checked before it counts. If a try fails, the earlier ones stay and Home tries again after an hour."),
+      problem, body) };
+}
 
 const openYou = () => openPage("you", "Your account", async () => {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
