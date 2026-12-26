@@ -261,6 +261,14 @@ await check("Touch targets are large enough and fields don't make a phone zoom",
   await phone.getByText("What would you like").waitFor();
   const small = await phone.evaluate(() => [...document.querySelectorAll("main :is(button, select, textarea)")].filter((node) => node.offsetWidth && node.offsetHeight < 44).map((node) => node.outerHTML));
   assert.deepEqual(small, []);
+  for (const name of ["People", "Providers and models"]) {
+    await button(phone, "Menu").tap();
+    await button(phone, name).tap();
+    await phone.getByRole("heading", { level: 1, name }).waitFor();
+    if (name === "Providers and models") await button(phone, "Add a provider").tap();
+    const menus = await phone.evaluate(() => [...document.querySelectorAll("main select")].map((node) => node.offsetHeight));
+    assert.ok(menus.length && menus.every((height) => height >= 44), `${name}: ${menus}`);
+  }
   await button(phone, "Menu").tap();
   await phone.locator("nav .list button").first().tap();
   await phone.getByLabel("Chat options").waitFor();
@@ -270,6 +278,23 @@ await check("Touch targets are large enough and fields don't make a phone zoom",
   assert.equal(zooming, 0);
   await shot(phone, "phone");
   await phone.context().close();
+});
+
+await check("A menu looks like one and works from the keyboard", async () => {
+  await page.setViewportSize({ width: 1200, height: 850 });
+  await button(page, "People").click();
+  const role = page.getByLabel("Role");
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    assert.match(await role.evaluate((node) => getComputedStyle(node).backgroundImage), /gradient/, "the arrow");
+    await shot(page, "menu-" + colorScheme);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await role.focus();
+  assert.notEqual(await role.evaluate((node) => getComputedStyle(node).outlineStyle), "none");
+  // The first letter picks an entry in every browser. Arrow keys open the list on a Mac.
+  await page.keyboard.press("a");
+  assert.equal(await role.inputValue(), "admin");
 });
 
 await check("Signing out clears the notice and the page's name", async () => {
