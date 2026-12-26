@@ -57,7 +57,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 13
+    private static let version = 14
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -259,6 +259,22 @@ final class HomeStore: @unchecked Sendable {
                     );
                     CREATE INDEX project_chat_person ON project_chat(account_id);
                     PRAGMA user_version = 13;
+                    """)
+                }
+            }
+            if current < 14 {
+                try db.transaction {
+                    // How each run ended was only in its words until now.
+                    try db.execute("""
+                    ALTER TABLE task_run ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+                    ALTER TABLE task_run ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE task_run ADD COLUMN retry_of INTEGER;
+                    CREATE UNIQUE INDEX task_run_retry ON task_run(retry_of);
+                    UPDATE task_run SET outcome = CASE
+                        WHEN chat != '' THEN 'sent' WHEN problem = '' THEN ''
+                        WHEN problem LIKE 'Home stopped while this was being sent.%' THEN 'unknown'
+                        WHEN problem LIKE '% missed. Home was off or asleep, %' THEN 'missed' ELSE 'blocked' END;
+                    PRAGMA user_version = 14;
                     """)
                 }
             }

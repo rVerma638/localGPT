@@ -202,7 +202,7 @@ final class PromptTaskTests: HomeTestCase {
             let run = try server.store.claim(task, for: id, due: self.at(1), now: self.at(1.1))
             XCTAssertNotNil(run)
             try await kim.call(.patch, "/api/tasks/\(task.id)", ["active": false])
-            XCTAssertThrowsError(try server.store.checkStillWanted(task, for: id))
+            XCTAssertThrowsError(try server.store.checkStillWanted(task, for: id, again: false))
             try await server.runDueTasks(now: self.at(25))
             XCTAssertEqual(try server.store.taskRuns(of: id).count, 1)
             await fake.release()

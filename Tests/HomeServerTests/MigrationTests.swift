@@ -194,7 +194,15 @@ enum PastVersions {
         );
         CREATE INDEX project_chat_person ON project_chat(account_id);
         PRAGMA user_version = 13;
-        """, obstacle: ("CREATE INDEX project_chat_person ON setting(name)", "DROP INDEX project_chat_person"))
+        """, obstacle: ("CREATE INDEX project_chat_person ON setting(name)", "DROP INDEX project_chat_person")),
+        Step(sql: """
+        ALTER TABLE task_run ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+        ALTER TABLE task_run ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE task_run ADD COLUMN retry_of INTEGER;
+        CREATE UNIQUE INDEX task_run_retry ON task_run(retry_of);
+        PRAGMA user_version = 14;
+        """, rows: "UPDATE task_run SET outcome = 'blocked';",
+             obstacle: ("CREATE INDEX task_run_retry ON setting(name)", "DROP INDEX task_run_retry"))
     ]
 
     static let chats: [Step] = [

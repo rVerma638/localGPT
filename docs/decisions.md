@@ -2,6 +2,26 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 036 · Pausing, cancelling and trying again
+
+**26 December 2026 · [#40](https://github.com/rVerma638/localGPT/issues/40), on a branch.** Adds to ADR 026 to 029. Scheduled questions stay turned off in every build.
+
+- **Pause and resume** are the switch that a task already has. Resuming starts with the next slot from now. A pause also keeps a run back that hasn't been sent yet. An answer that has begun goes on until it is cancelled.
+- **Cancel** ends one run and leaves the task on. Before sending, nothing is sent. After that the reply is stopped, and the provider may still charge.
+- **How a run ended is written once,** as `outcome`: `sent`, `blocked`, `cancelled`, `missed` or `unknown`. A second click or a late answer changes nothing. For a sent run, its chat says how the answer went.
+- **Home never tries again by itself.** Only a person does. `retry` says `safe` when nothing was sent, or `mayRepeat` when the provider may have the question already. The second needs `acceptRepeat`, so the page has to say so first.
+- **Trying again makes a new run** that sends right away, with the same approval, model, limit and file checks as any other. The old one stays in the list as it was. It can be tried again only once, so more clicks do nothing. If the new one is blocked, that one can be tried in turn.
+- A paused or removed task can't be tried again. When three replies are already in progress, the request is refused and nothing is used up.
+
+| Address | Body |
+|---|---|
+| `POST /api/task-runs/:id/cancel` | |
+| `POST /api/task-runs/:id/retry` | `{acceptRepeat}` |
+
+Both answer like `GET /api/tasks`, whose runs now also have `outcome`, `retry`, `retryOf`, `retriedBy` and `canCancel`. After a lost connection, the page can ask for the list again, or send the same request again.
+
+home.v1.db moves to version 14, one way.
+
 ## ADR 035 · Personal memory
 
 **26 December 2026 · [#35](https://github.com/rVerma638/localGPT/issues/35), on a branch.** Adds to ADR 033. It changes one rule of the facts: until now they were sent only when chosen for a chat.
