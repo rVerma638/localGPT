@@ -28,6 +28,7 @@ struct HomeEvent: Encodable, Equatable {
         case backupCodeShown, backupMade, restored
         case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged
         case sharedAdded, sharedChanged, sharedRemoved
+        case devicesOn, devicesOff, deviceAdded, deviceRemoved
     }
 
     let at: Date

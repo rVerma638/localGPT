@@ -2,7 +2,7 @@
 
 [Plan](backlog.md) · [Decisions](decisions.md) · Issue [#39](https://github.com/rVerma638/localGPT/issues/39)
 
-**Design, 26 December 2026.** Home still accepts connections from its own Mac and nowhere else. Nothing here is installed or switched on. The owner asked for access that can be turned on or off and for a network provider that can be switched. The [answers](#decisions) say what the owner decided and what is still a working choice for the prototype in [#41](https://github.com/rVerma638/localGPT/issues/41).
+**Design, 26 December 2026.** Home still accepts connections from its own Mac and nowhere else. Nothing here is installed or switched on. The owner asked for access that can be turned on or off and for a network provider that can be switched. A prototype of the server part exists and no app turns it on ([ADR 039](decisions.md)). The [answers](#decisions) say what the owner decided and what is still a working choice for the prototype in [#41](https://github.com/rVerma638/localGPT/issues/41).
 
 ## Proposal in short
 
@@ -205,6 +205,8 @@ Everything runs in a temporary folder with made-up people, a stand-in provider a
 | 16 | Restore a backup of a home with devices | No device, session or saved address is left |
 | 17 | Search every log, the output and the activity log for the seeded passwords, codes, secrets and chat words | None is found |
 | 18 | Send made-up identity headers directly and through the proxy | They change nothing |
+
+`DeviceAccessTests` and `Tests/Browser/devices.test.js` run these checks. No page exists yet, so in check 11 the test sees the refusal that makes the page clear itself, not the page. Joining Home with an invitation from another device isn't built.
 
 Left for real devices, only after the owner says so: how Serve passes the address on, Safari on an iPhone, waking and restarting the Mac, a phone away from home, removing a device from the real network, and expiry of its key.
 

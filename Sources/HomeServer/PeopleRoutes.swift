@@ -76,7 +76,10 @@ extension HomeServer {
             if let access = form.access {
                 try self.store.setAccess(access, of: id, by: actor.id)
                 // The change is saved first, so no new reply can start after these are stopped.
-                if !access { await self.replies.stopAll(of: id) }
+                if !access {
+                    await self.replies.stopAll(of: id)
+                    try await self.removeDevices(of: id)
+                }
             }
             return try self.peopleView(for: actor)
         }

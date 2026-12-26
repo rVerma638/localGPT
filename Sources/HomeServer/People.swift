@@ -256,6 +256,10 @@ extension HomeStore {
 
     // MARK: Your own account
 
+    func isActive(_ id: UUID) throws -> Bool {
+        try db.locked { try !db.rows("SELECT 1 FROM account WHERE id = ? AND status = 'active'", [.text(id.uuidString)], read: { _ in true }).isEmpty }
+    }
+
     func hasPassword(_ password: PasswordHash, id: UUID) throws -> Bool {
         try !db.rows("SELECT 1 FROM account WHERE id = ? AND digest = ? AND status = 'active'",
                      [.text(id.uuidString), .data(password.digest)], read: { _ in true }).isEmpty
