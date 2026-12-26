@@ -4,7 +4,8 @@ import XCTest
 
 /// A task sends nothing without a yes to exactly what it is. The provider is made up and counts what reaches it.
 final class TaskApprovalTests: HomeTestCase {
-    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600)
+    /// A full hour that is at least an hour away. XCTest makes this object long before the test runs, so the next one could be over by then.
+    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600 + 3600)
 
     private func at(day: Int) -> Date { hour.addingTimeInterval(Double(day) * 86_400) }
 
@@ -89,6 +90,79 @@ final class TaskApprovalTests: HomeTestCase {
             XCTAssertEqual(TaskApproval.standing(yes, scope: "a", now: self.at(day: 1)), .expired)
             XCTAssertEqual(TaskApproval.standing(yes, scope: "a", now: self.at(day: -1)), .expired)
         }
+    }
+
+    /// The approval ends while an earlier task holds up this one. The time it was due doesn't count.
+    func testAYesThatEndsDuringADelayedRunSendsNothing() async throws {
+        try await withTask { _, kim, server, fake, id, fact in
+            let first = try await self.first(kim)
+            try await kim.call(.post, "/api/tasks", [
+                "name": "Second", "prompt": "Who comes?", "provider": try XCTUnwrap(first["providerID"] as? String), "model": "small", "files": [fact],
+                "limit": ["tokens": 1_000_000], "when": first["timing"] as? [String: Any] ?? [:]
+            ])
+            let store = server.store, person = try store.db.locked { try store.active(id) }, hour = self.hour, end = hour.addingTimeInterval(600)
+            for task in try store.tasks(of: id) {
+                let expires = task.name == "Second" ? end : end.addingTimeInterval(86_400)
+                try store.setApproval(TaskApproval(scope: try server.scope(of: task, for: person), given: hour, expires: expires), of: task.id, for: id)
+            }
+            // The clock is read while the home's database is held, so this one looks through a connection of its own.
+            let before = await fake.requests.count, other = try HomeStore(folder: self.folder, key: self.key)
+            try await server.runDueTasks { (try? other.taskRuns(of: id).contains { $0.chat != nil }) == true ? end : hour }
+            let runs = try store.taskRuns(of: id)
+            XCTAssertEqual(runs.map(\.due), [hour, hour])
+            XCTAssertEqual(runs.filter { $0.chat != nil }.count, 1)
+            XCTAssertTrue(runs[0].problem.contains("has ended"), runs[0].problem)
+            XCTAssertEqual(runs[0].started, end)
+            _ = try await kim.finishedReply(in: try XCTUnwrap(runs[1].chat).uuidString)
+            let after = await fake.requests.count
+            XCTAssertEqual(after, before + 1)
+            let tasks = try store.tasks(of: id)
+            let held = try store.db.locked { try tasks.map { try store.used(byTask: $0.id, of: id, now: end).messages }.reduce(0, +) }
+            XCTAssertEqual(held, 1, "nothing is booked for the one that wasn't sent")
+        }
+    }
+
+    /// Everything passed and was saved, and the approval ends before the request leaves.
+    func testAYesThatEndsAtTheLastMomentSendsNothing() async throws {
+        try await withTask { _, kim, server, fake, id, _ in
+            try await kim.approveTasks(days: 1)
+            let store = server.store, task = try store.tasks(of: id)[0].id, hour = self.hour
+            let end = try XCTUnwrap(try store.approval(of: task)?.expires), before = await fake.requests.count, other = try HomeStore(folder: self.folder, key: self.key)
+            // The booking is the last thing that is checked before the chat is saved.
+            try await server.runDueTasks {
+                (try? other.db.locked { try other.used(byTask: task, of: id, now: hour).messages }) == 1 ? end : hour
+            }
+            let run = try XCTUnwrap(try store.taskRuns(of: id).first), reply = try await kim.finishedReply(in: try XCTUnwrap(run.chat).uuidString)
+            XCTAssertEqual(reply["state"] as? String, "failed")
+            XCTAssertTrue((reply["note"] as? String)?.contains("has ended") == true, "\(reply)")
+            let after = await fake.requests.count
+            XCTAssertEqual(after, before)
+            XCTAssertEqual(try store.db.locked { try store.used(byTask: task, of: id, now: hour).messages }, 0)
+        }
+    }
+
+    /// A run that was held up past its hour isn't sent late. The next look counts it as missed.
+    func testARunHeldUpTooLongIsMissed() async throws {
+        try await withTask { _, kim, server, fake, id, _ in
+            try await kim.approveTasks()
+            let hour = self.hour, late = hour.addingTimeInterval(3_700), before = await fake.requests.count
+            let reads = Reads()
+            try await server.runDueTasks { reads.next() == 1 ? hour : late }
+            XCTAssertEqual(try server.store.taskRuns(of: id), [])
+            try await server.runDueTasks(now: late)
+            let run = try XCTUnwrap(try server.store.taskRuns(of: id).first)
+            XCTAssertEqual(run.due, hour)
+            XCTAssertNil(run.chat)
+            XCTAssertNotEqual(run.problem, "")
+            let after = await fake.requests.count
+            XCTAssertEqual(after, before)
+        }
+    }
+
+    private final class Reads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
     }
 
     /// Tasks can't be edited in the app, so the saved task is changed directly.

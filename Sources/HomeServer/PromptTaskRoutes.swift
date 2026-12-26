@@ -140,13 +140,18 @@ extension HomeServer {
     }
 
     /// Sends what is due. A run becomes a new chat of its person, so it can be read, stopped and continued like any other.
-    func runDueTasks(now: Date = Date()) async throws {
+    /// The clock is read anew at every step, because the tasks before this one, or a backup, can hold it up for minutes.
+    /// It is read while the database is held, so it must not use it.
+    func runDueTasks(clock: @escaping @Sendable () -> Date = { Date() }) async throws {
         guard runsPromptTasks else { return }
-        for (task, person, due) in try store.dueTasks(now: now) {
+        for (task, person, due) in try store.dueTasks(now: clock()) {
+            let now = clock()
+            // Too late by now, or another run is due. The next look settles that.
+            guard task.timing.standing(first: task.first, processed: task.processed, now: now) == .due(due) else { continue }
             // One person's trouble must not hold up the others.
             guard let run = try? store.claim(task, for: person, due: due, now: now) else { continue }
             do {
-                let chat = try await send(task, for: person, now: now)
+                let chat = try await send(task, for: person, clock: clock)
                 try? store.taskSent(run, chat: chat)
             } catch {
                 // It failed before anything was sent.
@@ -163,19 +168,23 @@ extension HomeServer {
         }
     }
 
-    private func send(_ task: PromptTask, for person: UUID, now: Date) async throws -> UUID {
+    private func send(_ task: PromptTask, for person: UUID, clock: @escaping @Sendable () -> Date) async throws -> UUID {
         let store = self.store
         let account = try store.db.locked { try store.active(person) }
         let (provider, model) = try proven(task.choice)
         let zone = TimeZone(identifier: task.timing.zoneID) ?? .current
-        let instructions = ChatInstructions.forSend(text: try store.instructions(), at: now, in: zone)
+        let instructions = ChatInstructions.forSend(text: try store.instructions(), at: clock(), in: zone)
         let bill = ReplyBill(reserve: { bytes, output in
-            // The last moment before sending, on the actor that also stops a person's replies.
+            // Right before sending, on the actor that also stops a person's replies.
             try store.checkStillWanted(task, for: person)
             _ = try self.proven(task.choice)
-            try self.checkApproval(of: task.id, for: person, now: now)
-            return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output, task: task, now: now)
-        }, settle: { try? store.settle($0, $1) })
+            try self.checkApproval(of: task.id, for: person, now: clock())
+            return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output, task: task, now: clock())
+        }, settle: { try? store.settle($0, $1) }, refusal: {
+            // Saving the chat can wait for a backup, and the approval can end meanwhile.
+            do { try self.checkApproval(of: task.id, for: person, now: clock()) } catch { return (error as? HomeError ?? .storage).localizedDescription }
+            return nil
+        })
         return try await replies.start(person: person, store: try store.chats(of: account), chat: nil, prompt: task.prompt,
                                        about: task.files.isEmpty ? nil : try question(about: task.files, for: account),
                                        client: ProviderClient(provider: provider), model: model, instructions: instructions, bill: bill,

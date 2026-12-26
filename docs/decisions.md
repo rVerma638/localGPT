@@ -2,6 +2,54 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 034 · Instructions and models for projects
+
+**26 December 2026 · [#29](https://github.com/rVerma638/localGPT/issues/29), on a branch.** Adds to ADR 033.
+
+- **Instructions add up, and the home's win.** The home's come first, then the project's, with a line saying that the home's count where the two disagree. That line guides the model and can't force it, so nothing that protects someone may depend on it. People have no instructions of their own yet.
+- **Only in their project.** They are read each time a question is sent, from the project that the chat belongs to. A change counts from the next question. Ordinary chats, other projects and scheduled questions never get them, and they go when the project is deleted.
+- **Managers write them and every member can read them,** so nobody is steered by words they can't see.
+- **A project can suggest a model.** A new chat there offers it first. Without one, the person's own last choice comes first.
+- **A suggestion is never a choice.** Every new chat still has to name its model. If the suggested one is turned off or removed, it is shown as such, and the person's own doesn't quietly take its place.
+
+`PUT /api/projects/:id/settings` with `{instructions, model?: {provider, model}}` replaces both, for managers. Projects now also have `settings` with the same fields. `GET /api/models?project=<id>` marks the model to offer first with `preferred`, and `available` is false when it can't be used. They are kept as a setting, so the database version stays.
+
+## ADR 033 · Projects
+
+**26 December 2026 · [#28](https://github.com/rVerma638/localGPT/issues/28), on a branch.** Projects are shared places for a few people of the home, with files and facts of their own. The pages come with [#30](https://github.com/rVerma638/localGPT/issues/30).
+
+- **Only its people see it.** To everyone else a project answers as if it didn't exist, the owner and admins included. Its name appears in no admin page.
+- **Two kinds of people.** A manager can rename or delete the project and choose who is in it. Every member can add, correct and remove its files and facts. Whoever makes a project manages it, and somebody always has to. If the only manager's access is off, an admin has to turn it on again before the people can change.
+- **People are added by their exact name.** They must have joined the home. Children can't be in a project until their rules are decided ([#49](https://github.com/rVerma638/localGPT/issues/49)).
+- **Files stay in their project.** A project's chat can use its files, the person's own and the ones shared with the home. No other chat, project, digest or scheduled question can use a project's files. Each project has its own encrypted library file with its own key.
+- **Chats stay private to each person,** also from others in the project. A chat keeps the project it started in.
+- **Removal counts at once.** It is saved first, then that person's replies in the project are stopped. Membership is read again for each request, once an upload has arrived, before each reply is sent and while one is streamed. Their chats in the project are hidden and kept, and come back if they do. A provider may already have received a question.
+- **Deleting a project removes its files for good.** People in it keep their own chats as ordinary ones. Someone removed earlier doesn't get theirs back. Older backups still hold the files.
+
+Which chat belongs to which project is kept in home.v1.db, beside the membership, so one read decides both. That database moves to version 13, one way. Backups include every project.
+
+### Addresses
+
+All need a signed-in person and answer with that person's projects: `[{id, name, members: [{id, name, manager}]}]`.
+
+| Address | Body | Who |
+|---|---|---|
+| `GET /api/projects` | | everyone, their own |
+| `POST /api/projects` | `{name}` | everyone but children |
+| `PATCH /api/projects/:id` | `{name}` | managers |
+| `DELETE /api/projects/:id` | | managers |
+| `POST /api/projects/:id/members` | `{name, manager?}` | managers |
+| `PUT /api/projects/:id/members/:member` | `{manager}` | managers |
+| `DELETE /api/projects/:id/members/:member` | | managers, or oneself to leave |
+
+404 means that the project or person isn't there for this person. 403 means that only a manager can do it. 409 means that nobody would manage the project, or the person is already in it.
+
+The other addresses take the project's `id`:
+
+- `POST /api/messages` with `project` starts a chat there. Later messages need only `chat`. A chat in a project has `project` in lists and answers.
+- `GET` and `POST /api/files?project=<id>`, and `project` in `POST /api/facts` and `POST /api/files/search`. Without it, project files are left out. A project's file has `project` beside `entry` and `shared`.
+- `/api/files/:id` and `/api/facts/:id` work without it.
+
 ## ADR 031 · New results
 
 **26 December 2026 · [#47](https://github.com/rVerma638/localGPT/issues/47), on a branch.** Notices stay inside Home. Nothing goes to the Mac's or a phone's notification center, where others could read it.
@@ -34,6 +82,7 @@ Only the test server can turn tasks on. The way to do so is visible inside this 
 - **A yes covers one exact task:** its question, provider, model, files with their contents, times, missed-run choice and limits. If any of that changes, the yes no longer counts. Its name isn't part of it.
 - **The page sends back what it showed.** The list gives each task a `scope`, and approving needs the same one. Someone can't approve a version they didn't see.
 - **Checked last.** Access, the task, its model, the approval and the limits are read again right before each run is sent. A yes replaces none of the other checks.
+- **By the clock at that moment.** Earlier tasks or a backup can hold up a run. So its approval and its month follow the time it is sent, not the time it was due, and the approval is checked once more when the request leaves. A run held up past its missed-run choice isn't sent.
 - **A run without a yes is skipped and says why.** The task stays on, so approving is all it takes.
 - **A restored home has no approvals.**
 

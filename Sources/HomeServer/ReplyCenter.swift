@@ -66,6 +66,9 @@ actor ReplyCenter {
         accept(id, person: person, chat: chat.id)
         running[chat.id] = Running(person: person, reply: reply, store: store, booking: (booking.entry, bill))
         running[chat.id]?.task = Task { [request] in
+            if let refusal = bill.refusal() {
+                return finish(chat.id, reply, .failed, note: refusal, served: false)
+            }
             var served = false
             do {
                 let (_, _, body, cancel) = try await ProviderTransport.accepted(request)
@@ -171,6 +174,8 @@ actor ReplyCenter {
         job.task?.cancel()
         finish(chat, job.reply, .stopped, note: job.booking == nil ? Demo.stopped : "Stopped. The provider may still charge for this reply.")
     }
+
+    func stop(_ chats: [UUID]) { for chat in chats { stop(chat) } }
 
     func stopAll(of person: UUID) {
         for (chat, job) in running where job.person == person { stop(chat) }
