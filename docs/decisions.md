@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 024 · Estimated cost
+
+**26 December 2026 · [#26](https://github.com/rVerma638/localGPT/issues/26), on a branch, pending checks on the owner's Mac.** Adds to the limits in ADR 017, which still count tokens.
+
+- **Prices are typed in.** Providers' lists don't give them, and a built-in table would go out of date unseen. An admin enters a currency, a price per million tokens read and written, and where the price comes from. Home keeps the date.
+- **Optional.** Without a price, usage reads in tokens as before. A missing price is shown as missing and never as zero, and the report counts the messages it left out. Zero can be entered, such as for a model on this Mac.
+- **An estimate.** This month's tokens times the price entered now, so a changed price changes the whole month. Amounts are exact decimals, sent as text. Different currencies are never added up.
+- **Unfinished replies give a range:** what arrived, and the most that could have been written.
+- **A price belongs to a provider and model, not to a name.** Usage now keeps the provider's ID. Earlier entries get the provider with that name, unless two share it. A removed provider's prices stay, so its last month still adds up.
+- **Only admins see costs,** by person and model. The report holds no messages or keys.
+- **Not covered.** Discounts, cached input, tiers, taxes and fees that aren't per token, limits in money, and earlier months. home.v1.db moves to version 9, one way.
+
 ## ADR 023 · The offline demo in Home
 
 **26 December 2026 · [#20](https://github.com/rVerma638/localGPT/issues/20), on a branch, pending checks on the owner's Mac.**

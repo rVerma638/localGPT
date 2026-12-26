@@ -141,7 +141,7 @@ final class LedgerTests: HomeTestCase {
             let (store, id) = try home()
             person = id
             try store.db.locked {
-                try store.db.execute("ALTER TABLE usage DROP COLUMN held; PRAGMA user_version = 7")
+                try store.db.execute("ALTER TABLE usage DROP COLUMN held; ALTER TABLE usage DROP COLUMN provider_id; DROP TABLE rate; PRAGMA user_version = 7")
                 try store.db.execute("INSERT INTO usage(account_id, at, provider, model, input, output) VALUES (?, ?, 'Fake', 'small', 30, 4)",
                                      [.text(id.uuidString), .int(Int(Date().timeIntervalSince1970))])
             }
