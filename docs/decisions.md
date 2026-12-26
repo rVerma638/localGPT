@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 031 · New results
+
+**26 December 2026 · [#47](https://github.com/rVerma638/localGPT/issues/47), on a branch.** Notices stay inside Home. Nothing goes to the Mac's or a phone's notification center, where others could read it.
+
+- **New means made by Home itself and not opened yet.** That is a scheduled digest, or a scheduled question that is over, whether it worked or not. A digest run by hand isn't news.
+- **Opening it marks it,** and so does opening its chat from anywhere, or reading that chat while the answer finishes. Seeing it in a list doesn't.
+- **What was opened is kept in the person's own chat file,** so it holds in every browser, after a restart and in a backup, and nobody else can tell. A notice holds a name and a time, and none of the result.
+- **Results from before the upgrade don't count as new.**
+- **An open page looks every ten seconds,** and not while it is in the background. The count is on Digests, and on the menu button of a phone.
+
+Chat files move to version 6, one way. home.v1.db keeps its version.
+
 ## ADR 030 · What became of a scheduled question
 
 **26 December 2026 · [#38](https://github.com/rVerma638/localGPT/issues/38), on a branch.** Shows the tasks of ADR 026 to 029 on the Digests page, beside digest results. Tasks stay turned off, so neither app shows any of it yet.

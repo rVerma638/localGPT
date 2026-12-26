@@ -31,7 +31,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
+    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -284,7 +284,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
+  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -301,7 +301,7 @@ async function openHome() {
       list,
       h("div", { className: "foot" },
         h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
-        h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests"),
+        h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests", newMark()),
         h("p", { id: "manage", className: "quiet" }, "Manage this home"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
@@ -332,6 +332,8 @@ async function openHome() {
   }
   state.chats = chats;
   takeModels(models);
+  await readNews().catch(() => {});
+  if (turn !== opening || !state.account) return;
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
   else await openChat(chats.some((chat) => chat.id === last) ? last : null);
 }
@@ -526,6 +528,7 @@ async function lookAgain() {
   try {
     const { id, role } = state.account, turn = opening;
     await checkAccount();
+    if (state.account?.id === id) await readNews();
     if (turn !== opening || state.account?.id !== id) return;
     if (state.account.role === role) { await refreshPage?.(turn); return; }
     offerPages();
@@ -536,6 +539,33 @@ async function lookAgain() {
   } catch { /* The server isn't answering. The next action says so. */ } finally { looking = false; }
 }
 
+let newsTurn = 0, opened = 0;
+
+/// Results that Home made by itself and that weren't opened yet, for the person who is signed in. With `results` it
+/// marks those as opened first.
+async function readNews(results) {
+  // What was asked for before a result was opened would bring its mark back.
+  if (opened && !results) return;
+  const turn = ++newsTurn;
+  if (results) opened++;
+  try {
+    const next = results ? await api("POST", "/notices/opened", { results: results.map(({ kind, id }) => ({ kind, id })) }) : await api("GET", "/notices");
+    if (turn !== newsTurn || !state.account) return;
+    const before = state.news, reading = !document.hidden && state.chat ? next.filter((item) => item.chat === state.chat.id) : [];
+    state.news = next.filter((item) => !reading.includes(item));
+    const fresh = before ? state.news.filter((item) => !before.some((other) => other.kind === item.kind && other.id === item.id)) : [];
+    if (fresh.length) tell(fresh.length > 1 ? `${fresh.length} new results in Digests.` : `New in Digests: ${fresh[0].name}.`);
+    for (const mark of document.querySelectorAll(".new")) mark.replaceWith(newMark());
+    // Its answer is on the screen already.
+    if (reading.length && !results) readNews(reading).catch(() => {});
+  } finally { if (results) opened--; }
+}
+
+const isNew = (kind, id) => state.news?.some((item) => item.kind === kind && item.id === id) === true;
+
+/// How many results are new, in the menu and on the button that opens it.
+const newMark = () => h("span", { className: "badge new", hidden: !state.news?.length }, state.news?.length ? ` ${state.news.length} new` : "");
+
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
   main.replaceChildren(heading(title, detail, actions), ...content);
@@ -543,7 +573,7 @@ function show(title, detail, actions, ...content) {
 
 function heading(title, detail, actions) {
   return h("header", {},
-    h("button", { type: "button", className: "menu", "aria-expanded": "false", onclick: () => openMenu(true) }, "Menu"),
+    h("button", { type: "button", className: "menu", "aria-expanded": "false", onclick: () => openMenu(true) }, "Menu", newMark()),
     h("div", { className: "title" }, h("h1", { tabIndex: -1 }, title), detail && h("p", { className: "quiet" }, detail)), actions);
 }
 
@@ -654,6 +684,8 @@ async function openChat(id, message) {
   if (unsure?.chat === id && unsure.text === saved.messages.findLast((message) => message.role === "user")?.text) state.unanswered = null;
   kept.set("open", id);
   drawList(id);
+  const news = state.news?.filter((item) => item.chat && item.chat === id) ?? [];
+  if (news.length) readNews(news).catch(() => {});
 
   const column = h("div", { className: "column" });
   const scroll = h("div", { className: "scroll" }, column);
@@ -1216,7 +1248,8 @@ const openDigests = () => openPage("digests", "Digests", async () => {
   const turn = opening;
   let view = await api("GET", "/digests");
   const questions = await questionParts();
-  const results = h("div", {}), schedules = h("div", {}), digests = h("div", {}), adding = h("div", {});
+  await readNews().catch(() => {});
+  const news = h("section", { className: "section" }), results = h("div", {}), schedules = h("div", {}), digests = h("div", {}), adding = h("div", {});
   // Counts what buttons brought in, so a refresh that was asked for earlier doesn't undo it.
   let changes = 0, asking = false;
   const take = (next) => { changes++; view = next; draw(); drawForm(); };
@@ -1230,8 +1263,33 @@ const openDigests = () => openPage("digests", "Digests", async () => {
     shown.set(part, now);
     part.replaceChildren(...make());
   };
+  const mark = (items) => async () => {
+    await readNews(items);
+    draw();
+    questions.draw();
+  };
+  const open = async (item) => {
+    if (item.chat) return openChat(item.chat);
+    await mark([item])();
+    // The result is further down on this page, in full.
+    const row = main.querySelector(`[data-row="${item.kind}-${item.id}"]`);
+    row?.scrollIntoView({ block: "center" });
+    row?.focus({ preventScroll: true });
+  };
+  const drawNews = () => {
+    news.hidden = !state.news?.length;
+    redraw(news, state.news, () => {
+      if (news.hidden) return [];
+      const problem = rowProblem(), items = state.news;
+      return [h("h2", {}, "New"), h("ul", { className: "files" }, items.map((item) => h("li", { "data-row": `new-${item.kind}-${item.id}` }, h("div", { className: "head" },
+        h("div", {}, h("strong", {}, item.name), h("small", {}, `${item.kind === "digest" ? "Digest" : "Question"} for ${moment(item.due)}. ${item.done ? "Completed" : "Needs a look"}`)),
+        h("button", { type: "button", "aria-label": `Open ${item.name}, ${moment(item.due)}`, onclick: (event) => run(event.currentTarget, problem, () => open(item)) }, "Open"))))),
+      problem, items.length > 1 && h("div", { className: "row" }, h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => { await mark(items)(); main.querySelector("h1").focus(); }, "All marked as opened.") }, "Mark all as opened"))].filter(Boolean);
+    });
+  };
   const draw = () => {
-    redraw(results, view.runs, () => [list(view.runs.map((run) => runRow(run, take)), "No results yet. They appear here after a digest runs.")]);
+    drawNews();
+    redraw(results, [view.runs, state.news], () => [list(view.runs.map((run) => runRow(run, take)), "No results yet. They appear here after a digest runs.")]);
     redraw(schedules, [view.schedules, view.digests.length > 0], () => [list(view.schedules.map((schedule) => scheduleRow(schedule, take)), view.digests.length ? "Nothing is scheduled. Choose Schedule beside a digest below." : "Nothing is scheduled.")]);
     redraw(digests, [view.digests, view.files], () => [list(view.digests.map((digest) => digestRow(digest, view.files, take)), view.files.length ? "No digests yet. Make one below." : "Digests are made from your text files, and there are none yet.")]);
   };
@@ -1245,12 +1303,13 @@ const openDigests = () => openPage("digests", "Digests", async () => {
     if (asking || document.hidden || digests.querySelector("form") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
     asking = true;
     const before = changes, next = await api("GET", "/digests").catch(() => null);
+    await readNews().catch(() => {});
     if (turn === opening) await questions.refresh();
     asking = false;
     if (next && before === changes && turn === opening && !digests.querySelector("form")) { view = next; draw(); }
   }, 5000);
   const part = (title, ...content) => h("section", { className: "section" }, h("h2", {}, title), ...content);
-  return [h("p", { className: "quiet" }, "A digest picks out the open checklist items in your texts, or their first lines. It’s made on the home Mac and sends nothing to a provider. Only you see yours."),
+  return [h("p", { className: "quiet" }, "A digest picks out the open checklist items in your texts, or their first lines. It’s made on the home Mac and sends nothing to a provider. Only you see yours."), news,
     part("Results", results), part("Schedules", h("p", { className: "quiet" }, "Your browser can be closed. Home must be on. If the Mac was asleep, a run up to an hour late still happens, once."), schedules),
     part("Your digests", digests), part("New digest", adding), ...questions.parts];
 });
@@ -1283,8 +1342,8 @@ async function questionParts() {
   };
   const runRow = (item) => {
     const [word, className] = runWords[item.status];
-    return h("li", {}, h("div", { className: "head" },
-      h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word),
+    return h("li", { "data-row": "question-" + item.id, tabIndex: -1 }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word), isNew("question", item.id) && [" ", h("span", { className: "badge" }, "New")],
         h("small", {}, "For " + moment(item.due)), item.source && h("small", {}, from(item.source))),
       item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${moment(item.due)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
     item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem));
@@ -1294,7 +1353,7 @@ async function questionParts() {
     // As above, a part that didn't change stays as it is.
     for (const [part, data, make] of [
       [tasks, view.tasks, () => list(view.tasks.map(taskRow), "No questions are scheduled.")], [runs, view.runs, () => list(view.runs.map(runRow), "No question has run yet.")]]) {
-      const now = JSON.stringify([data, view.available]);
+      const now = JSON.stringify([data, view.available, part === runs && state.news]);
       if (shown[part === runs] === now) continue;
       shown[part === runs] = now;
       part.replaceChildren(make());
@@ -1303,10 +1362,11 @@ async function questionParts() {
   draw();
   const refresh = async () => {
     const before = changes, next = await api("GET", "/tasks").catch(() => null);
-    if (next && before === changes && !(tasks.contains(document.activeElement) && document.activeElement.classList.contains("danger"))) { view = next; draw(); }
+    if (next && before === changes && !(tasks.contains(document.activeElement) && document.activeElement.classList.contains("danger"))) view = next;
+    draw();
   };
   const none = !view.available && !view.tasks.length && !view.runs.length;
-  return { refresh: none ? async () => {} : refresh, parts: none ? [] : [
+  return { draw, refresh: none ? async () => {} : refresh, parts: none ? [] : [
     h("section", { className: "section" }, h("h2", {}, "Scheduled questions"),
       h("p", { className: "quiet" }, view.available ? "Home sends these to the provider by itself, also while no page is open, so they count toward your use. Only you see yours."
         : "Home can’t ask questions by itself in this version, so nothing runs."), tasks),
@@ -1318,8 +1378,8 @@ function rowProblem() { return h("p", { className: "bad", role: "alert", hidden:
 function runRow(run, take) {
   const problem = rowProblem();
   const late = new Date(run.finished) - new Date(run.due) > 120000;
-  return h("li", {}, h("div", { className: "head" },
-    h("div", {}, h("strong", {}, run.name), h("small", {}, (run.scheduled ? "Scheduled for " : "Run by hand, ") + moment(run.due) + (late ? `, ran ${moment(run.finished)}` : ""))),
+  return h("li", { "data-row": "digest-" + run.id, tabIndex: -1 }, h("div", { className: "head" },
+    h("div", {}, h("strong", {}, run.name), isNew("digest", run.id) && [" ", h("span", { className: "badge" }, "New")], h("small", {}, (run.scheduled ? "Scheduled for " : "Run by hand, ") + moment(run.due) + (late ? `, ran ${moment(run.finished)}` : ""))),
     sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)), "Result removed.")), problem,
   run.problem ? h("p", { className: "bad" }, run.problem) : !run.lines.length ? h("p", { className: "quiet" }, "Nothing open. Every checklist item is done.")
     : h("ul", { className: "lines" }, run.lines.map((line) => h("li", {}, line.text === undefined ? h("span", { className: "quiet" }, "This text was removed or changed.")

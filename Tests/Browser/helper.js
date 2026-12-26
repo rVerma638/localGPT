@@ -185,9 +185,9 @@ class Person {
 
   async goTo(page) {
     // On a narrow screen the pages are behind a button.
-    const menu = this.button("Menu");
+    const menu = this.button(/^Menu( \d+ new)?$/);
     if (await menu.isVisible()) await menu.click();
-    await this.button(page).click();
+    await this.button(page === "Digests" ? /^Digests( \d+ new)?$/ : page).click();
     if (page === "New chat") await this.newChatPage.waitFor(); else await this.page.getByRole("main").getByRole("heading", { name: page, exact: true }).waitFor();
   }
 

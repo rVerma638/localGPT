@@ -131,6 +131,7 @@ public final class HomeServer: Sendable {
         addChats(to: router)
         addChatActions(to: router)
         addTemplates(to: router)
+        addNotices(to: router)
         addKnowledge(to: router)
         addDigests(to: router)
         addPromptTasks(to: router)

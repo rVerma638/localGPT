@@ -44,7 +44,7 @@ struct ChatMessage: Codable, Equatable {
 
 /// One person's chats, in a file no other account opens.
 final class ChatStore: Sendable {
-    private static let version = 5
+    private static let version = 6
     static let missing = HomeError.missing("This chat has been deleted.")
     static let isArchived = HomeError.busy("This chat is archived. Restore it to continue.")
 
@@ -98,6 +98,14 @@ final class ChatStore: Sendable {
                 try db.transaction {
                     try db.execute("CREATE TABLE template(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL)")
                     try db.execute("PRAGMA user_version = 5")
+                }
+            }
+            if current < 6 {
+                try db.transaction {
+                    // "since" holds when this began, in seconds. "digest" and "question" hold results that were opened.
+                    try db.execute("CREATE TABLE opened(kind TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(kind, value))")
+                    try db.execute("INSERT INTO opened VALUES ('since', ?)", [.int(Int(Date().timeIntervalSince1970))])
+                    try db.execute("PRAGMA user_version = 6")
                 }
             }
             // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
