@@ -1801,16 +1801,98 @@ function meter({ used, limit }) {
     limit !== undefined && h("progress", { max: Math.max(limit, 1), value: limit ? Math.min(total, limit) : 1, "aria-label": "Share of the monthly limit" })];
 }
 
+/// An amount with the currency's three letters, because several currencies share a sign. The server sends decimal text.
+function money(currency, text) {
+  const number = Number(text);
+  const say = (value) => currency + " " + value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  return number > 0 && number < 0.0001 ? "less than " + say(0.0001) : say(number);
+}
+/// `atMost` is more when replies were cut off, because the provider may have counted more than arrived.
+const estimate = ({ currency, amount, atMost }) => money(currency, amount) + (atMost === amount ? "" : ` to ${money(currency, atMost)}`);
+
+/// What someone's messages cost, as far as prices are known. A missing price is never shown as nothing.
+function costLines({ used, costs, unpriced }) {
+  if (!used.messages) return [];
+  if (!costs.length) return [h("p", { className: "quiet" }, "Estimated cost: unknown, because no price is entered for the models used.")];
+  // Different currencies are never added up.
+  return [h("p", { className: "cost" }, "Estimated cost: " + costs.map(estimate).join(" and ")),
+    unpriced > 0 && h("p", { className: "quiet" }, `Not included, because their price is unknown: ${messages(unpriced)}.`)];
+}
+
 const openUsage = () => openPage("usage", "Usage and activity", async () => {
-  let [view, events] = await Promise.all([api("GET", "/admin/usage"), api("GET", "/admin/activity")]);
+  let [view, events, providers, rates] = await Promise.all([api("GET", "/admin/usage"), api("GET", "/admin/activity"), api("GET", "/admin/providers"), api("GET", "/admin/rates")]);
   const people = h("div", {});
   const draw = () => people.replaceChildren(...view.people.map((person) => usageSection(person, (next) => { view = next; draw(); })));
+  const prices = priceSection(providers, rates, () => view, async () => { view = await api("GET", "/admin/usage"); draw(); });
   draw();
   return [h("p", { className: "quiet" }, `Since ${new Date(view.month).toLocaleDateString(undefined, { day: "numeric", month: "long" })}. Providers charge by the token, and 1,000 tokens are about 750 English words. This page shows amounts, never messages.`),
-    people, h("section", { className: "section" }, h("h2", {}, "Activity"),
+    people, prices, h("section", { className: "section" }, h("h2", {}, "Activity"),
       h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
         h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))))))];
 });
+
+/// Prices that an admin read somewhere and typed in. Home has none of its own. `changed` brings the estimates up to date.
+function priceSection(providers, rates, usage, changed) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const list = h("ul", { className: "files" });
+  let editing = null;
+  const key = (provider, model) => provider + " " + model;
+  /// Every model that is on, has a price, or was used this month.
+  const rows = () => {
+    const found = new Map();
+    const add = (id, name, model, label) => { if (!found.has(key(id, model))) found.set(key(id, model), { id, provider: name, model, name: friendly(model, label) }); };
+    for (const provider of providers) for (const model of provider.models) if (model.enabled) add(provider.id, provider.name, model.id, model.label);
+    for (const { provider: id, model } of rates) add(id, providers.find((provider) => provider.id === id)?.name, model);
+    for (const { provider: name, model } of usage().people.flatMap((person) => person.models)) {
+      // Usage has the provider's name only. If two share it, there is no telling which one this was.
+      const same = providers.filter((provider) => provider.name === name);
+      if (same.length === 1) add(same[0].id, name, model);
+    }
+    return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+  };
+  /// The button that was used is gone, so the keyboard goes on from its row.
+  const focusRow = (place) => list.querySelector(`[data-row="${CSS.escape(place)}"] button`)?.focus({ preventScroll: true });
+  const save = async (row, rate) => {
+    rates = await api("PUT", `/admin/providers/${row.id}/rates`, { model: row.model, rate });
+    editing = null;
+    draw();
+    focusRow(key(row.id, row.model));
+    await changed();
+  };
+  const priceRow = (row) => {
+    const place = key(row.id, row.model), saved = rates.find((rate) => key(rate.provider, rate.model) === place), rate = saved?.rate;
+    const title = `${row.name} · ${row.provider ?? "a removed provider"}`;
+    const edit = () => { editing = place; problem.hidden = true; draw(); list.querySelector("form input").focus(); };
+    return h("li", { "data-row": place }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, title), rate ? [
+        h("small", {}, `Per million tokens: ${rate.currency} ${rate.input} read, ${rate.currency} ${rate.output} written`),
+        h("small", {}, `From ${rate.source}, entered ${new Date(saved.entered).toLocaleDateString(undefined, { dateStyle: "medium" })}`)]
+        : h("small", {}, "Price unknown")),
+      row.provider !== undefined && editing !== place && h("div", { className: "row" },
+        h("button", { type: "button", "aria-label": (rate ? "Edit the price of " : "Add a price for ") + title, onclick: edit }, rate ? "Edit" : "Add a price"),
+        rate && sureButton("Remove", "Remove this price?", problem, () => save(row), "Price removed."))),
+    editing === place && priceForm(row, rate));
+  };
+  const priceForm = (row, rate) => {
+    const wrong = h("p", { className: "bad", role: "alert", hidden: true });
+    const go = h("button", { type: "submit", className: "main" }, "Save price");
+    const number = (label, name, value) => field(label, { name, inputMode: "decimal", autocomplete: "off", maxLength: 20, value: value ?? "" });
+    const form = h("form", { className: "panel", onsubmit: (event) => {
+      event.preventDefault();
+      run(go, wrong, () => save(row, Object.fromEntries(new FormData(form))), "Price saved.");
+    } }, field("Currency, as three letters", { name: "currency", maxLength: 3, autocomplete: "off", autocapitalize: "characters", spellcheck: false, value: rate?.currency ?? rates[0]?.rate.currency ?? "", placeholder: "USD" }),
+    number("Price for a million tokens read", "input", rate?.input), number("Price for a million tokens written", "output", rate?.output),
+    field("Where this price comes from", { name: "source", maxLength: 300, autocomplete: "off", value: rate?.source ?? "", placeholder: "The provider’s price page, for example" }),
+    h("p", { className: "quiet" }, "Use a point, such as 0.15. Enter 0 only if it’s free. The new price also counts for this month’s earlier messages."), wrong,
+    h("div", { className: "row" }, go, h("button", { type: "button", onclick: () => { editing = null; draw(); focusRow(key(row.id, row.model)); } }, "Cancel")));
+    return form;
+  };
+  const draw = () => list.replaceChildren(...rows().map(priceRow));
+  draw();
+  return h("section", { className: "section" }, h("h2", {}, "Prices"),
+    h("p", { className: "quiet" }, "Home doesn’t know what providers charge. Enter prices here to see estimates above. The provider’s bill is what counts, and limits still count tokens."),
+    problem, list.children.length ? list : h("p", { className: "quiet" }, "Turn on a model first."));
+}
 
 function usageSection(person, take) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
@@ -1821,9 +1903,9 @@ function usageSection(person, take) {
     run(save, problem, async () => take(await api("PUT", `/admin/people/${person.id}/limit`,
       { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })), "Limit saved.");
   } }, h("label", {}, "Monthly limit, in thousands of tokens", input), save);
-  return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean),
+  return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean), costLines(person),
     person.models.length > 0 && h("details", {}, h("summary", {}, "By model"), h("ul", {}, person.models.map((entry) =>
-      h("li", {}, `${friendly(entry.model)} · ${entry.provider}: ${amount(entry.usage.input + entry.usage.output)} in ${messages(entry.usage.messages)}`)))),
+      h("li", {}, `${friendly(entry.model)} · ${entry.provider}: ${amount(entry.usage.input + entry.usage.output)} in ${messages(entry.usage.messages)}, ${entry.cost ? "about " + estimate(entry.cost) : "price unknown"}`)))),
     problem, person.canLimit && form);
 }
 
