@@ -24,6 +24,12 @@ A provider's list shows neither that a key works nor that a model can chat. Home
 - **Errors:** a provider's status and fixed error codes choose one of our own messages. Its words are dropped, because they can repeat a key or a question. A wait in seconds is passed on when the provider gives one.
 - **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. If it was turned off or removed, the page says so and selects nothing until the person chooses. A chat never changes its model.
 
+**26 December 2026 · Added for [#25](https://github.com/rVerma638/localGPT/issues/25):**
+
+- **One word per model.** The server says for each choice and each chat whether the model is working, unknown, unavailable, unsupported, off or removed. A model that is only listed is unknown.
+- **Another list forgets nothing.** What a listed model did here is kept when the list is updated, also for a model that is turned off. A model that is off and leaves the list goes, and starts afresh if it returns.
+- **An answer in another form** than a chat reply, such as an embedding, now counts as unsupported in a test. A connection that broke still shows nothing.
+
 Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
 
 ## ADR 020 · Everyday chat in Home
