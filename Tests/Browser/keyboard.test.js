@@ -1,4 +1,4 @@
-const { assert, eventually, workflow } = require("./helper");
+const { assert, eventually, sleep, workflow } = require("./helper");
 
 /// What has the keyboard, and whether someone looking at the page can tell.
 const look = (page) => page.evaluate(() => {
@@ -19,8 +19,18 @@ const look = (page) => page.evaluate(() => {
     whole: !edge || (left - reach >= edge.left - 1 && right + reach <= edge.right + 1),
     seen: Boolean(hit && (node.contains(hit) || hit.contains(node))),
     inWindow: Boolean(node.closest("dialog")),
+    place: `${Math.round(top)} to ${Math.round(top + height)} of ${innerHeight}, under ${hit?.tagName ?? "nothing"}`,
   };
 });
+
+/// The same, once the page has scrolled to it. WebKit does that a moment after the control gets the keyboard.
+async function lookInView(page) {
+  for (let tries = 0; ; tries++) {
+    const now = await look(page);
+    if (!now || now.seen || tries === 20) return now;
+    await sleep(50);
+  }
+}
 
 /// The key that goes to the next control. Safari goes to every button only with Option held, unless a Mac's settings say otherwise.
 async function nextKey(person) {
@@ -88,6 +98,8 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
   await owner.reload();
   await owner.button("Picnic", owner.chatList).waitFor();
   const key = await nextKey(owner);
+  // From every page, because one run on a Mac should tell all there is to fix.
+  const problems = [];
   for (const width of [1200, 390]) {
     await page.setViewportSize({ width, height: 800 });
     for (const name of ["New chat", "Files and facts", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"]) {
@@ -100,23 +112,24 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
       }
       // Looking for the key left marks too.
       await page.evaluate(() => document.querySelectorAll("[data-stop]").forEach((node) => delete node.dataset.stop));
-      const stops = new Map(), wrong = [];
+      const stops = new Set(), wrong = [];
       for (let presses = 0, gaps = 0; presses < 90 && gaps < 4; presses++) {
         await page.keyboard.press(key);
-        const now = await look(page);
+        const now = await lookInView(page);
         if (!now) { gaps++; continue; }
         if (stops.has(now.stop)) break;
-        stops.set(now.stop, now);
+        stops.add(now.stop);
         if (!(now.name && now.marked && now.whole && now.seen)) wrong.push(now);
       }
-      assert.deepEqual(wrong, [], `${name} at ${width}`);
+      problems.push(...wrong.map((control) => `${name} at ${width}: can’t tell where the keyboard is: ${JSON.stringify(control)}`));
       const missed = await page.evaluate(() => [...document.querySelectorAll("button, input, select, textarea, summary, a[href]")]
         .filter((node) => !node.disabled && node.checkVisibility({ visibilityProperty: true }) && !node.closest("[inert]") && !node.dataset.stop).map((node) => node.outerHTML.slice(0, 90)));
-      assert.deepEqual(missed, [], `${name} at ${width} was passed over`);
+      problems.push(...missed.map((control) => `${name} at ${width}: passed over: ${control}`));
       // The link that skips the menu covers its button while it has the keyboard.
       await page.evaluate(() => document.activeElement.blur());
     }
   }
+  assert.deepEqual(problems, []);
 });
 
 workflow("Chats, people and providers are managed without losing the keyboard's place", async (home) => {
