@@ -113,5 +113,5 @@ workflow("Folders fit a small phone", async (home) => {
   await owner.button("Menu").click();
   await owner.button("Picnic", owner.chatList).waitFor();
   assert.ok(await page.evaluate(() => { const list = document.querySelector("nav .list"); return list.scrollWidth <= list.clientWidth && document.documentElement.scrollWidth <= innerWidth; }), "the list fits");
-  if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + "/folders-phone.png" });
+  await owner.picture("folders-phone");
 });
