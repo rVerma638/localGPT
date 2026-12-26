@@ -16,6 +16,7 @@ actor ReplyCenter {
     }
 
     static let perPerson = 3
+    static let full = HomeError.busy("You have \(perPerson) replies in progress. Wait for one to finish.")
     private static let cutByLimit = "The reply was cut short because it reached what is left of your limit for the month."
     private static let textLimit = 2 * 1024 * 1024
 
@@ -125,7 +126,7 @@ actor ReplyCenter {
     private func checkFree(_ person: UUID, chat: UUID?) throws {
         if let chat, running[chat] != nil { throw HomeError.busy("Wait for the current reply to finish, or stop it.") }
         guard running.values.filter({ $0.person == person }).count < Self.perPerson else {
-            throw HomeError.busy("You have \(Self.perPerson) replies in progress. Wait for one to finish.")
+            throw Self.full
         }
     }
 

@@ -2,6 +2,20 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 026 · Scheduled questions
+
+**26 December 2026 · [#34](https://github.com/rVerma638/localGPT/issues/34), on a branch and turned off.** Adds to digests (ADR 019), which stay as they are and still send nothing.
+
+- **Off in every build.** A run can cost money while nobody watches. The app has no switch for it until spending limits for tasks ([#43](https://github.com/rVerma638/localGPT/issues/43)) and approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) are connected. Tests turn it on in code, against a made-up provider.
+- **Fixed when it is made.** A task keeps its words, files, provider and model. There is no editing. Another choice is another task.
+- **The model must have answered here,** when the task is made and again right before each run. If it is off, removed, untried with the current key or didn't work last time, the run is blocked, the task stops and says why. No other model is tried.
+- **A slot is used up before anything is sent.** A crash can lose a run, but never send it twice. A run that was being sent when Home stopped says that the provider may have received it.
+- **A run becomes a chat.** It goes through the same path as a message, so limits, usage, stopping and errors work the same, and only its person can read it.
+- **What stops a task and what doesn't.** Something a person has to settle stops it: the model, or a file that is gone. A monthly limit skips the run and leaves the task on. With three replies already in progress the run waits for up to an hour. Someone whose access is off has no runs, and no slot is used.
+- **Same times as digests,** with the same rules for sleep, restarts and clock changes. A restored home starts with tasks paused.
+
+home.v1.db moves to version 10, one way.
+
 ## ADR 025 · Automatic backups
 
 **26 December 2026 · [#57](https://github.com/rVerma638/localGPT/issues/57), on a branch, pending checks on the owner's Mac.** Adds to the backups in ADR 017, with the same file and the same code.

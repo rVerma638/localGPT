@@ -6,8 +6,10 @@ import Hummingbird
 extension HomeServer {
     /// Looks every few seconds rather than sleeping until the next run, because the Mac can sleep and its clock can change.
     func runSchedules() async {
+        try? store.endInterruptedTaskRuns()
         while !Task.isCancelled {
             try? store.runDue()
+            try? await runDueTasks()
             try? await Task.sleep(for: .seconds(5))
         }
     }
@@ -56,7 +58,7 @@ extension HomeServer {
     }
 
     /// How a page describes a schedule.
-    private struct Timing: Encodable {
+    struct Timing: Encodable {
         enum Frequency: String, Codable { case once, daily, weekly, soon }
 
         let frequency: Frequency
@@ -203,7 +205,7 @@ extension HomeServer {
     }
 
     /// Dates arrive as seconds, which every browser writes the same way.
-    private struct TimingForm: Decodable {
+    struct TimingForm: Decodable {
         let value: Timing
 
         private enum Keys: String, CodingKey { case frequency, at, weekday, hour, minute, zone }
