@@ -2,8 +2,9 @@ import ChatCore
 import CryptoKit
 import Foundation
 
-/// A backup is one file: a sealed list of contents, then the databases. The databases stay encrypted with the home's
-/// main key, and the sealed list holds that key, so the printed backup code is all a new Mac needs.
+/// A backup is one file: a sealed list of contents, then the databases. The databases are encrypted with a key made for
+/// this file, and the sealed list holds that key, so the printed backup code is all a new Mac needs. Backups from before
+/// that hold the home's main key instead. They open the same way.
 struct BackupFormat {
     private static let magic = Data("localGPT Home backup 1\n".utf8)
     private static let listLimit = 4 * 1024 * 1024
@@ -177,8 +178,8 @@ extension HomeStore {
     /// The largest file that a restore accepts.
     static let backupLimit = 8 * 1024 * 1024 * 1024
 
-    /// Refuses to make a file that couldn't be restored. `copied` lets tests act between two copies.
-    func prepareBackup(limit: Int = backupLimit, copied: (String) -> Void = { _ in }) throws -> PreparedBackup {
+    /// Refuses to make a file that couldn't be restored, or one for someone who isn't the owner by now. `copied` lets tests act between two copies.
+    func prepareBackup(for owner: UUID, limit: Int = backupLimit, copied: (String) -> Void = { _ in }) throws -> PreparedBackup {
         func check(_ size: Int) throws {
             guard size <= limit else {
                 throw HomeError.busy("This home is larger than the \(limit >> 30) GB that a backup can hold, so no backup was made. Remove what is no longer needed, then try again.")
@@ -188,6 +189,7 @@ extension HomeStore {
         do {
             // Everything is copied while nothing can change, so the parts belong to the same moment.
             let (code, names) = try holdingEverything { databases -> (String, [String]) in
+                guard try active(owner).role == .owner else { throw HomeError.notYours }
                 guard let code = try setting("backupCode") else { throw HomeError.busy("Make a backup code first.") }
                 let names = databases.map(\.name)
                 try check(names.reduce(0) { sum, name in
@@ -200,13 +202,19 @@ extension HomeStore {
                 }
                 return (code, names)
             }
+            // The home's own key stays out of the file. Whoever could open an earlier backup would have it, and could then
+            // read a later one without its code.
+            let fileKey = SymmetricKey(size: .bits256)
             var files: [BackupFormat.Contents.File] = [], size = 0
             for name in names {
+                guard let purpose = Self.purpose(ofFile: name) else { throw HomeError.storage }
+                let copy = try Self.open(scratch.appendingPathComponent(name), key: mainKey, purpose: purpose)
+                try copy.locked { try copy.rekey(Self.derived(fileKey, purpose)) }
                 let found = try BackupFormat.digest(of: scratch.appendingPathComponent(name))
                 files.append(.init(name: name, size: found.size, digest: found.digest))
                 size += found.size
             }
-            let contents = BackupFormat.Contents(key: mainKey.withUnsafeBytes { Data($0) }, made: Date(), files: files)
+            let contents = BackupFormat.Contents(key: fileKey.withUnsafeBytes { Data($0) }, made: Date(), files: files)
             let header = try BackupFormat.header(contents, code: code)
             try check(header.count + size)
             return PreparedBackup(header: header, files: names.map(scratch.appendingPathComponent), size: header.count + size, folder: scratch)
@@ -246,6 +254,7 @@ extension HomeStore {
     func backupSent(by owner: Account, now: Date = Date()) throws {
         try db.locked {
             try db.transaction {
+                guard try active(owner.id).role == .owner else { throw HomeError.notYours }
                 try set("lastBackup", to: String(Int(now.timeIntervalSince1970)))
                 try note(.backupMade, by: owner)
             }
