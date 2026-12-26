@@ -2,7 +2,7 @@ const { assert, eventually, workflow } = require("./helper");
 
 const news = (person) => person.page.locator("section", { has: person.page.getByRole("heading", { name: "New", exact: true }) });
 const nav = (person) => person.page.locator("nav #digests");
-const soon = (seconds = 3) => ({ frequency: "once", at: Date.now() / 1000 + seconds, zone: "UTC" });
+const soon = (seconds = 6) => ({ frequency: "once", at: Date.now() / 1000 + seconds, zone: "UTC" });
 
 /// A digest that runs by itself in a few seconds.
 async function schedule(person, name, file) {
