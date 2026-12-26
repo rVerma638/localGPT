@@ -30,7 +30,7 @@ const session = {
     opening++;
     state.reply?.abort();
     localStorage.removeItem("session");
-    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() });
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
   },
 };
 
@@ -79,7 +79,7 @@ async function download(path, options = {}) {
   return file;
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map() };
+const state = { account: null, unanswered: null, chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() };
 
 // Setup and sign-in
 
@@ -201,20 +201,29 @@ let frame, list, main;
 /// Shows the pages this person's role has a use for.
 function offerPages() {
   for (const id of ["admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
+  document.querySelector("#files").hidden = state.account.role === "child";
   document.querySelector("#backup").hidden = state.account.role !== "owner";
 }
 
+// Listens on the document, because Safari gives a clicked button no focus and keys then go to the page itself.
+document.addEventListener("keydown", (event) => {
+  if (!frame?.isConnected || document.querySelector("dialog[open]")) return;
+  // Browsers keep Command N for a new window. The key's place is used, because Option changes the letter it types.
+  if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") { event.preventDefault(); frame.classList.remove("open"); openChat(null); }
+});
+
 async function openHome() {
-  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map() });
+  Object.assign(state, { chats: [], models: [], chat: null, reply: null, drafts: new Map(), asking: new Set() });
   list = h("div", { className: "list", "aria-label": "Chats" });
   main = h("main");
   const go = (action) => () => { frame.classList.remove("open"); action(); };
   frame = h("div", { className: "frame", onkeydown: (event) => { if (event.key === "Escape") frame.classList.remove("open"); } },
     h("nav", { "aria-label": "Main" },
       h("strong", {}, "localGPT Home"),
-      h("button", { type: "button", onclick: go(() => openChat(null)) }, "New chat"),
+      h("button", { type: "button", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
       list,
       h("div", { className: "foot" },
+        h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
         h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
@@ -281,7 +290,7 @@ function drawList(current) {
     type: "button", title: chat.title, "aria-current": String(chat.id === current),
     onclick: () => { frame.classList.remove("open"); openChat(chat.id); },
   }, chat.title)));
-  for (const page of ["admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
+  for (const page of ["files", "admin", "people", "usage", "backup", "you"]) document.getElementById(page)?.setAttribute("aria-current", String(current === page));
   offerPages();
 }
 
@@ -422,14 +431,20 @@ async function openChat(id) {
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
+  // The files are chosen before the first question and stay with the chat, like its model.
+  const about = state.chat ? null : filePicker(turn);
+  const lost = saved && saved.files.length < saved.chat.files.length;
   let compose;
-  if (saved && !saved.available) {
+  if (lost) {
+    compose = h("div", { className: "compose" }, h("p", { className: "column quiet" }, "A file or fact this chat asks about was removed, so it can’t be continued. Start a new chat to go on."));
+  } else if (saved && !saved.available) {
     compose = h("div", { className: "compose" }, h("p", { className: "column quiet" }, "This chat’s model is no longer available. Start a new chat to continue."));
   } else if (!saved && !state.models.length) {
     compose = null;
   } else {
     compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, input,
-      h("div", { className: "row" }, state.chat ? h("span") : picker, button)));
+      about?.panel,
+      h("div", { className: "row" }, state.chat ? h("span") : h("div", { className: "row choices" }, picker, about.button), button)));
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -447,7 +462,7 @@ async function openChat(id) {
     const model = state.models[picker.value];
     const question = {
       chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
     };
     // Another page opened meanwhile doesn't offer the question again, unless sending it fails.
     const drafts = state.drafts;
@@ -456,6 +471,7 @@ async function openChat(id) {
       const chat = await sendOnce(question);
       // Something typed meanwhile stays.
       if (input.value.trim() === text) input.value = "";
+      if (about && String([...state.asking]) === String(question.files ?? [])) state.asking = new Set();
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
@@ -528,9 +544,11 @@ async function openChat(id) {
     }
     // Turning off someone's access stops their reply.
     if (ending.state === "stopped") await checkAccount().catch(() => {});
+    let citations;
+    if (saved?.files.length) citations = await api("GET", "/chats/" + chat).then((latest) => latest.messages.at(-1).citations, () => undefined);
     if (turn !== opening) return;
     const stay = atEnd();
-    holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note }));
+    holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations }));
     if (ending.state !== "done") showRetry([...column.querySelectorAll(".message.user")].at(-1)?.textContent);
     if (ending.state === "failed") await offerAnother(chat);
     if (turn !== opening) return;
@@ -563,7 +581,9 @@ async function openChat(id) {
   if (saved) {
     const pending = saved.messages.at(-1)?.state === "pending";
     column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map(bubble));
-    if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text);
+    if (saved.files.length) column.prepend(h("p", { className: "quiet about" }, "Answers in this chat come from ", saved.files.flatMap(({ entry }, index) =>
+      [index > 0 && ", ", h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title)]), "."));
+    if (!lost && ["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text);
     if (saved.notFound && !pending && saved.messages.at(-1)?.state === "failed") showAnother();
     heading();
     toEnd();
@@ -591,7 +611,248 @@ function bubble(message) {
   if (message.role === "user") return h("div", { className: "message user" }, message.text);
   const note = message.note && h("div", { className: "note" + (message.state === "failed" ? " bad" : "") }, message.note);
   const waiting = message.state === "pending" && h("span", { className: "waiting", role: "status" }, "Thinking…");
-  return h("div", { className: "message" }, message.text ? markdown(message.text) : [], waiting, note);
+  const holder = h("div", { className: "message" }, message.text ? markdown(message.text) : [], waiting);
+  if (message.citations && message.text) holder.append(...cite(holder, message));
+  if (note) holder.append(note);
+  return holder;
+}
+
+// Files and facts
+
+const placeName = ({ unit, start, end }) => (unit === "line" ? "Line" : "Page") + (start === end ? " " + start : `s ${start}–${end}`);
+
+/// Turns markers such as [S1] into buttons that open the passage. Returns the list of sources and any warning.
+function cite(holder, { citations, state }) {
+  const known = new Map(citations.map((citation) => [citation.reference.number, citation]));
+  const used = new Set(), unknown = new Set();
+  const button = (number, className, label) => {
+    const { reference, fingerprint } = known.get(number);
+    return h("button", { type: "button", className, title: `${reference.title}, ${placeName(reference.place)}`,
+      onclick: () => openReader(reference.sourceID, reference.ordinal, fingerprint) }, label);
+  };
+  const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  for (const node of texts) {
+    const parts = [];
+    let end = 0;
+    for (const match of node.data.matchAll(/\[\s*S\d{1,6}(?:\s*[,;]\s*S\d{1,6})*\s*\]/g)) {
+      const numbers = [...match[0].matchAll(/\d+/g)].map(Number);
+      parts.push(node.data.slice(end, match.index), ...numbers.map((number) => {
+        if (!known.has(number)) { unknown.add(number); return ` [S${number}?]`; }
+        used.add(number);
+        return node.parentElement.closest("a, code") ? `[S${number}]` : button(number, "marker", "S" + number);
+      }));
+      end = match.index + match[0].length;
+    }
+    if (end) node.replaceWith(...parts, node.data.slice(end));
+  }
+  const after = [];
+  if (used.size) after.push(h("ul", { className: "sources", "aria-label": "Sources" }, [...used].sort((a, b) => a - b).map((number) => {
+    const { reference } = known.get(number);
+    return h("li", {}, button(number, "link", `S${number} · ${reference.title}, ${placeName(reference.place)}`));
+  })));
+  if (unknown.size) after.push(h("p", { className: "bad", role: "note" }, `This reply cites ${[...unknown].map((number) => "S" + number).join(", ")}, which matches nothing in your files. Check it before you rely on it.`));
+  else if (!used.size && state === "done") after.push(h("p", { className: "bad", role: "note" }, "This reply doesn’t say which passage it came from. Check it before you rely on it."));
+  return after;
+}
+
+const kindName = { pdf: "PDF", text: "Text", note: "Text", fact: "Fact" };
+const sizeName = (bytes) => bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
+const count = (number, word) => `${number.toLocaleString()} ${word}${number === 1 ? "" : "s"}`;
+const describe = (entry) => entry.kind === "fact" ? "Fact"
+  : [kindName[entry.kind], count(entry.length, entry.kind === "pdf" ? "page" : "line"), sizeName(entry.bytes)].join(" · ");
+
+/// Lets a new chat ask about chosen files and facts.
+function filePicker(turn) {
+  const panel = h("div", { className: "picker", hidden: true });
+  const label = () => { button.textContent = "Ask files" + (state.asking.size ? ` (${state.asking.size})` : ""); };
+  const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
+    panel.hidden = !panel.hidden;
+    button.setAttribute("aria-expanded", String(!panel.hidden));
+    if (panel.hidden) return;
+    try {
+      const { files } = await api("GET", "/files");
+      if (turn !== opening) return;
+      state.asking = new Set([...state.asking].filter((id) => files.some(({ entry }) => entry.id === id)));
+      label();
+      panel.replaceChildren(files.length
+        ? h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {},
+          h("input", { type: "checkbox", checked: state.asking.has(entry.id), onchange: (event) => {
+            if (event.target.checked) state.asking.add(entry.id); else state.asking.delete(entry.id);
+            label();
+          } }), h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))
+        : h("p", { className: "quiet" }, "No files or facts yet."),
+      h("div", { className: "row" }, h("p", { className: "quiet" }, "Matching passages go to the model’s provider with each question."),
+        h("button", { type: "button", onclick: openFiles }, "Files and facts")));
+    } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
+  } });
+  label();
+  return { panel, button, chosen: () => state.asking.size ? [...state.asking] : undefined };
+}
+
+/// Shows a file's text, starting at the cited passage, over the page it was opened from.
+async function openReader(id, ordinal = 0, fingerprint) {
+  const body = h("div", { className: "reading" }, h("p", { className: "quiet", role: "status" }, "Opening…"));
+  const title = h("h2", {}, "");
+  const tools = h("div", { className: "row" });
+  const dialog = h("dialog", { onclose: () => dialog.remove() }, h("div", { className: "head" }, title, h("button", { type: "button", onclick: () => dialog.close() }, "Close")), tools, body);
+  root.append(dialog);
+  dialog.showModal();
+  const passage = (item, marked) => h("section", { className: marked ? "cited" : "" }, h("p", { className: "quiet" }, item.place, item.heading && " · " + item.heading), h("p", {}, item.text));
+  try {
+    let from = ordinal;
+    const { file, passages, more } = await api("GET", `/files/${id}?from=${from}`);
+    const { entry } = file;
+    title.textContent = entry.title;
+    const problem = h("p", { className: "bad", role: "alert", hidden: true });
+    const text = h("div", {}, passages.map((item) => passage(item, fingerprint !== undefined && item.ordinal === ordinal)));
+    const later = h("button", { type: "button", hidden: !more, onclick: () => run(later, problem, async () => {
+      const next = await api("GET", `/files/${id}?from=${Number(text.dataset.end) + 1}`);
+      text.append(...next.passages.map((item) => passage(item)));
+      text.dataset.end = next.passages.at(-1).ordinal;
+      later.hidden = !next.more;
+    }) }, "Show more");
+    text.dataset.end = passages.at(-1)?.ordinal ?? 0;
+    const earlier = h("button", { type: "button", hidden: from === 0, onclick: () => run(earlier, problem, async () => {
+      const start = Math.max(0, from - 40);
+      const { passages } = await api("GET", `/files/${id}?from=${start}`);
+      text.prepend(...passages.filter((item) => item.ordinal < from).map((item) => passage(item)));
+      from = start;
+      earlier.hidden = from === 0;
+    }) }, "Show earlier text");
+    const save = h("button", { type: "button", "data-busy": "Preparing…", onclick: () => run(save, problem, async () => {
+      const link = h("a", { href: URL.createObjectURL(await download(`/files/${id}/original`)), download: entry.kind === "fact" ? entry.title + ".txt" : entry.title });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    }) }, "Download");
+    tools.append(h("span", { className: "quiet" }, describe(entry)), save);
+    body.replaceChildren(...[
+      fingerprint && entry.fingerprint !== fingerprint && h("p", { className: "bad", role: "note" }, "This was corrected after the reply. The text below is the corrected version."),
+      entry.unreadPages > 0 && h("p", { className: "quiet" }, `${count(entry.unreadPages, "page")} had no readable text, such as a scan, and can’t be searched.`),
+      problem, passages[0]?.page && pagePicture(id, passages[0].page), earlier, text, later].filter(Boolean));
+  } catch (error) {
+    title.textContent ||= "Can’t open this";
+    body.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message));
+  }
+}
+
+/// The cited page as it looks in the PDF.
+function pagePicture(id, page) {
+  const holder = h("details", { open: true }, h("summary", {}, `Page ${page} as it looks`), h("p", { className: "quiet" }, "Drawing the page…"));
+  download(`/files/${id}/pages/${page}`).then((picture) => {
+    const reader = new FileReader();
+    reader.onload = () => holder.lastChild.replaceWith(h("img", { src: reader.result, alt: `Page ${page}` }));
+    reader.readAsDataURL(picture);
+  }).catch((error) => { holder.lastChild.textContent = error.message; });
+  return holder;
+}
+
+const openFiles = () => openPage("files", "Files and facts", async () => {
+  let view = await api("GET", "/files");
+  const own = h("div", {}), shared = h("div", {});
+  const take = (next) => { view = next; draw(); };
+  const draw = () => {
+    for (const [holder, isShared] of [[own, false], [shared, true]]) {
+      const items = view.files.filter((file) => file.shared === isShared);
+      holder.replaceChildren(items.length ? h("ul", { className: "files" }, items.map((file) => fileRow(file, !isShared || view.canShare, take)))
+        : h("p", { className: "quiet" }, isShared ? "Nothing is shared yet." : "Nothing here yet."));
+    }
+  };
+  draw();
+  return [h("p", { className: "quiet" }, "Ask about these in a new chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
+      + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
+    searchSection(), uploadSection(view.canShare, take),
+    h("section", { className: "section" }, h("h2", {}, "Yours"), own), h("section", { className: "section" }, h("h2", {}, "Shared with everyone"), shared),
+    factSection(view.canShare, take)];
+});
+
+function fileRow({ entry }, canChange, take) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const row = h("li", {}, h("div", { className: "head" },
+    h("div", {}, h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title),
+      h("small", {}, describe(entry) + (entry.unreadPages ? ` · ${count(entry.unreadPages, "page")} without readable text` : ""))),
+    canChange && h("div", { className: "row" },
+      entry.kind === "fact" && h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => {
+        if (row.querySelector("form")) return;
+        const text = await (await download(`/files/${entry.id}/original`)).text();
+        row.append(factForm({ title: entry.title, text }, "Save correction", (form) => api("PUT", "/facts/" + entry.id, form), take));
+      }) }, "Edit"),
+      sureButton("Remove", "Remove it for good?", problem, async () => take(await api("DELETE", "/files/" + entry.id))))), problem);
+  return row;
+}
+
+function factForm(old, label, save, take, extra) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const button = h("button", { type: "submit", className: "main" }, label);
+  const form = h("form", { className: "panel", onsubmit: (event) => {
+    event.preventDefault();
+    run(button, problem, async () => {
+      const { title, text, shared } = Object.fromEntries(new FormData(form));
+      const next = await save({ title, text, shared: Boolean(shared) });
+      form.reset();
+      take(next);
+    });
+  } }, field("Name", { name: "title", maxLength: 200, value: old.title }),
+  h("label", {}, "Fact", h("textarea", { name: "text", rows: 3, required: true, maxLength: 60000, defaultValue: old.text })), extra, problem, h("div", { className: "row" }, button));
+  return form;
+}
+
+const shareChoice = (canShare) => canShare && h("label", { className: "check" }, h("input", { type: "checkbox", name: "shared" }), "Share with everyone here");
+
+function factSection(canShare, take) {
+  return h("section", { className: "section" }, h("h2", {}, "Add a fact"),
+    h("p", { className: "quiet" }, "Something short that you’ve checked, such as an appliance’s model number. A correction is used from the next question on."),
+    factForm({ title: "", text: "" }, "Save fact", (form) => api("POST", "/facts", form), take, shareChoice(canShare)));
+}
+
+function uploadSection(canShare, take) {
+  const results = h("ul", { className: "results", role: "status" });
+  const share = shareChoice(canShare);
+  const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.json,.log,text/*,application/pdf", onchange: async () => {
+    const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
+    input.disabled = true;
+    results.replaceChildren();
+    const same = session.same();
+    // One at a time, so a bad file never holds up the others.
+    for (const file of files) {
+      const line = h("li", {}, `Adding ${file.name}…`);
+      results.append(line);
+      try {
+        same(); // The files that are left must not go to whoever signs in next.
+        if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
+        const response = await fetch("/api/files" + (shared ? "?shared=true" : ""), { method: "POST", body: file,
+          headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
+          .catch(() => { throw new Error("The home server isn’t answering."); });
+        const next = await response.json().catch(() => null);
+        same();
+        if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
+        line.textContent = `Added ${file.name}.`;
+        take(next);
+      } catch (error) { line.className = "bad"; line.textContent = `${file.name}: ${error.message}`; }
+    }
+    input.value = "";
+    input.disabled = false;
+  } });
+  return h("section", { className: "section" }, h("h2", {}, "Add files"), h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. Scanned pages can’t be read yet. Files stay encrypted on the home Mac."),
+    share, h("label", {}, "Choose files", input), results);
+}
+
+function searchSection() {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const results = h("div", { role: "status" });
+  const button = h("button", { type: "submit" }, "Search");
+  const input = h("input", { type: "search", name: "text", required: true, maxLength: 500, "aria-label": "Search files and facts", placeholder: "Search files and facts" });
+  return h("form", { className: "search", onsubmit: (event) => {
+    event.preventDefault();
+    run(button, problem, async () => {
+      const found = await api("POST", "/files/search", { text: input.value });
+      results.replaceChildren(found.length ? h("ul", { className: "files" }, found.map((item) => h("li", {},
+        h("button", { type: "button", className: "link", onclick: () => openReader(item.source, item.ordinal, undefined) }, `${item.title}, ${item.place}`),
+        h("small", {}, item.text.slice(0, 240) + (item.text.length > 240 ? "…" : "")))))
+        : h("p", { className: "quiet" }, "Nothing matches these words."));
+    });
+  } }, h("div", { className: "row" }, input, button), problem, results);
 }
 
 // A small Markdown reader that builds elements directly. Unknown syntax stays as plain text.
@@ -1047,6 +1308,7 @@ const sentences = {
   providerAdded: (name) => `added ${name}`, providerRemoved: (name) => `removed ${name}`, providerRenamed: (name, old) => `renamed ${old} to ${name}`,
   keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
+  sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
 };
 const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;
 

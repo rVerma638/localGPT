@@ -129,9 +129,10 @@ extension HomeStore {
     /// What a database file holds, or nil for a name this app never makes.
     static func purpose(ofFile name: String) -> String? {
         if name == file { return "home" }
-        guard name.hasPrefix("chats-"), name.hasSuffix(".v1.db") else { return nil }
+        if name == libraryFile(nil) { return "files/shared" }
+        guard name.hasSuffix(".v1.db"), let kind = ["chats", "files"].first(where: { name.hasPrefix($0 + "-") }) else { return nil }
         let id = String(name.dropFirst(6).dropLast(6))
-        return UUID(uuidString: id)?.uuidString.lowercased() == id ? "chats/\(id)" : nil
+        return UUID(uuidString: id)?.uuidString.lowercased() == id ? "\(kind)/\(id)" : nil
     }
 
     static func scratchFolder(in folder: URL) throws -> URL {
@@ -201,10 +202,15 @@ extension HomeStore {
                 size += found.size
                 try check(size)
             }
+            func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
             // Accounts last, so a person who joins meanwhile is not listed without their chats.
-            for person in try people() where FileManager.default.fileExists(atPath: folder.appendingPathComponent(Self.chatFile(person.id)).path) {
-                try add(try chats(of: Account(id: person.id, name: person.name, role: person.role)).db, Self.chatFile(person.id))
+            for person in try people() {
+                if exists(Self.chatFile(person.id)) {
+                    try add(try chats(of: Account(id: person.id, name: person.name, role: person.role)).db, Self.chatFile(person.id))
+                }
+                if exists(Self.libraryFile(person.id)) { try add(try library(of: person.id).db, Self.libraryFile(person.id)) }
             }
+            if exists(Self.libraryFile(nil)) { try add(try library(of: nil).db, Self.libraryFile(nil)) }
             try add(db, Self.file)
             let contents = BackupFormat.Contents(key: mainKey.withUnsafeBytes { Data($0) }, made: Date(), files: files)
             let header = try BackupFormat.header(contents, code: code)
@@ -241,7 +247,11 @@ extension HomeStore {
         do {
             let restored = try HomeStore(folder: scratch, key: key)
             guard try restored.hasOwner() else { throw BackupFormat.damaged }
-            for person in try restored.people() { _ = try restored.chats(of: Account(id: person.id, name: person.name, role: person.role)) }
+            for person in try restored.people() {
+                _ = try restored.chats(of: Account(id: person.id, name: person.name, role: person.role))
+                _ = try restored.library(of: person.id)
+            }
+            _ = try restored.library(of: nil)
             try restored.db.locked {
                 try restored.db.transaction {
                     // Everyone signs in again, and links that were still out no longer work.

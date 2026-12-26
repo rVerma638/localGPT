@@ -1,6 +1,12 @@
 import ChatCore
 import Foundation
 
+/// A passage that was sent with a question about files. A later correction shows in the fingerprint.
+struct Citation: Codable, Equatable {
+    let reference: Reference
+    let fingerprint: String
+}
+
 struct ChatSummary: Codable, Equatable {
     let id: UUID
     let title: String
@@ -8,6 +14,8 @@ struct ChatSummary: Codable, Equatable {
     let providerName: String
     let model: String
     let updated: Date
+    /// The files and facts this chat asks about. Set when it starts, like its model.
+    var files: [UUID] = []
 }
 
 struct ChatMessage: Codable, Equatable {
@@ -21,11 +29,13 @@ struct ChatMessage: Codable, Equatable {
     let state: State
     /// Why a reply is incomplete, in words for the reader.
     let note: String
+    /// What a reply about files could cite. Nil in every other chat.
+    var citations: [Citation]?
 }
 
 /// One person's chats, in a file no other account opens.
 final class ChatStore: Sendable {
-    private static let version = 1
+    private static let version = 2
     static let missing = HomeError.missing("This chat has been deleted.")
 
     let db: CipherDatabase
@@ -54,17 +64,25 @@ final class ChatStore: Sendable {
                     """)
                 }
             }
+            if current < 2 {
+                try db.transaction {
+                    try db.execute("ALTER TABLE chat ADD COLUMN files TEXT NOT NULL DEFAULT '[]'")
+                    try db.execute("ALTER TABLE message ADD COLUMN citations TEXT NOT NULL DEFAULT ''")
+                    try db.execute("PRAGMA user_version = 2")
+                }
+            }
             // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
             try db.execute("UPDATE message SET state = 'failed', note = ? WHERE state = 'pending'",
                            [.text("The server stopped before this reply finished. The provider may still charge for it.")])
         }
     }
 
-    private static let columns = "id, title, provider_id, provider_name, model, updated"
+    private static let columns = "id, title, provider_id, provider_name, model, updated, files"
 
     private static func summary(_ row: CipherDatabase.Row) throws -> ChatSummary {
         ChatSummary(id: try row.uuid(0), title: row.text(1), providerID: try row.uuid(2), providerName: row.text(3),
-                    model: row.text(4), updated: Date(timeIntervalSince1970: TimeInterval(row.int(5))))
+                    model: row.text(4), updated: Date(timeIntervalSince1970: TimeInterval(row.int(5))),
+                    files: try JSONDecoder().decode([UUID].self, from: row.data(6)))
     }
 
     func chats() throws -> [ChatSummary] {
@@ -81,44 +99,56 @@ final class ChatStore: Sendable {
 
     func messages(in chat: UUID) throws -> [ChatMessage] {
         try db.locked {
-            try db.rows("SELECT id, role, text, state, note FROM message WHERE chat_id = ? ORDER BY id",
+            try db.rows("SELECT id, role, text, state, note, citations FROM message WHERE chat_id = ? ORDER BY id",
                         [.text(chat.uuidString)]) {
                 guard let state = ChatMessage.State(rawValue: $0.text(3)) else { throw HomeError.storage }
-                return ChatMessage(id: $0.int(0), role: $0.text(1), text: $0.text(2), state: state, note: $0.text(4))
+                let citations = $0.data(5)
+                return ChatMessage(id: $0.int(0), role: $0.text(1), text: $0.text(2), state: state, note: $0.text(4),
+                                   citations: citations.isEmpty ? nil : try JSONDecoder().decode([Citation].self, from: citations))
             }
         }
     }
 
     /// Finished questions and answers. Anything unfinished stays on this Mac and out of later requests.
     static func history(_ messages: [ChatMessage]) -> [Message] {
-        zip(messages, messages.dropFirst()).flatMap { question, answer in
-            question.role == "user" && answer.role == "assistant" && answer.state == .done
-                ? [Message(role: "user", text: question.text), Message(role: "assistant", text: answer.text)] : []
+        zip(messages, messages.dropFirst()).flatMap { question, answer -> [Message] in
+            guard question.role == "user", answer.role == "assistant", answer.state == .done else { return [] }
+            // Only what the reply cites matters for the next question.
+            let cited = Set(Citations.numbers(in: answer.text))
+            let references = answer.citations?.map(\.reference).filter { cited.contains($0.number) }
+            return [Message(role: "user", text: question.text),
+                    Message(role: "assistant", text: answer.text, references: references)]
         }
     }
 
-    func create(provider: Provider, model: String, prompt: String) throws -> ChatSummary {
+    func create(provider: Provider, model: String, prompt: String, files: [UUID] = []) throws -> ChatSummary {
         let title = String(prompt.prefix(64)).replacingOccurrences(of: "\n", with: " ")
         let chat = ChatSummary(id: UUID(), title: title, providerID: provider.id, providerName: provider.name,
-                               model: model, updated: Date())
+                               model: model, updated: Date(), files: files)
         try db.locked {
-            try db.execute("INSERT INTO chat VALUES (?, ?, ?, ?, ?, ?)",
+            try db.execute("INSERT INTO chat(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?)",
                            [.text(chat.id.uuidString), .text(title), .text(provider.id.uuidString), .text(provider.name),
-                            .text(model), .int(Int(chat.updated.timeIntervalSince1970))])
+                            .text(model), .int(Int(chat.updated.timeIntervalSince1970)),
+                            .text(try Self.text(files))])
         }
         return chat
     }
 
+    private static func text(_ value: some Encodable) throws -> String {
+        String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    }
+
     /// Saves the question and an empty reply before anything is sent. Returns the reply's ID.
-    func begin(_ prompt: String, in chat: UUID) throws -> Int {
+    func begin(_ prompt: String, in chat: UUID, citations: [Citation]? = nil) throws -> Int {
         let now = Int(Date().timeIntervalSince1970)
         return try db.locked {
             try db.transaction {
-                let insert = "INSERT INTO message(chat_id, role, text, state, note, input_tokens, output_tokens, created) VALUES (?, ?, ?, ?, '', 0, 0, ?)"
+                let insert = "INSERT INTO message(chat_id, role, text, state, note, input_tokens, output_tokens, created, citations) VALUES (?, ?, ?, ?, '', 0, 0, ?, ?)"
                 try db.execute("UPDATE chat SET updated = ? WHERE id = ?", [.int(now), .text(chat.uuidString)])
                 guard db.changes == 1 else { throw Self.missing }
-                try db.execute(insert, [.text(chat.uuidString), .text("user"), .text(prompt), .text("done"), .int(now)])
-                try db.execute(insert, [.text(chat.uuidString), .text("assistant"), .text(""), .text("pending"), .int(now)])
+                try db.execute(insert, [.text(chat.uuidString), .text("user"), .text(prompt), .text("done"), .int(now), .text("")])
+                try db.execute(insert, [.text(chat.uuidString), .text("assistant"), .text(""), .text("pending"), .int(now),
+                                        .text(try citations.map(Self.text) ?? "")])
                 return try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]
             }
         }

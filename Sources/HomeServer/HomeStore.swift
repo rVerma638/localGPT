@@ -55,7 +55,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 4
+    private static let version = 5
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -63,6 +63,7 @@ final class HomeStore: @unchecked Sendable {
     let db: CipherDatabase
     private let lock = NSLock()
     private var opened: [UUID: ChatStore] = [:]
+    var libraries: [String: Library] = [:]
 
     init(folder: URL, key: Data) throws {
         guard key.count == 32 else { throw HomeError.storage }
@@ -147,6 +148,8 @@ final class HomeStore: @unchecked Sendable {
                     """)
                 }
             }
+            // Nothing changes in this file. Chats and files do, so an earlier build has to stop here.
+            if current < 5 { try db.execute("PRAGMA user_version = 5") }
         }
     }
 
@@ -393,6 +396,9 @@ final class HomeStore: @unchecked Sendable {
     }
 
     // MARK: Chats
+
+    /// Runs with the lock that guards the open files.
+    func opening<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
 
     /// One shared connection per person, so a reply that is still arriving and a page load never collide.
     func chats(of account: Account) throws -> ChatStore {

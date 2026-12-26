@@ -9,6 +9,12 @@ enum ReplyEvent: Equatable, Sendable {
 
 /// Runs replies independently of any browser, so closing a tab does not lose one. A page can join at any time.
 actor ReplyCenter {
+    /// Turns a question into one that carries passages from the chat's files. Only the question itself is saved.
+    struct FileQuestion: Sendable {
+        let sources: [UUID]
+        let gather: @Sendable (_ question: String, _ history: [Message]) throws -> (prompt: String, citations: [Citation])
+    }
+
     static let perPerson = 3
     private static let textLimit = 2 * 1024 * 1024
 
@@ -32,7 +38,7 @@ actor ReplyCenter {
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
 
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
-    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, client: ProviderClient,
+    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, client: ProviderClient,
                model: ProviderModel, instructions: String,
                bill: ReplyBill, onTrial: @escaping @Sendable (ProviderModel.Trial) -> Void) throws -> ChatSummary {
         if let id, let earlier = accepted.last(where: { $0.person == person && $0.id == id }) { return try store.chat(earlier.chat) }
@@ -43,14 +49,16 @@ actor ReplyCenter {
             throw HomeError.busy("You have \(Self.perPerson) replies in progress. Wait for one to finish.")
         }
         let history = try existing.map { ChatStore.history(try store.messages(in: $0)) } ?? []
-        let request = try client.replyRequest(model: model, messages: history + [Message(role: "user", text: prompt)],
+        // The passages are found here, so they follow from the same history that is sent.
+        let found = try files?.gather(prompt, history)
+        let request = try client.replyRequest(model: model, messages: history + [Message(role: "user", text: found?.prompt ?? prompt)],
                                               instructions: instructions)
         // Booked here because stopping a person's replies runs on this actor too, so none can slip in after it.
         let entry = try bill.reserve(request.httpBody?.count ?? 0)
         let chat: ChatSummary, reply: Int
         do {
-            chat = try existing.map(store.chat) ?? store.create(provider: client.provider, model: model.id, prompt: prompt)
-            reply = try store.begin(prompt, in: chat.id)
+            chat = try existing.map(store.chat) ?? store.create(provider: client.provider, model: model.id, prompt: prompt, files: files?.sources ?? [])
+            reply = try store.begin(prompt, in: chat.id, citations: found?.citations)
         } catch {
             bill.settle(entry, .notServed)
             throw error

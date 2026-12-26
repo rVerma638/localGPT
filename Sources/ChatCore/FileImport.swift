@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 #if canImport(PDFKit)
+import AppKit
 import PDFKit
 #endif
 
@@ -38,7 +39,7 @@ public enum FileImport {
         return try content(title: url.lastPathComponent, bytes: bytes)
     }
 
-    static func content(title: String, bytes: Data) throws -> Content {
+    package static func content(title: String, bytes: Data) throws -> Content {
         if bytes.starts(with: Data("%PDF-".utf8)) { return .document(try pdf(title: title, bytes: bytes)) }
         guard bytes.count <= textByteLimit else { throw Failure.size(textByteLimit) }
         guard let text = String(data: bytes, encoding: .utf8), !text.contains("\0") else { throw Failure.text }
@@ -79,6 +80,19 @@ public enum FileImport {
                         length: pdf.pageCount, unread: pdf.pageCount - sections.count)
         #else
         throw Failure.text
+        #endif
+    }
+
+    /// A picture of one page, for browsers that can't open a PDF at a page.
+    package static func picture(ofPage number: Int, in bytes: Data, width: CGFloat = 1400) -> Data? {
+        #if canImport(PDFKit)
+        guard let pdf = PDFDocument(data: bytes), !pdf.isLocked, let page = pdf.page(at: number - 1) else { return nil }
+        // A thumbnail keeps the page's own shape and turns it the right way up. The height is bounded for odd pages.
+        let picture = page.thumbnail(of: CGSize(width: width, height: width * 3), for: .cropBox)
+        guard let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        #else
+        return nil
         #endif
     }
 

@@ -152,6 +152,21 @@ async function api(session, method, path, body) {
   await held.release();
   check('a late answer doesn’t sign the next person out', await button(page, 'Sign out Kim').isVisible());
 
+  // Two files are being added when their owner signs out.
+  page = await open();
+  await enter(page, 'Sam');
+  await ready(page);
+  await button(page, 'Files and facts').click();
+  held = await hold(page, 'POST', '/files');
+  const text = (name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from('A made-up note\n') });
+  await page.getByLabel('Choose files').setInputFiles([text('First.txt'), text('Second.txt')]);
+  await held.waiting;
+  await swap(page);
+  await held.release();
+  await page.waitForTimeout(700);
+  const { files } = await api(await page.evaluate(() => localStorage.getItem('session')), 'GET', '/files');
+  check('files still waiting are not added to the next person’s', !files.length);
+
   // What someone does while the chat list is still loading stays in view.
   page = await open();
   held = await hold(page, 'GET', '/chats');
@@ -283,6 +298,23 @@ async function api(session, method, path, body) {
   await swap(page);
   await held.release();
   check('a backup is not saved after its owner signed out', !saved);
+
+  // The same for a file that is read in Home.
+  page = await open();
+  await enter(page, 'Sam');
+  await ready(page);
+  page.on('download', () => saved++);
+  await button(page, 'Files and facts').click();
+  await page.getByLabel('Choose files').setInputFiles([{ ...text('Boiler.txt'), buffer: Buffer.from('The boiler code is 4417\n') }]);
+  await page.getByText('Added Boiler.txt').waitFor();
+  await button(page, 'Boiler.txt').click();
+  held = await hold(page, 'GET', '/files/*/original');
+  await button(page, 'Download').click();
+  await held.waiting;
+  await button(page, 'Close').click();
+  await swap(page);
+  await held.release();
+  check('a file is not saved after its owner signed out', !saved);
 
   page = await open();
   await page.route(home + 'api/chats', (route) => route.abort());

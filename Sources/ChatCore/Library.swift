@@ -34,6 +34,17 @@ public struct LibraryDocument: Identifiable, Equatable, Sendable {
     public let unreadPages: Int
 }
 
+/// One line of a library's list, for any kind of source.
+package struct LibraryEntry: Encodable, Equatable, Sendable {
+    package let id: UUID
+    package let kind: String
+    package let title: String
+    package let fingerprint: String
+    package let length: Int
+    package let unreadPages: Int
+    package let bytes: Int
+}
+
 /// Extracted content that is ready to save. Building it needs no access to the library.
 public struct ImportedDocument: Sendable {
     public let title: String
@@ -61,7 +72,7 @@ public final class Library: Sendable {
     private static let version = 1
 
     private typealias Row = CipherDatabase.Row
-    private let db: CipherDatabase
+    package let db: CipherDatabase
 
     /// Opens the library, creating it when the file does not exist. Fails closed on a wrong key.
     public init(file: URL, key: Data) throws {
@@ -139,6 +150,19 @@ public final class Library: Sendable {
                 guard let format = LibraryDocument.Format(rawValue: row.text(2)) else { throw LibraryError.unreadable }
                 return LibraryDocument(id: try row.uuid(0), title: row.text(1), format: format,
                                        fingerprint: row.text(3), length: row.int(4), unreadPages: row.int(5))
+            }
+        }
+    }
+
+    /// Everything in the library, without its text.
+    package func entries() throws -> [LibraryEntry] {
+        try db.locked {
+            try db.rows("""
+            SELECT s.id, s.kind, s.title, s.fingerprint, s.length, s.unread, length(o.bytes) FROM source s
+            JOIN original o ON o.source_id = s.id ORDER BY s.position
+            """) {
+                LibraryEntry(id: try $0.uuid(0), kind: $0.text(1), title: $0.text(2), fingerprint: $0.text(3),
+                             length: $0.int(4), unreadPages: $0.int(5), bytes: $0.int(6))
             }
         }
     }
@@ -259,6 +283,14 @@ public final class Library: Sendable {
         try db.locked {
             try db.rows("SELECT \(Self.columns) FROM passage p WHERE p.source_id = ? ORDER BY p.ordinal LIMIT ?",
                      [.text(id.uuidString), .int(limit)], read: Self.passage)
+        }
+    }
+
+    /// A stretch of a long source, for reading it in parts.
+    package func passages(of id: UUID, from first: Int, count: Int) throws -> [Passage] {
+        try db.locked {
+            try db.rows("SELECT \(Self.columns) FROM passage p WHERE p.source_id = ? AND p.ordinal >= ? ORDER BY p.ordinal LIMIT ?",
+                     [.text(id.uuidString), .int(first), .int(count)], read: Self.passage)
         }
     }
 

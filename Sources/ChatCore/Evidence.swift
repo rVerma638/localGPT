@@ -32,6 +32,14 @@ public enum Citations {
     }
 }
 
+/// The sources that may be used from one library.
+package struct Shelf {
+    let library: Library
+    let scope: Set<UUID>
+
+    package init(_ library: Library, _ scope: Set<UUID>) { (self.library, self.scope) = (library, scope) }
+}
+
 /// The question and the passages that support it, ready to send.
 public struct Evidence: Equatable, Sendable {
     public static let passageLimit = 10
@@ -52,19 +60,33 @@ public struct Evidence: Equatable, Sendable {
     /// follow-up still has its context. Returns nil when nothing in scope supports a reply.
     public static func gather(for question: String, in library: Library, scope: Set<UUID>,
                               history: [Message], byteLimit: Int) throws -> Evidence? {
+        try gather(for: question, from: [Shelf(library, scope)], history: history, byteLimit: byteLimit)
+    }
+
+    package static func gather(for question: String, from shelves: [Shelf], history: [Message], byteLimit: Int) throws -> Evidence? {
         let cited = history.last { $0.role == "assistant" }?.references ?? []
-        let carried = try cited.prefix(carriedLimit).filter { scope.contains($0.sourceID) }
-            .compactMap { try library.passage(of: $0.sourceID, ordinal: $0.ordinal) }
-        let found = try library.search(question, scope: scope, limit: passageLimit)
+        let carried = try cited.prefix(carriedLimit).compactMap { reference in
+            try shelves.first { $0.scope.contains(reference.sourceID) }?
+                .library.passage(of: reference.sourceID, ordinal: reference.ordinal)
+        }
+        let found = try search(question, in: shelves, limit: passageLimit)
         var passages = carried + found.filter { !carried.contains($0) }
         var opening = false
-        if passages.isEmpty, scope.count == 1, let id = scope.first {
+        let chosen = shelves.filter { !$0.scope.isEmpty }
+        if passages.isEmpty, chosen.count == 1, chosen[0].scope.count == 1, let id = chosen[0].scope.first {
             // A request such as "Summarize this" shares no words with the file.
-            passages = try library.passages(of: id, limit: passageLimit)
+            passages = try chosen[0].library.passages(of: id, limit: passageLimit)
             opening = true
         }
         return try Evidence(question: question, passages: passages, opening: opening,
                             earlier: history.flatMap { $0.references ?? [] }, byteLimit: byteLimit)
+    }
+
+    /// Takes turns between libraries, best first, because scores from separate indexes can't be compared.
+    package static func search(_ query: String, in shelves: [Shelf], limit: Int) throws -> [Passage] {
+        let found = try shelves.map { try $0.library.search(query, scope: $0.scope, limit: limit) }
+        let ranked = (0..<limit).flatMap { rank in found.compactMap { $0.indices.contains(rank) ? $0[rank] : nil } }
+        return Array(ranked.prefix(limit))
     }
 
     init?(question: String, passages: [Passage], opening: Bool, earlier: [Reference], byteLimit: Int) throws {

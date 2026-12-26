@@ -14,6 +14,7 @@ public final class HomeServer: Sendable {
     var store: HomeStore { current.store }
     let replies = ReplyCenter()
     let signIns = SignInGuard()
+    let imports = ImportDesk()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
@@ -102,6 +103,7 @@ public final class HomeServer: Sendable {
         addProviders(to: router)
         addBackup(to: router)
         addChats(to: router)
+        addKnowledge(to: router)
         return router
     }
 
@@ -386,6 +388,8 @@ public final class HomeServer: Sendable {
         /// False when the chat's provider or model is no longer offered.
         let available: Bool
         let notFound: Bool
+        /// The chat's files that are still there. A chat that lost one can be read but not continued.
+        let files: [FileView]
     }
 
     private func usable(_ provider: UUID, _ model: String) throws -> (Provider, ProviderModel)? {
@@ -412,7 +416,8 @@ public final class HomeServer: Sendable {
             let chat = try chats.chat(try Self.id(context))
             let model = try self.usable(chat.providerID, chat.model)?.1
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
-                                          available: model != nil, notFound: model?.trial == .notFound))
+                                          available: model != nil, notFound: model?.trial == .notFound,
+                                          files: try self.files(chat.files, for: try self.account(request))))
         }
         router.delete("/api/chats/:id") { request, context in
             let chats = try self.store.chats(of: try self.account(request))
@@ -430,6 +435,7 @@ public final class HomeServer: Sendable {
             let model: String?
             let text: String
             let timeZone: String?
+            let files: [UUID]?
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
@@ -446,12 +452,13 @@ public final class HomeServer: Sendable {
             guard let (chosen, choice) = try self.usable(provider, model) else {
                 throw HomeError.missing("This model is no longer available. Start a new chat with another one.")
             }
+            let files = chat?.files ?? form.files ?? []
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             let instructions = ChatInstructions.forSend(text: try self.store.instructions(), at: Date(), in: zone)
             do {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
-                    client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
+                    about: files.isEmpty ? nil : try self.question(about: files, for: account), client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id),
                     onTrial: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
