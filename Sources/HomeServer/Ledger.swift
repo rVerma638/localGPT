@@ -6,11 +6,15 @@ struct Usage: Codable, Equatable {
     var messages = 0
     var input = 0
     var output = 0
+    /// What replies may have used on top of `output`: those still arriving, and those that broke off before the
+    /// provider said how much they used. It counts toward a limit, because the provider may charge for it.
+    var held = 0
 
-    var total: Int { input + output }
+    var total: Int { input + output + held }
 
     static func + (left: Usage, right: Usage) -> Usage {
-        Usage(messages: left.messages + right.messages, input: left.input + right.input, output: left.output + right.output)
+        Usage(messages: left.messages + right.messages, input: left.input + right.input, output: left.output + right.output,
+              held: left.held + right.held)
     }
 }
 
@@ -40,16 +44,31 @@ struct HomeEvent: Encodable, Equatable {
 
 /// Ties one reply to the ledger. The reply center calls it and knows nothing else about limits.
 struct ReplyBill: Sendable {
-    /// Checks access and the limit, then books the message at an estimated size. Nothing is sent if it throws.
-    let reserve: @Sendable (_ bytes: Int) throws -> Int
+    /// Checks access and the limit, then books the question at an estimated size and the longest reply it may get.
+    /// Nothing is sent if it throws. `output` is the longest reply the model would be asked for, in tokens.
+    let reserve: @Sendable (_ bytes: Int, _ output: Int) throws -> Booking
     /// Replaces the estimate once the reply has ended.
     let settle: @Sendable (_ entry: Int, _ outcome: Outcome) -> Void
+
+    struct Booking: Equatable {
+        let entry: Int
+        /// The longest reply to ask the provider for. Less than was wanted when the month's limit has less left.
+        let output: Int
+    }
+
+    enum Ending: Equatable {
+        case complete
+        /// The provider stopped it at the length that was asked for.
+        case atLimit
+        /// It was stopped or broke off, so there was no final count.
+        case brokenOff
+    }
 
     enum Outcome: Equatable {
         /// The provider turned the request down or was never reached, so it can't have charged for it.
         case notServed
         /// Counts the provider reported, and the size of the text that arrived.
-        case served(TokenUsage, bytes: Int, complete: Bool)
+        case served(TokenUsage, bytes: Int, Ending)
     }
 }
 
@@ -65,19 +84,26 @@ extension HomeStore {
 
     // MARK: Usage and limits
 
-    /// The check and the booking are one transaction, so messages sent at the same moment can't both use the last of a limit.
-    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, now: Date = Date()) throws -> Int {
+    /// A shorter reply than this is rarely an answer, so the message isn't sent when a limit leaves less.
+    static let shortestReply = 256
+
+    /// The check and the booking are one transaction, so messages sent at the same moment can't use the same tokens.
+    /// The longest reply is booked too, and the provider is asked not to write more than that.
+    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, now: Date = Date()) throws -> ReplyBill.Booking {
         try db.locked {
             try db.transaction {
                 let estimate = Self.tokens(inBytes: bytes)
-                if let limit = try limit(of: person), try used(by: person, now: now).total + estimate > limit {
-                    throw HomeError.monthlyLimit
+                var output = output
+                if let limit = try limit(of: person) {
+                    let left = limit - (try used(by: person, now: now).total) - estimate
+                    guard left >= min(output, Self.shortestReply) else { throw HomeError.monthlyLimit }
+                    output = min(output, left)
                 }
                 try db.execute("DELETE FROM usage WHERE at < ?", [.int(Int(now.timeIntervalSince1970) - 400 * 86_400)])
                 try db.execute("""
-                INSERT INTO usage(account_id, at, provider, model, input, output) VALUES (?, ?, ?, ?, ?, 0)
-                """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate)])
-                return try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]
+                INSERT INTO usage(account_id, at, provider, model, input, output, held) VALUES (?, ?, ?, ?, ?, 0, ?)
+                """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate), .int(output)])
+                return .init(entry: try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0], output: output)
             }
         }
     }
@@ -87,19 +113,26 @@ extension HomeStore {
             switch outcome {
             case .notServed:
                 try db.execute("DELETE FROM usage WHERE id = ?", [.int(entry)])
-            case .served(let counts, let bytes, let complete):
-                // Without a final count, the estimate for the question stands and the reply is estimated from its text.
-                let output = complete && counts.output > 0 ? counts.output : max(counts.output, Self.tokens(inBytes: bytes))
-                try db.execute("UPDATE usage SET input = CASE WHEN ? > 0 THEN ? ELSE input END, output = ? WHERE id = ?",
-                               [.int(counts.input), .int(counts.input), .int(output), .int(entry)])
+            case .served(let counts, let bytes, let ending):
+                // Without a count, the estimate for the question stands and the reply is estimated from its text.
+                let isFinal = ending != .brokenOff && counts.output > 0
+                let output = isFinal ? counts.output : max(counts.output, Self.tokens(inBytes: bytes))
+                // What was booked for the reply is given back once its real length is known. A whole reply without a
+                // count is known by its text, and one that was cut at the limit used all of it. One that broke off
+                // may have used more than arrived, such as for thinking, so its booking stays.
+                try db.execute("""
+                UPDATE usage SET input = CASE WHEN ? > 0 THEN ? ELSE input END,
+                    output = CASE WHEN ? THEN max(?, held) ELSE ? END, held = CASE WHEN ? THEN held ELSE 0 END WHERE id = ?
+                """, [.int(counts.input), .int(counts.input), .int(ending == .atLimit && !isFinal ? 1 : 0), .int(output), .int(output),
+                      .int(ending == .brokenOff ? 1 : 0), .int(entry)])
             }
         }
     }
 
     private func used(by person: UUID, now: Date) throws -> Usage {
-        try db.rows("SELECT count(*), coalesce(sum(input), 0), coalesce(sum(output), 0) FROM usage WHERE account_id = ? AND at >= ?",
+        try db.rows("SELECT count(*), coalesce(sum(input), 0), coalesce(sum(output), 0), coalesce(sum(max(held - output, 0)), 0) FROM usage WHERE account_id = ? AND at >= ?",
                     [.text(person.uuidString), .int(Int(Self.month(of: now).timeIntervalSince1970))]) {
-            Usage(messages: $0.int(0), input: $0.int(1), output: $0.int(2))
+            Usage(messages: $0.int(0), input: $0.int(1), output: $0.int(2), held: $0.int(3))
         }.first ?? Usage()
     }
 
@@ -110,10 +143,10 @@ extension HomeStore {
     func usage(of person: UUID, now: Date = Date()) throws -> (used: Usage, limit: Int?, models: [ModelUsage]) {
         try db.locked {
             let models = try db.rows("""
-            SELECT provider, model, count(*), sum(input), sum(output) FROM usage WHERE account_id = ? AND at >= ?
+            SELECT provider, model, count(*), sum(input), sum(output), sum(max(held - output, 0)) FROM usage WHERE account_id = ? AND at >= ?
             GROUP BY provider, model ORDER BY sum(input) + sum(output) DESC
             """, [.text(person.uuidString), .int(Int(Self.month(of: now).timeIntervalSince1970))]) {
-                ModelUsage(provider: $0.text(0), model: $0.text(1), usage: Usage(messages: $0.int(2), input: $0.int(3), output: $0.int(4)))
+                ModelUsage(provider: $0.text(0), model: $0.text(1), usage: Usage(messages: $0.int(2), input: $0.int(3), output: $0.int(4), held: $0.int(5)))
             }
             return (models.reduce(Usage()) { $0 + $1.usage }, try limit(of: person), models)
         }

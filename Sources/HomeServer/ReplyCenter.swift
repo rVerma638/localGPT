@@ -16,6 +16,7 @@ actor ReplyCenter {
     }
 
     static let perPerson = 3
+    private static let cutByLimit = "The reply was cut short because it reached what is left of your limit for the month."
     private static let textLimit = 2 * 1024 * 1024
 
     private struct Running {
@@ -51,21 +52,24 @@ actor ReplyCenter {
         let history = try existing.map { ChatStore.history(try store.messages(in: $0)) } ?? []
         // The passages are found here, so they follow from the same history that is sent.
         let found = try files?.gather(prompt, history)
-        let request = try client.replyRequest(model: model, messages: history + [Message(role: "user", text: found?.prompt ?? prompt)],
-                                              instructions: instructions)
+        let messages = history + [Message(role: "user", text: found?.prompt ?? prompt)], wanted = client.outputLimit(of: model)
+        var request = try client.replyRequest(model: model, messages: messages, instructions: instructions, output: wanted)
         // Booked here because stopping a person's replies runs on this actor too, so none can slip in after it.
-        let entry = try bill.reserve(request.httpBody?.count ?? 0)
+        let booking = try bill.reserve(request.httpBody?.count ?? 0, wanted)
         let chat: ChatSummary, reply: Int
         do {
+            if booking.output < wanted {
+                request = try client.replyRequest(model: model, messages: messages, instructions: instructions, output: booking.output)
+            }
             chat = try existing.map(store.chat) ?? store.create(provider: client.provider, model: model.id, prompt: prompt, files: files?.sources ?? [])
             reply = try store.begin(prompt, in: chat.id, citations: found?.citations)
         } catch {
-            bill.settle(entry, .notServed)
+            bill.settle(booking.entry, .notServed)
             throw error
         }
         if let id { accepted = accepted.suffix(Self.acceptedLimit - 1) + [(person, id, chat.id)] }
-        running[chat.id] = Running(person: person, reply: reply, store: store, entry: entry, bill: bill)
-        running[chat.id]?.task = Task {
+        running[chat.id] = Running(person: person, reply: reply, store: store, entry: booking.entry, bill: bill)
+        running[chat.id]?.task = Task { [request] in
             var served = false
             do {
                 let (_, _, body, cancel) = try await ProviderTransport.accepted(request)
@@ -74,7 +78,9 @@ actor ReplyCenter {
                 let ending = try await client.read(body) { try await self.receive($0, chat: chat.id, reply: reply) }
                 let empty = running[chat.id]?.text.isEmpty != false
                 if !empty { onSign(.replied) }
-                finish(chat.id, reply, empty ? .failed : .done, note: empty ? ProviderClient.emptyNote(ending) : ending)
+                let ranOut = ProviderClient.ranOut(ending)
+                let note = ranOut && booking.output < wanted ? Self.cutByLimit : empty ? ProviderClient.emptyNote(ending) : ending
+                finish(chat.id, reply, empty ? .failed : .done, note: note, ending: ranOut ? .atLimit : .complete)
             } catch {
                 let failure = error as? ProviderFailure ?? .interrupted
                 if !Task.isCancelled { onSign(.failed(failure)) }
@@ -102,10 +108,11 @@ actor ReplyCenter {
         }
     }
 
-    private func finish(_ chat: UUID, _ reply: Int, _ state: ChatMessage.State, note: String, served: Bool = true) {
+    private func finish(_ chat: UUID, _ reply: Int, _ state: ChatMessage.State, note: String, served: Bool = true,
+                        ending: ReplyBill.Ending = .brokenOff) {
         guard let job = running[chat], job.reply == reply else { return }
         running[chat] = nil
-        job.bill.settle(job.entry, served ? .served(job.usage, bytes: job.text.utf8.count, complete: state == .done) : .notServed)
+        job.bill.settle(job.entry, served ? .served(job.usage, bytes: job.text.utf8.count, ending) : .notServed)
         var state = state, note = note
         do {
             try job.store.finish(job.reply, text: job.text, state: state, note: note, usage: job.usage)

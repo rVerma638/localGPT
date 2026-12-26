@@ -132,7 +132,12 @@ enum PastVersions {
         INSERT INTO run VALUES (1, '\(kim)', '\(schedule)', 'Week', 1767268800, 1767268801, '[]', '[]', '');
         """, obstacle: ("CREATE INDEX run_person ON setting(name)", "DROP INDEX run_person")),
         // Only the number changes. Chat files moved to their version 3.
-        Step(sql: "PRAGMA user_version = 7;")
+        Step(sql: "PRAGMA user_version = 7;"),
+        // One change and its number. Nothing can stand in its way from version 1, which has no usage yet.
+        Step(sql: """
+        ALTER TABLE usage ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version = 8;
+        """, rows: "UPDATE usage SET held = 40 WHERE id = 1;")
     ]
 
     static let chats: [Step] = [
