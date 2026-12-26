@@ -529,7 +529,8 @@ async function sendOnce(question) {
 }
 
 /// `message` is a search result to bring into view.
-async function openChat(id, message) {
+/// `demo` is the offline demo, when someone chose it for this new chat. It lasts for that chat only.
+async function openChat(id, message, demo) {
   let turn = ++opening;
   state.reply?.abort();
   state.reply = null;
@@ -544,7 +545,7 @@ async function openChat(id, message) {
         h("button", { type: "button", onclick: () => openChat(null) }, "New chat"))));
       return;
     } finally { arrived(); }
-  } else {
+  } else if (!demo) {
     // A failed reply may have changed what is known about a model.
     starting = turn;
     const models = await api("GET", "/models").catch(() => null);
@@ -598,7 +599,7 @@ async function openChat(id, message) {
     update();
   });
   const button = h("button", { type: "button", className: "main", onclick: () => { if (state.reply) stop(); else send(); } }, "Send");
-  const ready = () => input.value.trim() && (state.chat || picker.value !== "");
+  const ready = () => input.value.trim() && (state.chat || demo || picker.value !== "");
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
     button.disabled = !state.reply && !ready();
@@ -649,7 +650,7 @@ async function openChat(id, message) {
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
   // The files are chosen before the first question and stay with the chat, like its model.
-  const about = state.chat ? null : filePicker(turn);
+  const about = state.chat || demo ? null : filePicker(turn);
   const lost = saved && saved.files.length < saved.chat.files.length;
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
@@ -659,12 +660,12 @@ async function openChat(id, message) {
     compose = closed("A file or fact this chat asks about was removed, so it can’t be continued. Start a new chat to go on.");
   } else if (saved && !saved.available) {
     compose = closed("This chat’s model is no longer available. Start a new chat to continue.");
-  } else if (!saved && !state.models.length) {
+  } else if (!saved && !demo && !state.models.length) {
     compose = null;
   } else {
-    compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && swapped, input,
+    compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && !demo && swapped, input,
       about?.panel,
-      h("div", { className: "row" }, state.chat ? h("span") : h("div", { className: "row choices" }, picker, about.button), button)));
+      h("div", { className: "row" }, about ? h("div", { className: "row choices" }, picker, about.button) : h("span"), button)));
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -681,7 +682,7 @@ async function openChat(id, message) {
     state.reply = waiting;
     button.disabled = true;
     input.readOnly = !earlier; // So nothing typed meanwhile is lost with the sent text.
-    const model = state.models[picker.value];
+    const model = demo ? { providerID: demo.provider, model: demo.model } : state.models[picker.value];
     const question = {
       chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
@@ -812,16 +813,19 @@ async function openChat(id, message) {
       }) }, "Edit question"),
       h("button", { type: "button", onclick: attempt(() => {
         place(null, question);
+        // From the demo it goes to the demo again, never to a provider without being asked.
+        if (saved.chat.demo) { openDemo().catch(fail); return; }
         state.asking = new Set(lost ? [] : saved.chat.files);
         openChat(null);
       }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
-    open && !notFound && h("p", { className: "quiet" }, "Sending again is a new message to the provider, and may be charged."));
+    open && !notFound && !saved.chat.demo && h("p", { className: "quiet" }, "Sending again is a new message to the provider, and may be charged."));
   };
   const clearRetry = () => column.querySelectorAll("[data-retry]").forEach((node) => node.remove());
 
   if (saved) {
     const pending = saved.messages.at(-1)?.state === "pending";
     column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map((message) => bubble(message)));
+    if (saved.chat.demo) column.prepend(h("p", { className: "quiet about" }, "This is the offline demo. Home writes these replies from a script, and no AI model answers. For real answers, start a new chat and choose a model."));
     if (saved.files.length) column.prepend(h("p", { className: "quiet about" }, "Answers in this chat come from ", saved.files.flatMap(({ entry }, index) =>
       [index > 0 && ", ", h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title)]), "."));
     if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text, saved.notFound && saved.messages.at(-1).state === "failed");
@@ -829,7 +833,14 @@ async function openChat(id, message) {
     const match = message && column.querySelector(`[data-id="${Number(message)}"]`);
     if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
     if (pending) follow(id, new AbortController());
+  } else if (demo) {
+    column.append(h("div", {}, h("h2", {}, demo.name), h("p", { className: "quiet" }, demo.about),
+      h("p", { className: "quiet" }, "It can’t read files. It’s for this chat only, and your next new chat starts as usual."),
+      h("button", { type: "button", onclick: () => openChat(null) }, "Leave the demo")));
+    column.classList.add("empty");
+    show("New chat", demo.name, null, scroll, compose);
   } else {
+    const noDemo = h("p", { className: "bad", role: "alert", hidden: true });
     if (state.models.length && state.gone) problem.textContent = `${modelName(state.gone)}, the model you chose, is no longer available. Choose another one.`;
     else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on worked when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
@@ -838,13 +849,20 @@ async function openChat(id, message) {
       h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
-      state.models.length > 0 && best === undefined && !state.gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
+      state.models.length > 0 && best === undefined && !state.gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models"),
+      state.account.role !== "child" && h("div", { className: "try" }, h("button", { type: "button", className: "plain", onclick: (event) => run(event.currentTarget, noDemo, openDemo) }, "Try the offline demo"), noDemo)));
     column.classList.add("empty");
     show("New chat", null, null, scroll, compose);
   }
   fit();
   update();
   if (matchMedia("(hover: hover)").matches) input.focus();
+}
+
+/// Starts a new chat with the scripted replies. Only a button someone presses leads here, and it isn't remembered.
+async function openDemo() {
+  const turn = opening, demo = await api("GET", "/demo");
+  if (turn === opening && state.account) await openChat(null, undefined, demo);
 }
 
 function bubble(message) {
