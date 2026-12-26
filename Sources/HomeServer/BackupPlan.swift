@@ -1,4 +1,5 @@
 import ChatCore
+import CryptoKit
 import Foundation
 import Hummingbird
 
@@ -55,6 +56,11 @@ struct BackupShelf: Codable, Equatable {
         let name: String
         let made: Date
         let size: Int
+        /// SHA-256 of the whole file. Each backup has a key and a salt of its own, so this fits one file only. Without it,
+        /// such as when writing never finished, nothing can prove that a file is this backup.
+        var digest: String?
+        /// The hidden name it is written under. It is random, so nobody else's file has it.
+        var partial: String?
     }
 
     /// In the order they were made.
@@ -138,23 +144,53 @@ extension HomeStore {
             }
             throw error as? HomeError ?? HomeError.busy(problem)
         }
-        prune(plan, shelf)
+        prune(plan, shelf, step: step)
     }
-
-    private static func partial(_ name: String) -> String { "." + name + ".partial" }
 
     /// Clears up after a crash. A file with its final name had passed every check, so it counts as kept.
     private func tidy(_ shelf: inout BackupShelf, in place: URL) {
         guard let pending = shelf.pending else { return }
-        try? FileManager.default.removeItem(at: place.appendingPathComponent(Self.partial(pending.name)))
-        if isOurs(pending, in: place) { shelf.kept.append(pending) }
+        if let partial = pending.partial { try? FileManager.default.removeItem(at: place.appendingPathComponent(partial)) }
+        if case .ours = look(pending, in: place) {
+            var whole = pending
+            whole.partial = nil
+            shelf.kept.append(whole)
+        }
         shelf.pending = nil
     }
 
-    private func isOurs(_ backup: BackupShelf.Kept, in place: URL) -> Bool {
-        let found = try? FileManager.default.attributesOfItem(atPath: place.appendingPathComponent(backup.name).path)
-        return found?[.type] as? FileAttributeType == .typeRegular && (found?[.size] as? NSNumber)?.intValue == backup.size
+    /// Which file is at a place, and since when it is as it is. Reading it doesn't change this.
+    private struct Stamp: Equatable {
+        let disk: Int?
+        let file: Int?
+        let size: Int?
+        let changed: Date?
+
+        /// Nil when there is nothing, or something other than a plain file. Links aren't followed.
+        init?(_ file: URL) {
+            guard let found = try? FileManager.default.attributesOfItem(atPath: file.path), found[.type] as? FileAttributeType == .typeRegular else { return nil }
+            (disk, self.file) = ((found[.systemNumber] as? NSNumber)?.intValue, (found[.systemFileNumber] as? NSNumber)?.intValue)
+            (size, changed) = ((found[.size] as? NSNumber)?.intValue, found[.modificationDate] as? Date)
+        }
     }
+
+    private enum Look {
+        /// Every byte is as Home wrote it, in the file with this stamp.
+        case ours(Stamp)
+        /// Gone, or something else.
+        case notOurs
+        /// It couldn't be read, so nothing is known.
+        case unclear
+    }
+
+    private func look(_ backup: BackupShelf.Kept, in place: URL) -> Look {
+        let file = place.appendingPathComponent(backup.name)
+        guard let digest = backup.digest, let stamp = Stamp(file), stamp.size == backup.size else { return .notOurs }
+        guard let found = try? BackupFormat.digest(of: file), Stamp(file) == stamp else { return .unclear }
+        return Self.hex(found.digest) == digest ? .ours(stamp) : .notOurs
+    }
+
+    private static func hex(_ digest: Data) -> String { digest.map { String(format: "%02x", $0) }.joined() }
 
     private static func name(_ now: Date, in place: URL) -> String {
         let format = DateFormatter()
@@ -172,18 +208,25 @@ extension HomeStore {
         let owner = try db.locked { try db.rows("SELECT id FROM account WHERE role = 'owner'") { try $0.uuid(0) } }
         guard let owner = owner.first else { throw HomeError.notYours }
         let backup = try prepareBackup(for: owner)
-        let made = BackupShelf.Kept(name: Self.name(now, in: plan.place), made: now, size: backup.size)
-        let target = plan.place.appendingPathComponent(made.name), partial = plan.place.appendingPathComponent(Self.partial(made.name))
-        try db.locked {
-            try db.transaction {
-                guard try saved("backupPlan") == plan else { throw Self.changed }
-                var next = shelf
-                next.pending = made
-                try save(next, "backupShelf")
+        let hidden = ".localGPT Home \(UUID().uuidString).partial"
+        var made = BackupShelf.Kept(name: Self.name(now, in: plan.place), made: now, size: backup.size, partial: hidden)
+        let target = plan.place.appendingPathComponent(made.name), partial = plan.place.appendingPathComponent(hidden)
+        func announce() throws {
+            try db.locked {
+                try db.transaction {
+                    guard try saved("backupPlan") == plan else { throw Self.changed }
+                    var next = shelf
+                    next.pending = made
+                    try save(next, "backupShelf")
+                }
             }
         }
+        try announce()
+        let output = try createFile(partial)
         defer { try? FileManager.default.removeItem(at: partial) }
-        try write(backup, to: partial)
+        made.digest = try write(backup, to: output)
+        // Known before the file gets its name, so a crash right after that still finds it.
+        try announce()
         try step("written", partial)
         // The whole path of a restore, on a copy: the sealed list, every byte, every database.
         do {
@@ -193,6 +236,7 @@ extension HomeStore {
         }
         try step("checked", partial)
         var next = shelf
+        made.partial = nil
         next.kept.append(made)
         try db.locked {
             try db.transaction {
@@ -204,7 +248,8 @@ extension HomeStore {
                 try save(next, "backupShelf")
                 try set("lastBackup", to: String(Int(now.timeIntervalSince1970)))
                 try note(.backupKept, by: person)
-                try Self.move(partial, to: target)
+                // Unlike `move`, this never replaces a file that has just appeared there.
+                try FileManager.default.moveItem(at: partial, to: target)
             }
         }
         // Not every disk can do this for a folder, and the file itself is already written.
@@ -213,31 +258,45 @@ extension HomeStore {
         return next
     }
 
-    private func write(_ backup: PreparedBackup, to file: URL) throws {
-        guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw HomeError.storage }
-        let output = try FileHandle(forWritingTo: file)
+    /// Returns the digest of what was written, so a disk that changes it is noticed.
+    private func write(_ backup: PreparedBackup, to output: FileHandle) throws -> String {
         defer { try? output.close() }
-        try output.write(contentsOf: backup.header)
-        for part in backup.files { try BackupFormat.read(part) { try output.write(contentsOf: $0) } }
+        var hash = SHA256()
+        func add(_ data: Data) throws {
+            hash.update(data: data)
+            try output.write(contentsOf: data)
+        }
+        try add(backup.header)
+        for part in backup.files { try BackupFormat.read(part, add) }
         try output.synchronize()
         withExtendedLifetime(backup) {}
+        return Self.hex(Data(hash.finalize()))
     }
 
-    /// Runs only after a new backup was kept. A file that isn't as Home left it is not touched, only forgotten.
-    private func prune(_ plan: BackupPlan, _ shelf: BackupShelf) {
-        var shelf = shelf
-        while shelf.kept.count > plan.keep {
-            let oldest = shelf.kept[0]
-            if isOurs(oldest, in: plan.place) {
-                guard (try? FileManager.default.removeItem(at: plan.place.appendingPathComponent(oldest.name))) != nil else { break }
-            }
-            shelf.kept.removeFirst()
-        }
-        try? db.locked {
-            try db.transaction {
-                guard try saved("backupPlan") == plan else { return }
-                try save(shelf, "backupShelf")
-            }
+    /// Runs only after a new backup was kept. A file is removed only when every byte of it is still what Home wrote. One
+    /// that is something else now is left alone and forgotten. One that can't be read is left alone and looked at again
+    /// after the next backup.
+    private func prune(_ plan: BackupPlan, _ shelf: BackupShelf, step: (String, URL) throws -> Void) {
+        for backup in shelf.kept.dropLast(plan.keep) {
+            let file = plan.place.appendingPathComponent(backup.name), found = look(backup, in: plan.place)
+            if case .unclear = found { continue }
+            do {
+                try step("pruning", file)
+                try db.locked {
+                    try db.transaction {
+                        // Reading it took time. The owner may have chosen to keep more, or none of this may be theirs any more.
+                        guard try saved("backupPlan") == plan, var latest: BackupShelf = try saved("backupShelf"),
+                              let index = latest.kept.firstIndex(of: backup), latest.kept.count > plan.keep else { throw Self.changed }
+                        if case .ours(let stamp) = found {
+                            // Someone may have put another file there since.
+                            guard Stamp(file) == stamp else { return }
+                            try FileManager.default.removeItem(at: file)
+                        }
+                        latest.kept.remove(at: index)
+                        try save(latest, "backupShelf")
+                    }
+                }
+            } catch { return }
         }
     }
 }
@@ -333,4 +392,11 @@ extension HomeServer {
             return try Self.json(Answer(plan: try self.planView()))
         }
     }
+}
+
+/// Fails when there is a file already. Outside the type, whose own `open` would hide the system's.
+private func createFile(_ file: URL) throws -> FileHandle {
+    let output = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard output >= 0 else { throw HomeError.storage }
+    return FileHandle(fileDescriptor: output, closeOnDealloc: true)
 }
