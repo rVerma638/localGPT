@@ -38,7 +38,7 @@ async function nextKey(person) {
     // Two buttons in a row. Safari goes to fields and summaries with either key.
     await person.button("Files and facts").focus();
     await person.page.keyboard.press(key);
-    if ((await look(person.page))?.name.startsWith("Digests")) return key;
+    if ((await look(person.page))?.name === "Projects") return key;
   }
   throw new Error("No key goes to the buttons.");
 }
@@ -102,11 +102,13 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
   await owner.reload();
   await owner.button("Picnic", owner.chatList).waitFor();
   const key = await nextKey(owner);
+  await owner.api("POST", "/projects", { name: "Garden" });
+  await owner.goTo("Projects");
   // From every page, because one run on a Mac should tell all there is to fix.
   const problems = [];
   for (const width of [1200, 390]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const name of ["New chat", "Files and facts", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"]) {
+    for (const name of ["New chat", "Files and facts", "Projects", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"]) {
       await owner.goTo(name);
       if (name === "New chat") {
         // By keyboard, so that something has the focus. Safari gives none to a clicked button, and without a toolbar

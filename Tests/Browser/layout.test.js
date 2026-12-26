@@ -1,6 +1,6 @@
 const { assert, eventually, workflow } = require("./helper");
 
-const pages = ["New chat", "Files and facts", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"];
+const pages = ["New chat", "Files and facts", "Projects", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"];
 
 for (const [device, width] of [["phone", 390], ["small phone", 320], ["tablet", 820]]) {
   workflow(`Every page fits a ${device}`, async (home) => {

@@ -44,6 +44,50 @@ final class ProjectTests: HomeTestCase {
 
     private func id(_ name: String, _ server: HomeServer) throws -> UUID { try XCTUnwrap(try server.store.account(named: name)).account.id }
 
+    /// Search and folders see a project's chats only while their person is in it.
+    func testSearchAndFoldersFollowTheProject() async throws {
+        try await withHome { owner, _, _, provider in
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            let garden = try await self.project(owner, "Garden"), attic = try await self.project(owner, "Attic")
+            var list = try await owner.call(.post, "/api/projects/\(garden)/members", ["name": "Kim"]) as? [[String: Any]] ?? []
+            let members = try XCTUnwrap(list.first { $0["id"] as? String == garden }?["members"] as? [[String: Any]])
+            let member = try XCTUnwrap(members.first { $0["name"] as? String == "Kim" }?["id"] as? String)
+            let inside = try await self.ask(kim, provider, "Where is the heron?", in: garden)
+            _ = try await kim.finishedReply(in: inside)
+            let chat = try await kim.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Draw a heron"])
+            let outside = try XCTUnwrap(chat["id"] as? String)
+            _ = try await kim.finishedReply(in: outside)
+            for id in [inside, outside] { try await kim.call(.patch, "/api/chats/\(id)", ["folder": "Birds"]) }
+            func find(_ filter: [String: Any], _ text: String = "heron") async throws -> [String] {
+                let found = try await kim.call(.post, "/api/chats/search", ["text": text, "filter": filter]) as? [[String: Any]] ?? []
+                for match in found { XCTAssertEqual(match["project"] as? String, match["chat"] as? String == inside ? garden : nil) }
+                return found.compactMap { $0["chat"] as? String }
+            }
+            var found = try await find([:])
+            XCTAssertEqual(Set(found), [inside, outside])
+            found = try await find(["project": garden])
+            XCTAssertEqual(found, [inside])
+            found = try await find(["project": garden, "model": "small", "provider": provider], "")
+            XCTAssertEqual(found, [inside], "together with another filter, and without words")
+            found = try await find(["project": garden, "model": "large"])
+            XCTAssertEqual(found, [])
+            for other in [attic, UUID().uuidString] { try await kim.call(.post, "/api/chats/search", ["text": "heron", "filter": ["project": other]], expect: 404) }
+
+            try await owner.call(.delete, "/api/projects/\(garden)/members/\(member)")
+            found = try await find([:])
+            XCTAssertEqual(found, [outside])
+            try await kim.call(.post, "/api/chats/search", ["text": "heron", "filter": ["project": garden]], expect: 404)
+            // The folder is renamed for what Kim can see, and the hidden chat stays as it was.
+            list = try await kim.call(.put, "/api/folders", ["from": "Birds", "to": "Drawings"]) as? [[String: Any]] ?? []
+            XCTAssertEqual(list.map { $0["folder"] as? String }, ["Drawings"])
+            try await kim.call(.put, "/api/folders", ["from": "Birds", "to": "Other"], expect: 404)
+            try await owner.call(.post, "/api/projects/\(garden)/members", ["name": "Kim"])
+            let back = try await kim.call(.get, "/api/chats") as? [[String: Any]] ?? []
+            XCTAssertEqual(back.first { $0["id"] as? String == inside }?["folder"] as? String, "Birds")
+        }
+    }
+
     /// Two projects with one manager each, and an owner and an admin who are in neither.
     func testNobodyOutsideReadsOrChangesAProject() async throws {
         try await withHome { owner, server, fake, provider in
