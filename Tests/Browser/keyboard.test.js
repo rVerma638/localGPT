@@ -93,9 +93,13 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
     for (const name of ["New chat", "Files and facts", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"]) {
       await owner.goTo(name);
       if (name === "New chat") {
-        await owner.button("Templates").click();
+        // By keyboard, so that something has the focus. Safari gives none to a clicked button, and without a toolbar
+        // to go to it would stay at the end of the page, where this button is.
+        await owner.button("Templates").press("Enter");
         await owner.button("New template").waitFor();
       }
+      // Looking for the key left marks too.
+      await page.evaluate(() => document.querySelectorAll("[data-stop]").forEach((node) => delete node.dataset.stop));
       const stops = new Map(), wrong = [];
       for (let presses = 0, gaps = 0; presses < 90 && gaps < 4; presses++) {
         await page.keyboard.press(key);
@@ -109,11 +113,8 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
       const missed = await page.evaluate(() => [...document.querySelectorAll("button, input, select, textarea, summary, a[href]")]
         .filter((node) => !node.disabled && node.checkVisibility({ visibilityProperty: true }) && !node.closest("[inert]") && !node.dataset.stop).map((node) => node.outerHTML.slice(0, 90)));
       assert.deepEqual(missed, [], `${name} at ${width} was passed over`);
-      await page.evaluate(() => {
-        document.querySelectorAll("[data-stop]").forEach((node) => delete node.dataset.stop);
-        // The link that skips the menu covers its button while it has the keyboard.
-        document.activeElement.blur();
-      });
+      // The link that skips the menu covers its button while it has the keyboard.
+      await page.evaluate(() => document.activeElement.blur());
     }
   }
 });
