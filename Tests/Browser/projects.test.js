@@ -141,6 +141,8 @@ workflow("Someone taken out of a project loses everything of it at once", async 
   await kim.newChatPage.waitFor();
   await kim.message.fill("Another secret");
   await kim.openChat("Which lock is on the gate?");
+  // Opening it moves the keyboard, also away from the search field.
+  await title(kim, "Which lock is on the gate?").waitFor();
   await kim.page.getByRole("searchbox").fill("gate");
   await kim.text("1 chat in Garden").waitFor();
   const kimID = (await projects(sam))[0].members.find((each) => each.name === "Kim").id;
