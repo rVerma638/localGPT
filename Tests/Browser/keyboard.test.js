@@ -54,6 +54,10 @@ async function reach(person, key, name) {
   }
   throw new Error(`The keyboard didn’t get to ${name}. It passed ${passed.join(" | ")}`);
 }
+/// Waits until a page has opened and has the keyboard. The button that opens it has the same name, and keeps the keyboard until then.
+const opened = (person, title) => eventually(`${title} is open`, () => person.page.evaluate((title) =>
+  document.activeElement.tagName === "H1" && document.activeElement.textContent === title, title));
+
 const on = (person, name) => eventually(`the keyboard is on ${name}`, async () => {
   const now = await look(person.page);
   return now && (typeof name === "string" ? now.name === name : name.test(now.name));
@@ -152,7 +156,7 @@ workflow("Chats, people and providers are managed without losing the keyboard's 
   await on(owner, "Message");
 
   await press("People");
-  await on(owner, "People");
+  await opened(owner, "People");
   await press("Make admin");
   await owner.button("Make member").waitFor();
   await on(owner, "Link for a new password");
@@ -169,7 +173,7 @@ workflow("Chats, people and providers are managed without losing the keyboard's 
   await on(owner, /^Invitation for Ana/);
 
   await press("Providers and models");
-  await on(owner, "Providers and models");
+  await opened(owner, "Providers and models");
   await press("Replace key");
   await on(owner, "New API key");
   await press("Cancel");
@@ -219,7 +223,7 @@ workflow("Windows over the page keep the keyboard until they close, and give it 
   await on(owner, "Templates");
   await reach(owner, key, "Files and facts");
   await keyboard.press("Enter");
-  await on(owner, "Files and facts");
+  await opened(owner, "Files and facts");
   await reach(owner, key, "Bins");
   await keyboard.press("Enter");
   await stays("Reading a file or fact");
