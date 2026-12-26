@@ -16,6 +16,8 @@ public final class HomeServer: Sendable {
     let signIns = SignInGuard()
     let imports = ImportDesk()
     let modelTests = ModelTestDesk()
+    let pulse = SchedulerPulse()
+    let started = Date()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
@@ -25,7 +27,7 @@ public final class HomeServer: Sendable {
     private let presenceKey: SymmetricKey
     let folder: URL
     private let mainKey: Data
-    private let build: String
+    let build: String
     private let port: Int
     /// Held for as long as this object lives.
     private let lock: FolderLock?
@@ -111,6 +113,7 @@ public final class HomeServer: Sendable {
         addChatActions(to: router)
         addKnowledge(to: router)
         addDigests(to: router)
+        addDiagnostics(to: router)
         return router
     }
 

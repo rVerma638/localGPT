@@ -223,15 +223,21 @@ extension HomeStore {
         try db.locked { try db.transaction { try save(digest, for: person, schedule: nil, due: now, now: now, result) } }
     }
 
+    /// The ones that can run, with their people. Call it inside `locked`.
+    private func waitingSchedules() throws -> [(DigestSchedule, UUID)] {
+        try db.rows("""
+        SELECT \(Self.scheduleColumns), d.account_id FROM schedule s JOIN digest d ON d.id = s.digest_id
+        JOIN account a ON a.id = d.account_id WHERE s.state = 'active' AND a.status = 'active' AND a.role != 'child'
+        """) { (try Self.schedule($0), try $0.uuid(7)) }
+    }
+
+    /// Call it inside `locked`.
+    func activeSchedules() throws -> [DigestSchedule] { try waitingSchedules().map(\.0) }
+
     /// Runs what is due. The result and the schedule's place are saved in one step, so stopping the server at any
     /// point leaves a run either finished once or still to do.
     func runDue(now: Date = Date()) throws {
-        let waiting = try db.locked {
-            try db.rows("""
-            SELECT \(Self.scheduleColumns), d.account_id FROM schedule s JOIN digest d ON d.id = s.digest_id
-            JOIN account a ON a.id = d.account_id WHERE s.state = 'active' AND a.status = 'active' AND a.role != 'child'
-            """) { (try Self.schedule($0), try $0.uuid(7)) }
-        }
+        let waiting = try db.locked { try waitingSchedules() }
         for (schedule, person) in waiting {
             guard let due = schedule.next(now: now) else {
                 // Only a single run can have nothing left. It passed while Home was off.

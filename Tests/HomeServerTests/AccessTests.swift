@@ -66,7 +66,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
-        Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"])
+        Route(.owner, .get, "/api/diagnostics"), Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"])
     ]
 
     func testEveryAddressIsListed() throws {

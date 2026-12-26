@@ -332,7 +332,7 @@ private func flush(_ item: URL) throws {
 extension HomeStore {
     /// Exists only from the moment a restore is decided until all its files are in place.
     static let decided = "restore-decided"
-    private static let aside = "set-aside-"
+    static let aside = "set-aside-"
     static let unfinishedRestore = HomeError.busy("The backup is fine, but putting it in place was interrupted. Quit localGPT Home and open it again to finish.")
 
     static func isRestoreDecided(in folder: URL) -> Bool {
