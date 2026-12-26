@@ -130,7 +130,9 @@ enum PastVersions {
         INSERT INTO digest VALUES ('\(digest)', '\(kim)', 'Week', '[]');
         INSERT INTO schedule VALUES ('\(schedule)', '\(digest)', '{"daily":{"hour":8,"minute":0,"zoneID":"UTC"}}', 1767268800, 1767268800, 'stopped');
         INSERT INTO run VALUES (1, '\(kim)', '\(schedule)', 'Week', 1767268800, 1767268801, '[]', '[]', '');
-        """, obstacle: ("CREATE INDEX run_person ON setting(name)", "DROP INDEX run_person"))
+        """, obstacle: ("CREATE INDEX run_person ON setting(name)", "DROP INDEX run_person")),
+        // Only the number changes. Chat files moved to their version 3.
+        Step(sql: "PRAGMA user_version = 7;")
     ]
 
     static let chats: [Step] = [
@@ -157,7 +159,12 @@ enum PastVersions {
         ALTER TABLE chat ADD COLUMN files TEXT NOT NULL DEFAULT '[]';
         ALTER TABLE message ADD COLUMN citations TEXT NOT NULL DEFAULT '';
         PRAGMA user_version = 2;
-        """, obstacle: ("ALTER TABLE message ADD COLUMN citations TEXT", "ALTER TABLE message DROP COLUMN citations"))
+        """, obstacle: ("ALTER TABLE message ADD COLUMN citations TEXT", "ALTER TABLE message DROP COLUMN citations")),
+        Step(sql: """
+        ALTER TABLE chat ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE chat ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version = 3;
+        """, rows: "UPDATE chat SET pinned = 1;", obstacle: ("ALTER TABLE chat ADD COLUMN archived INTEGER", "ALTER TABLE chat DROP COLUMN archived"))
     ]
 }
 
@@ -369,7 +376,7 @@ final class MigrationTests: HomeTestCase {
             let old = subfolder("backup \(past)"), new = subfolder("new \(past)")
             try make(home, version: past, in: old)
             // Chat files moved to their version 2 together with version 5 of the accounts file.
-            try make(chats, version: past < 5 ? 1 : 2, in: old)
+            try make(chats, version: past < 5 ? 1 : past < 7 ? 2 : 3, in: old)
             var bytes = Data(), listed: [BackupFormat.Contents.File] = []
             for name in [chats.file, home.file] {
                 let file = old.appendingPathComponent(name)
