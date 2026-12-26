@@ -171,7 +171,14 @@ enum PastVersions {
         CREATE INDEX usage_task ON usage(account_id, task_id, at);
         PRAGMA user_version = 11;
         """, rows: "UPDATE usage SET task_id = 'made up' WHERE id = 1;",
-             obstacle: ("CREATE INDEX usage_task ON setting(name)", "DROP INDEX usage_task"))
+             obstacle: ("CREATE INDEX usage_task ON setting(name)", "DROP INDEX usage_task")),
+        Step(sql: """
+        CREATE TABLE approval(
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+            scope TEXT NOT NULL, given INTEGER NOT NULL, expires INTEGER NOT NULL
+        );
+        PRAGMA user_version = 12;
+        """, obstacle: ("CREATE TABLE approval(x)", "DROP TABLE approval"))
     ]
 
     static let chats: [Step] = [

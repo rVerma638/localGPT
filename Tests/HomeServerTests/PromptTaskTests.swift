@@ -28,6 +28,7 @@ final class PromptTaskTests: HomeTestCase {
             let kim = Browser(owner.client)
             try await kim.join(try await owner.invite("Kim"))
             try await kim.call(.post, "/api/tasks", self.form(provider))
+            try await kim.approveTasks()
             let id = try XCTUnwrap(try server.store.account(named: "Kim")?.account.id)
             try await body(owner, kim, server, fake, provider, id)
         }
@@ -143,6 +144,7 @@ final class PromptTaskTests: HomeTestCase {
             let file = try XCTUnwrap(files["Week.txt"])
             try await owner.call(.post, "/api/tasks", self.form(provider, ["files": [file]]), expect: 404)
             try await kim.call(.post, "/api/tasks", self.form(provider, ["prompt": "When is the picnic?", "files": [file]]))
+            try await kim.approveTasks()
             try await kim.call(.delete, "/api/files/\(file)")
             try await server.runDueTasks(now: self.at(1))
             runs = try server.store.taskRuns(of: id)

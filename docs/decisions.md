@@ -2,6 +2,21 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 029 · Approval for tasks
+
+**26 December 2026 · [#50](https://github.com/rVerma638/localGPT/issues/50), on a branch.** Completes the conditions in ADR 026. Tasks still stay turned off in every build, until the owner decides to turn them on and the page can show them.
+
+- **No yes, no sending.** A new task isn't approved. Its person approves it separately, for 1 to 90 days, and can take that back at any time. Nobody else can, the owner included.
+- **A yes covers one exact task:** its question, provider, model, files with their contents, times, missed-run choice and limits. If any of that changes, the yes no longer counts. Its name isn't part of it.
+- **The page sends back what it showed.** The list gives each task a `scope`, and approving needs the same one. Someone can't approve a version they didn't see.
+- **Checked last.** Access, the task, its model, the approval and the limits are read again right before each run is sent. A yes replaces none of the other checks.
+- **A run without a yes is skipped and says why.** The task stays on, so approving is all it takes.
+- **A restored home has no approvals.**
+
+The home's shared instructions are sent with every question and aren't part of the approval. An admin can change them.
+
+home.v1.db moves to version 12, one way.
+
 ## ADR 028 · Limits for tasks
 
 **26 December 2026 · [#43](https://github.com/rVerma638/localGPT/issues/43), on a branch.** Adds to ADR 017 and ADR 026. Tasks stay turned off until approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) is connected.
