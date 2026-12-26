@@ -4,7 +4,8 @@ import XCTest
 
 /// A task sends nothing without a yes to exactly what it is. The provider is made up and counts what reaches it.
 final class TaskApprovalTests: HomeTestCase {
-    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600)
+    /// A full hour that is at least an hour away. XCTest makes this object long before the test runs, so the next one could be over by then.
+    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600 + 3600)
 
     private func at(day: Int) -> Date { hour.addingTimeInterval(Double(day) * 86_400) }
 
