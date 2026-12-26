@@ -67,6 +67,9 @@ public struct KnowledgeMatch: Identifiable, Codable, Equatable, Sendable {
     public let line: Int
     public var id: String { "\(sourceID):\(line)" }
 
+    /// The same line in a copy of the source that has another ID.
+    package func moved(to source: UUID) -> KnowledgeMatch { KnowledgeMatch(sourceID: source, fingerprint: fingerprint, line: line) }
+
     public func resolve(in sources: [KnowledgeSource], scope: Set<UUID>) -> String? {
         guard scope.contains(sourceID), let source = sources.first(where: {
             $0.id == sourceID && $0.fingerprint == fingerprint

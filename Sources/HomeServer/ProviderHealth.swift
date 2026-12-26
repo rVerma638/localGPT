@@ -92,12 +92,12 @@ extension HomeStore {
     private static func preferenceName(_ person: UUID) -> String { "model/" + person.uuidString }
 
     /// Call it inside `locked`.
-    private func saved<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
+    func saved<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
         try setting(name).flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
     }
 
     /// Call it inside `locked`.
-    private func save(_ value: some Encodable, _ name: String) throws {
+    func save(_ value: some Encodable, _ name: String) throws {
         try set(name, to: String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
     }
 

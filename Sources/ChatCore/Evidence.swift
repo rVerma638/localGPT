@@ -10,6 +10,15 @@ public struct Reference: Codable, Hashable, Identifiable, Sendable {
     public var id: Int { number }
     public var marker: String { "S\(number)" }
 
+    /// The same place in a copy of the source that has another ID.
+    package func moved(to source: UUID) -> Reference {
+        Reference(number: number, sourceID: source, ordinal: ordinal, title: title, place: place)
+    }
+
+    private init(number: Int, sourceID: UUID, ordinal: Int, title: String, place: Place) {
+        (self.number, self.sourceID, self.ordinal, self.title, self.place) = (number, sourceID, ordinal, title, place)
+    }
+
     init(number: Int, passage: Passage) {
         self.number = number
         sourceID = passage.sourceID

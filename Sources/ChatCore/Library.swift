@@ -219,6 +219,23 @@ public final class Library: Sendable {
         }
     }
 
+    /// Copies a source from another library under a new ID, with the same passages, so that citations still fit. Adds
+    /// nothing when that ID is here already. Its bytes are read back and compared before the copy is kept.
+    package func copy(_ id: UUID, from other: Library, as new: UUID) throws {
+        guard let entry = try other.entries().first(where: { $0.id == id }) else { throw LibraryError.missing }
+        let bytes = try other.original(of: id)
+        let passages = try other.passages(of: id).map { PassageDraft(place: $0.place, heading: $0.heading, text: $0.text) }
+        try db.locked {
+            try db.transaction {
+                guard try db.rows("SELECT 1 FROM source WHERE id = ?", [.text(new.uuidString)], read: { _ in true }).isEmpty else { return }
+                try insert(id: new, kind: entry.kind, title: entry.title, fingerprint: entry.fingerprint, bytes: bytes,
+                           length: entry.length, unread: entry.unreadPages, passages: passages, position: nil)
+                let saved = try db.rows("SELECT bytes FROM original WHERE source_id = ?", [.text(new.uuidString)]) { $0.data(0) }
+                guard saved == [bytes] else { throw LibraryError.unreadable }
+            }
+        }
+    }
+
     public func original(of id: UUID) throws -> Data {
         try db.locked {
             guard let bytes = try db.rows("SELECT bytes FROM original WHERE source_id = ?", [.text(id.uuidString)],

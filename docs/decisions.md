@@ -2,6 +2,24 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 037 · Importing localGPT.app's data
+
+**26 December 2026 · [#48](https://github.com/rVerma638/localGPT/issues/48), on a branch.** Completes the first part of ADR 022. No one can start it yet: neither app names a source, so only tests with invented data reach it. The real app still needs a way to get the owner's permission.
+
+- **Into the owner's own account,** by the owner alone. Nobody else sees what comes in.
+- **Chosen by the owner.** Chats, files, facts and digests can be picked one by one, and all come by default. The files of a chosen chat or digest come along.
+- **Running it again adds nothing twice.** Each thing gets an ID worked out from its old one and the person. What is there is left as it is, also when it was renamed or corrected in Home. The rules for "the same" are those of the preview. Something deleted in Home comes back unless it is left out.
+- **An interruption is completed by the next run.** Files, chats and the rest are in three databases, so they can't be saved in one step. Each one is saved whole, files first.
+- **Citations keep their place,** because each file brings the passages it was split into. Every copied file is compared with the original.
+- **Dates.** The app kept none for its chats. They stand together, in their order, at the time it last saved.
+- **Providers.** A chat goes to Home's OpenAI or NVIDIA provider. Without one it can only be read. Adding the provider and importing again settles that. Keys never come along.
+- **Unanswered questions** are kept, marked as such and never sent.
+- **Schedules arrive paused and stay so,** because localGPT.app may still run them. Turning one on is refused until the handoff ([#52](https://github.com/rVerma638/localGPT/issues/52)). Stopped ones stay stopped.
+- **Shared instructions only when asked for,** because they apply to everyone.
+- **No room.** If the files don't fit, nothing is added. Digests, schedules and results beyond Home's limits are left out and counted, older ones first.
+
+`POST /api/migration/contents` lists what can be chosen, with titles. `POST /api/migration/import` takes `{chats?, files?, facts?, digests?, schedules?, instructions?}`, the first four as lists of IDs, and answers `{parts: [{kind, chosen, added, present, left}], unmatched, instructions}`. There is no undo, so the page should offer a backup first. No database version changes.
+
 ## ADR 022 · Reading localGPT.app's data
 
 **26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.

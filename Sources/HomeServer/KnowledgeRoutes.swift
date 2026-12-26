@@ -44,7 +44,7 @@ struct FileView: Encodable {
 extension HomeServer {
     static let fileLimit = 50 * 1024 * 1024
     static let libraryLimit = 1024 * 1024 * 1024
-    private static let fileCount = 2000
+    static let fileCount = 2000
     private static let removed = HomeError.missing("This file or fact has been removed.")
     static let lost = HomeError.missing("A file or fact in this chat was removed, so nothing was sent. Start a new chat to continue.")
 
