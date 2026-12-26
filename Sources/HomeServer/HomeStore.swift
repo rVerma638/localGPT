@@ -57,7 +57,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 12
+    private static let version = 13
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -75,6 +75,7 @@ final class HomeStore: @unchecked Sendable {
                                                 attributes: [.posixPermissions: 0o700])
         db = try Self.open(folder.appendingPathComponent(Self.file), key: mainKey, purpose: "home")
         try migrate()
+        try clearDeletedProjects()
     }
 
     static let file = "home.v1.db"
@@ -237,6 +238,27 @@ final class HomeStore: @unchecked Sendable {
                         scope TEXT NOT NULL, given INTEGER NOT NULL, expires INTEGER NOT NULL
                     );
                     PRAGMA user_version = 12;
+                    """)
+                }
+            }
+            if current < 13 {
+                try db.transaction {
+                    // Which project a chat belongs to is kept here and not with the chat, beside who may read it.
+                    try db.execute("""
+                    CREATE TABLE project(
+                        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE project_member(
+                        project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+                        account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                        manager INTEGER NOT NULL, PRIMARY KEY(project_id, account_id)
+                    );
+                    CREATE TABLE project_chat(
+                        chat_id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+                        account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE
+                    );
+                    CREATE INDEX project_chat_person ON project_chat(account_id);
+                    PRAGMA user_version = 13;
                     """)
                 }
             }
@@ -496,7 +518,14 @@ final class HomeStore: @unchecked Sendable {
     func opening<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
 
     /// One shared connection per person, so a reply that is still arriving and a page load never collide.
-    func chats(of account: Account) throws -> ChatStore { try opening { try openChats(of: account.id) } }
+    /// What this returns shows only the chats that the person may read now, so get it anew for every request.
+    /// A chat that starts from it belongs to `project`, if there is one.
+    func chats(of account: Account, startingIn project: UUID? = nil) throws -> ChatStore {
+        let chats = try opening { try openChats(of: account.id) }
+        let (projects, hidden) = try projectChats(of: account.id)
+        return ChatStore(chats, projects: projects, hidden: hidden,
+                         starting: project.map { project in (project, { try self.link($0, to: project, for: account.id) }) })
+    }
 
     /// Call it inside `opening`.
     func openChats(of person: UUID) throws -> ChatStore {

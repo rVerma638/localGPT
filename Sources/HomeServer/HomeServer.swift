@@ -121,6 +121,7 @@ public final class HomeServer: Sendable {
         addChats(to: router)
         addChatActions(to: router)
         addKnowledge(to: router)
+        addProjects(to: router)
         addDigests(to: router)
         addPromptTasks(to: router)
         return router
@@ -503,7 +504,7 @@ public final class HomeServer: Sendable {
             let standing = chat.demo ? nil : ModelStanding(try self.store.models(of: chat.providerID).first { $0.id == chat.model })
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
                                           available: chat.demo || model != nil, notFound: model?.trial == .notFound, standing: standing,
-                                          files: try self.files(chat.files, for: try self.account(request))))
+                                          files: try self.files(chat.files, for: try self.account(request), project: chat.project)))
         }
         router.delete("/api/chats/:id") { request, context in
             let chats = try self.store.chats(of: try self.account(request))
@@ -522,6 +523,8 @@ public final class HomeServer: Sendable {
             let text: String
             let timeZone: String?
             let files: [UUID]?
+            /// Starts the chat in this project. A chat stays where it started.
+            let project: UUID?
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
@@ -529,9 +532,11 @@ public final class HomeServer: Sendable {
             let text = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw HomeError.invalid("Write a message first.") }
             guard text.utf8.count <= 200_000 else { throw HomeError.invalid("This message is too long to send.") }
-            let chats = try self.store.chats(of: account)
+            let chats = try self.store.chats(of: account, startingIn: form.project)
             // A chat keeps the provider and model it started with.
             let chat = try form.chat.map(chats.chat)
+            let project = chat == nil ? form.project : chat?.project
+            if let project { try self.store.checkMember(account.id, of: project) }
             guard let provider = chat?.providerID ?? form.provider, let model = chat?.model ?? form.model else {
                 throw HomeError.invalid("Choose a model first.")
             }
@@ -542,6 +547,7 @@ public final class HomeServer: Sendable {
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     checkAccess: {
                         guard try self.account(request).role.canChat else { throw HomeError.childChat }
+                        if let project { try self.store.checkMember(account.id, of: project) }
                     }))
             }
             guard let (chosen, choice) = try self.usable(provider, model) else {
@@ -553,8 +559,8 @@ public final class HomeServer: Sendable {
             do {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
-                    about: files.isEmpty ? nil : try self.question(about: files, for: account), client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    bill: self.bill(request, account, provider: chosen, model: choice.id),
+                    about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
+                    bill: self.bill(request, account, provider: chosen, model: choice.id, project: project),
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) }))
             } catch let failure as ProviderFailure {
                 throw HomeError.invalid(failure.localizedDescription)
@@ -571,7 +577,9 @@ public final class HomeServer: Sendable {
             return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init { writer in
                 for await event in events {
                     // The reply goes on for the person's other browsers, but not for one that was signed out.
-                    guard (try? self.account(request)) != nil else { break }
+                    guard let person = try? self.account(request) else { break }
+                    // Nor for one whose person was removed from the project.
+                    if let project = chat.project, (try? self.store.checkMember(person.id, of: project)) == nil { break }
                     let line = try JSONEncoder().encode(Update(event))
                     try await writer.write(ByteBuffer(string: "data: " + String(decoding: line, as: UTF8.self) + "\n\n"))
                 }

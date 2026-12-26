@@ -21,6 +21,8 @@ struct ChatSummary: Codable, Equatable {
     var archived = false
     /// Home wrote its replies from a script. No provider or model took part.
     var demo = false
+    /// Its files are this project's. Nil for every other chat.
+    var project: UUID?
 }
 
 struct ChatMessage: Codable, Equatable {
@@ -47,9 +49,19 @@ final class ChatStore: Sendable {
     static let isArchived = HomeError.busy("This chat is archived. Restore it to continue.")
 
     let db: CipherDatabase
+    /// The project of each chat that has one, and the chats of projects this person was removed from. Hidden chats are
+    /// kept, and nothing here reads or changes them.
+    private let projects: [UUID: UUID]
+    private let hidden: Set<UUID>
+    private let starting: (project: UUID, link: @Sendable (UUID) throws -> Void)?
+
+    /// The same chats as one person may see them now.
+    init(_ store: ChatStore, projects: [UUID: UUID], hidden: Set<UUID>, starting: (project: UUID, link: @Sendable (UUID) throws -> Void)?) {
+        (db, self.projects, self.hidden, self.starting) = (store.db, projects, hidden, starting)
+    }
 
     init(_ db: CipherDatabase) throws {
-        self.db = db
+        (self.db, projects, hidden, starting) = (db, [:], [], nil)
         try db.locked {
             let current = try db.rows("PRAGMA user_version") { $0.int(0) }.first ?? 0
             guard current <= Self.version else { throw LibraryError.newer }
@@ -108,20 +120,32 @@ final class ChatStore: Sendable {
 
     /// Call it inside `locked`.
     func allChats() throws -> [ChatSummary] {
-        try db.rows("SELECT \(Self.columns) FROM chat ORDER BY updated DESC, rowid DESC", read: Self.summary)
+        try db.rows("SELECT \(Self.columns) FROM chat ORDER BY updated DESC, rowid DESC", read: Self.summary).filter { !hidden.contains($0.id) }.map(placed)
+    }
+
+    private func placed(_ chat: ChatSummary) -> ChatSummary {
+        var chat = chat
+        chat.project = projects[chat.id]
+        return chat
+    }
+
+    private func checkVisible(_ chat: UUID) throws {
+        guard !hidden.contains(chat) else { throw Self.missing }
     }
 
     func chat(_ id: UUID) throws -> ChatSummary { try db.locked { try summary(of: id) } }
 
     /// Call it inside `locked`.
     func summary(of id: UUID) throws -> ChatSummary {
+        try checkVisible(id)
         guard let found = try db.rows("SELECT \(Self.columns) FROM chat WHERE id = ?", [.text(id.uuidString)],
                                       read: Self.summary).first else { throw Self.missing }
-        return found
+        return placed(found)
     }
 
     func messages(in chat: UUID) throws -> [ChatMessage] {
-        try db.locked {
+        try checkVisible(chat)
+        return try db.locked {
             try db.rows("SELECT id, role, text, state, note, citations, input_tokens, output_tokens FROM message WHERE chat_id = ? ORDER BY id",
                         [.text(chat.uuidString)]) {
                 guard let state = ChatMessage.State(rawValue: $0.text(3)) else { throw HomeError.storage }
@@ -148,7 +172,9 @@ final class ChatStore: Sendable {
     func create(provider: UUID, named name: String, model: String, prompt: String, files: [UUID] = []) throws -> ChatSummary {
         let title = String(prompt.prefix(64)).replacingOccurrences(of: "\n", with: " ")
         let chat = ChatSummary(id: UUID(), title: title, providerID: provider, providerName: name,
-                               model: model, updated: Date(), files: files, demo: provider == Demo.id)
+                               model: model, updated: Date(), files: files, demo: provider == Demo.id, project: starting?.project)
+        // First, so a chat of a project never exists without its rule. It fails for someone who was just removed.
+        try starting?.link(chat.id)
         try db.locked {
             try db.execute("INSERT INTO chat(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
                            [.text(chat.id.uuidString), .text(title), .text(provider.uuidString), .text(name),
@@ -164,6 +190,7 @@ final class ChatStore: Sendable {
 
     /// Saves the question and an empty reply before anything is sent. Returns the reply's ID.
     func begin(_ prompt: String, in chat: UUID, citations: [Citation]? = nil) throws -> Int {
+        try checkVisible(chat)
         let now = Int(Date().timeIntervalSince1970)
         return try db.locked {
             try db.transaction {
@@ -199,6 +226,7 @@ final class ChatStore: Sendable {
     }
 
     func delete(_ chat: UUID) throws {
+        try checkVisible(chat)
         try db.locked {
             try db.execute("DELETE FROM chat WHERE id = ?", [.text(chat.uuidString)])
             guard db.changes == 1 else { throw Self.missing }
