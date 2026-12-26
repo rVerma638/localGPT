@@ -1,0 +1,157 @@
+import ChatCore
+import Foundation
+import Hummingbird
+
+/// Questions that Home asks by itself. Off in every build until spending limits for tasks and approval are connected.
+extension HomeServer {
+    private static let notYet = HomeError.busy("Scheduled questions aren’t available in this version of localGPT Home.")
+
+    private struct TaskView: Encodable {
+        let id: UUID
+        let name: String
+        let prompt: String
+        let providerID: UUID
+        let provider: String
+        let model: String
+        let standing: ModelStanding
+        let files: [UUID]
+        let timing: Timing
+        let state: DigestSchedule.State
+        let next: Date?
+    }
+
+    private struct RunView: Encodable {
+        let id: Int
+        let name: String
+        let due: Date
+        let started: Date
+        /// Nil when nothing was sent, or when its chat was deleted.
+        let chat: UUID?
+        /// How the answer ended. Nil without a chat.
+        let state: ChatMessage.State?
+        let problem: String
+    }
+
+    private struct TasksView: Encodable {
+        let available: Bool
+        let tasks: [TaskView]
+        let runs: [RunView]
+    }
+
+    private func tasksView(_ person: Account, now: Date = Date()) throws -> Response {
+        let chats = try store.chats(of: person)
+        let known = Set(try chats.chats().map(\.id))
+        return try Self.json(TasksView(
+            available: runsPromptTasks,
+            tasks: try store.tasks(of: person.id).map { task in
+                TaskView(id: task.id, name: task.name, prompt: task.prompt, providerID: task.choice.provider, provider: task.provider,
+                         model: task.choice.model, standing: try standing(task.choice), files: task.files, timing: Timing(task.timing),
+                         state: task.state, next: task.next(now: now))
+            },
+            runs: try store.taskRuns(of: person.id).prefix(30).map { run in
+                let chat = run.chat.flatMap { known.contains($0) ? $0 : nil }
+                return RunView(id: run.id, name: run.name, due: run.due, started: run.started, chat: chat,
+                               state: try chat.flatMap { try chats.messages(in: $0).first { $0.role == "assistant" }?.state }, problem: run.problem)
+            }))
+    }
+
+    private func standing(_ choice: ModelChoice) throws -> ModelStanding {
+        ModelStanding(try store.models(of: choice.provider).first { $0.id == choice.model })
+    }
+
+    /// Nobody is watching when a task runs, so its model must have answered here before. No other model is tried.
+    private func proven(_ choice: ModelChoice) throws -> (Provider, ProviderModel) {
+        let known = try standing(choice)
+        guard known == .working, let found = try usable(choice.provider, choice.model) else {
+            switch known {
+            case .removed: throw HomeError.missing("The model or its provider was removed, so nothing was sent. Make a new task with another model.")
+            case .off: throw HomeError.missing("The model is turned off in this home, so nothing was sent.")
+            default: throw HomeError.invalid("The model hasn’t answered in this home, or didn’t work last time, so nothing was sent. Try it in a chat first.")
+            }
+        }
+        return found
+    }
+
+    /// Sends what is due. A run becomes a new chat of its person, so it can be read, stopped and continued like any other.
+    func runDueTasks(now: Date = Date()) async throws {
+        guard runsPromptTasks else { return }
+        for (task, person, due) in try store.dueTasks(now: now) {
+            // One person's trouble must not hold up the others.
+            guard let run = try? store.claim(task, for: person, due: due, now: now) else { continue }
+            do {
+                let chat = try await send(task, for: person, now: now)
+                try? store.taskSent(run, chat: chat)
+            } catch {
+                // It failed before anything was sent.
+                let problem = (error as? LocalizedError)?.errorDescription ?? HomeError.storage.localizedDescription
+                switch error as? HomeError {
+                case ReplyCenter.full: try? store.release(run, of: task, due: due)
+                // The next month settles this one by itself.
+                case .monthlyLimit: try? store.taskBlocked(run, of: task, problem, stops: false)
+                default: try? store.taskBlocked(run, of: task, problem, stops: true)
+                }
+            }
+        }
+    }
+
+    private func send(_ task: PromptTask, for person: UUID, now: Date) async throws -> UUID {
+        let store = self.store
+        let account = try store.db.locked { try store.active(person) }
+        let (provider, model) = try proven(task.choice)
+        let zone = TimeZone(identifier: task.timing.zoneID) ?? .current
+        let instructions = ChatInstructions.forSend(text: try store.instructions(), at: now, in: zone)
+        let bill = ReplyBill(reserve: { bytes, output in
+            // The last moment before sending, on the actor that also stops a person's replies.
+            try store.checkStillWanted(task, for: person)
+            _ = try self.proven(task.choice)
+            return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output)
+        }, settle: { try? store.settle($0, $1) })
+        return try await replies.start(person: person, store: try store.chats(of: account), chat: nil, prompt: task.prompt,
+                                       about: task.files.isEmpty ? nil : try question(about: task.files, for: account),
+                                       client: ProviderClient(provider: provider), model: model, instructions: instructions, bill: bill,
+                                       onSign: { try? store.record($0, for: model.id, of: provider) }).id
+    }
+
+    func addPromptTasks(to router: Router<BasicRequestContext>) {
+        router.get("/api/tasks") { request, _ in try self.tasksView(try self.reader(request)) }
+
+        struct Form: Decodable {
+            let name: String
+            let prompt: String
+            let provider: UUID
+            let model: String
+            let files: [UUID]?
+            let when: TimingForm
+        }
+        router.post("/api/tasks") { request, _ in
+            guard self.runsPromptTasks else { throw Self.notYet }
+            let form = try await Self.body(Form.self, request)
+            let person = try self.reader(request), now = Date()
+            let name = try ProviderRules.name(form.name), prompt = form.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else { throw HomeError.invalid("Write what to ask first.") }
+            guard prompt.utf8.count <= HomeStore.promptLimit else { throw HomeError.invalid("This is too long for a task.") }
+            let (provider, model) = try self.proven(ModelChoice(provider: form.provider, model: form.model))
+            let files = form.files ?? []
+            guard Set(files).count == files.count, try self.files(files, for: person).count == files.count else {
+                throw HomeError.missing("One of these files can’t be used. Reload the page and choose again.")
+            }
+            try self.store.addTask(name, prompt: prompt, provider: provider, model: model.id, files: files,
+                                   timing: try form.when.value.timing(now: now), for: person.id, now: now)
+            return try self.tasksView(person)
+        }
+
+        struct Change: Decodable { let active: Bool }
+        router.patch("/api/tasks/:id") { request, context in
+            let form = try await Self.body(Change.self, request)
+            guard self.runsPromptTasks || !form.active else { throw Self.notYet }
+            let person = try self.reader(request)
+            try self.store.setTask(try Self.id(context), active: form.active, of: person.id)
+            return try self.tasksView(person)
+        }
+        router.delete("/api/tasks/:id") { request, context in
+            let person = try self.reader(request)
+            try self.store.deleteTask(try Self.id(context), of: person.id)
+            return try self.tasksView(person)
+        }
+    }
+}
