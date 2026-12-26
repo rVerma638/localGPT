@@ -41,6 +41,9 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .delete, "/api/sessions/others"), Route(.signedIn, .get, "/api/usage"),
         Route(.signedIn, .get, "/api/models"), Route(.signedIn, .get, "/api/chats"), Route(.signedIn, .get, "/api/chats/:id"),
         Route(.signedIn, .patch, "/api/chats/:id", ["title": "Changed", "pinned": true]), Route(.signedIn, .post, "/api/chats/search", ["text": "wombat"]),
+        Route(.signedIn, .get, "/api/demo"), Route(.signedIn, .get, "/api/tasks"), Route(.signedIn, .patch, "/api/tasks/:id", ["active": false]), Route(.signedIn, .delete, "/api/tasks/:id"),
+        Route(.signedIn, .post, "/api/tasks", ["name": "Added", "prompt": "Hi", "provider": some, "model": "small",
+                                               "when": ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]]),
         Route(.owner, .get, "/api/migration"), Route(.owner, .post, "/api/migration/preview", [:]),
         Route(.signedIn, .put, "/api/folders", ["from": "Trips", "to": "Travel"]),
         Route(.signedIn, .get, "/api/templates"), Route(.signedIn, .post, "/api/templates", ["name": "Added", "text": "Added"]),
@@ -67,10 +70,14 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .post, "/api/admin/providers/:id/refresh"), Route(.admin, .post, "/api/admin/providers/:id/test", ["model": "small"]),
         Route(.admin, .put, "/api/admin/providers/:id/models", ["model": "large", "enabled": true]),
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),
+        Route(.admin, .get, "/api/admin/rates"),
+        Route(.admin, .put, "/api/admin/providers/:id/rates", ["model": "small", "rate": ["currency": "USD", "input": "1", "output": "2", "source": "made up"]]),
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
-        Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"])
+        Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"]),
+        Route(.owner, .get, "/api/backup/plan"), Route(.owner, .put, "/api/backup/plan", ["folder": "/nowhere", "every": "day", "keep": 3]),
+        Route(.owner, .delete, "/api/backup/plan"), Route(.owner, .post, "/api/backup/plan/run")
     ]
 
     func testEveryAddressIsListed() throws {
@@ -220,7 +227,7 @@ final class AccessTests: HomeTestCase {
     }
 
     func testAccessThatEndsWhileAFormArrives() async throws {
-        try await withHome { owner, server, fake, provider in
+        try await withHome(tasks: true) { owner, server, fake, provider in
             let kim = Browser(owner.client)
             try await kim.join(try await owner.invite("Kim"))
             let store = server.store
@@ -242,6 +249,7 @@ final class AccessTests: HomeTestCase {
             XCTAssertEqual(try store.library(of: person.id).entries().map(\.title), ["Kept.txt"])
             XCTAssertEqual(try store.chats(of: person).chats(), [])
             XCTAssertEqual(try store.digests(of: person.id), [])
+            XCTAssertEqual(try store.tasks(of: person.id), [])
             let sent = await fake.requests.count
             XCTAssertEqual(sent, 0)
         }

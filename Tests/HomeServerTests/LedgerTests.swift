@@ -62,18 +62,131 @@ final class LedgerTests: HomeTestCase {
         }
     }
 
-    func testLimitsStartAgainEachMonthAndCoverMessagesInFlight() throws {
+    private func home() throws -> (store: HomeStore, person: UUID) {
         let store = try HomeStore(folder: folder, key: key)
-        let owner = try store.createOwner(name: "Sam", password: PasswordHash("correct horse battery"))
-        try store.setLimit(100, of: owner.id, by: owner.id)
-        let now = Date()
-        _ = try store.reserve(for: owner.id, provider: provider, model: "small", bytes: 180, now: now)
-        // The first has not finished, and the two together would be over.
-        XCTAssertThrowsError(try store.reserve(for: owner.id, provider: provider, model: "small", bytes: 180, now: now)) {
-            XCTAssertEqual($0 as? HomeError, .monthlyLimit)
+        return (store, try store.createOwner(name: "Sam", password: PasswordHash("correct horse battery")).id)
+    }
+
+    func testLimitsStartAgainEachMonth() throws {
+        let (store, person) = try home()
+        try store.setLimit(1000, of: person, by: person)
+        let next = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: HomeStore.month(of: Date())))
+        let last = next.addingTimeInterval(-1)
+        func ask(_ now: Date) throws -> ReplyBill.Booking {
+            try store.reserve(for: person, provider: provider, model: "small", bytes: 180, output: 900, now: now)
         }
-        let next = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: HomeStore.month(of: now)))
-        XCTAssertNoThrow(try store.reserve(for: owner.id, provider: provider, model: "small", bytes: 180, now: next))
+        let late = try ask(last)
+        XCTAssertEqual(late.output, 900)
+        // The first has not finished, and the two together could be over.
+        XCTAssertThrowsError(try ask(last)) { XCTAssertEqual($0 as? HomeError, .monthlyLimit) }
+        let early = try ask(next)
+        XCTAssertEqual(early.output, 900)
+        // A reply counts in the month its question was sent, also when it ends in the next.
+        try store.settle(late.entry, .served(TokenUsage(input: 70, output: 500), bytes: 9, .complete))
+        XCTAssertEqual(try store.usage(of: person, now: next).used, Usage(messages: 1, input: 60, held: 900))
+        try store.settle(early.entry, .served(TokenUsage(input: 70, output: 10), bytes: 9, .complete))
+        XCTAssertEqual(try store.usage(of: person, now: next).used, Usage(messages: 1, input: 70, output: 10))
+    }
+
+    func testRepliesAtTheSameMomentShareWhatIsLeft() throws {
+        let (store, person) = try home()
+        let other = try HomeStore(folder: folder, key: key)
+        try store.setLimit(3000, of: person, by: person)
+        let kept = Bookings()
+        DispatchQueue.concurrentPerform(iterations: 24) { number in
+            if let booking = try? (number % 2 == 0 ? store : other).reserve(for: person, provider: provider, model: "small", bytes: 300, output: 1000) {
+                kept.add(booking)
+            }
+        }
+        // 100 for each question. Two whole replies fit, and a third is asked to be shorter.
+        XCTAssertEqual(kept.all.map(\.output).sorted(), [700, 1000, 1000])
+        XCTAssertEqual(try store.usage(of: person).used.total, 3000)
+        // Whatever the providers do within that, the limit holds, and what wasn't used is there again.
+        for booking in kept.all { try store.settle(booking.entry, .served(TokenUsage(input: 100, output: 50), bytes: 9, .complete)) }
+        XCTAssertEqual(try store.usage(of: person).used, Usage(messages: 3, input: 300, output: 150))
+        XCTAssertEqual(try store.reserve(for: person, provider: provider, model: "small", bytes: 300, output: 9000).output, 2450)
+    }
+
+    func testEachEndingIsCounted() throws {
+        let (store, person) = try home()
+        func used(_ outcome: ReplyBill.Outcome) throws -> Usage {
+            try store.db.locked { try store.db.execute("DELETE FROM usage") }
+            let booking = try store.reserve(for: person, provider: provider, model: "small", bytes: 300, output: 1000)
+            try store.settle(booking.entry, outcome)
+            return try store.usage(of: person).used
+        }
+        let none = TokenUsage(), counts = TokenUsage(input: 90, output: 40)
+        XCTAssertEqual(try used(.notServed), Usage())
+        XCTAssertEqual(try used(.served(counts, bytes: 30, .complete)), Usage(messages: 1, input: 90, output: 40))
+        XCTAssertEqual(try used(.served(counts, bytes: 30, .atLimit)), Usage(messages: 1, input: 90, output: 40))
+        // No count: a whole reply is known by its text, and one cut at the limit used all of it.
+        XCTAssertEqual(try used(.served(none, bytes: 30, .complete)), Usage(messages: 1, input: 100, output: 10))
+        XCTAssertEqual(try used(.served(none, bytes: 30, .atLimit)), Usage(messages: 1, input: 100, output: 1000))
+        // Broken off: what arrived is shown, and the rest of the booking still counts.
+        XCTAssertEqual(try used(.served(none, bytes: 30, .brokenOff)), Usage(messages: 1, input: 100, output: 10, held: 990))
+        XCTAssertEqual(try used(.served(TokenUsage(input: 90, output: 1), bytes: 30, .brokenOff)), Usage(messages: 1, input: 90, output: 10, held: 990))
+        // A provider that ignores the limit is counted in full.
+        XCTAssertEqual(try used(.served(TokenUsage(input: 90, output: 5000), bytes: 30, .complete)), Usage(messages: 1, input: 90, output: 5000))
+    }
+
+    func testABookingOutlivesACrash() throws {
+        let (store, person) = try home()
+        _ = try store.reserve(for: person, provider: provider, model: "small", bytes: 300, output: 1000)
+        XCTAssertEqual(try HomeStore(folder: folder, key: key).usage(of: person).used, Usage(messages: 1, input: 100, held: 1000))
+    }
+
+    func testUsageFromAnEarlierVersionIsKept() throws {
+        let person: UUID
+        do {
+            let (store, id) = try home()
+            person = id
+            try store.db.locked {
+                try store.db.execute("ALTER TABLE usage DROP COLUMN held; ALTER TABLE usage DROP COLUMN provider_id; DROP TABLE rate; DROP TABLE task_run; DROP TABLE task; PRAGMA user_version = 7")
+                try store.db.execute("INSERT INTO usage(account_id, at, provider, model, input, output) VALUES (?, ?, 'Fake', 'small', 30, 4)",
+                                     [.text(id.uuidString), .int(Int(Date().timeIntervalSince1970))])
+            }
+        }
+        XCTAssertEqual(try HomeStore(folder: folder, key: key).usage(of: person).used, Usage(messages: 1, input: 30, output: 4))
+    }
+
+    /// Through the server, with a provider that holds its replies.
+    func testTheProviderIsAskedForNoMoreThanIsLeft() async throws {
+        try await withHome { owner, server, fake, provider in
+            let id = try XCTUnwrap(try server.store.account(named: "Sam")?.account.id)
+            func limit(_ tokens: Int) async throws { try await owner.call(.put, "/api/admin/people/\(id)/limit", ["tokens": tokens]) }
+            func asked() async throws -> [Int] {
+                try await fake.requests.map { try XCTUnwrap((JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["max_tokens"] as? Int) }
+            }
+            try await limit(10_000)
+            let first = try await owner.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"])
+            let held = try server.store.usage(of: id).used
+            XCTAssertEqual(held.held, 8192)
+            try await owner.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait too"])
+            XCTAssertEqual(try server.store.usage(of: id).used.total, 10_000)
+            // Nothing is left for a third message, or for a test of a model.
+            try await owner.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "And me"], expect: 403)
+            try await owner.call(.post, "/api/admin/providers/\(provider)/test", ["model": "small"], expect: 403)
+            let own = try await owner.object(.get, "/api/usage")
+            XCTAssertNotNil((own["used"] as? [String: Any])?["held"] as? Int)
+
+            // Stopped without a count: its whole booking still counts.
+            try await owner.call(.post, "/api/chats/\(try XCTUnwrap(first["id"] as? String))/stop", [:], expect: 204)
+            XCTAssertEqual(try server.store.usage(of: id).used.total, 10_000)
+            // Every request that was sent named its share.
+            for _ in 0..<100 where await fake.requests.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+            let shares = try await asked()
+            XCTAssertEqual(shares.max(), 8192)
+            XCTAssertLessThanOrEqual(shares.reduce(0, +), 10_000)
+            XCTAssertEqual(shares.count, 2)
+            await fake.release()
+        }
+    }
+
+    private final class Bookings: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: [ReplyBill.Booking] = []
+        var all: [ReplyBill.Booking] { lock.withLock { kept } }
+        func add(_ booking: ReplyBill.Booking) { lock.withLock { kept.append(booking) } }
     }
 
     func testWhoSeesUsageAndActivity() async throws {

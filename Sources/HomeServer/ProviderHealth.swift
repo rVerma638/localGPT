@@ -21,7 +21,7 @@ enum ProviderSign: Sendable {
         // A chat's refusal can be about what it asked, so only a test decides.
         case .testFailed(.denied): return .notFound
         // A plain rejection isn't enough. Some providers send it for a spending limit too.
-        case .testFailed(.unsupported), .testFailed(.tooLong): return .incompatible
+        case .testFailed(.unsupported), .testFailed(.tooLong), .testFailed(.format): return .incompatible
         case .failed, .testFailed: return nil
         }
     }
@@ -78,6 +78,33 @@ struct ProviderHealth: Codable, Equatable {
     /// OpenAI and Anthropic check the key before they send their list.
     func provesKey(of kind: Provider.Kind) -> Bool {
         problem != .key && (replied != nil || (kind != .compatible && connected != nil))
+    }
+}
+
+/// Whether a model can be chosen, and what is known about it. Being listed by a provider only makes it `unknown`.
+enum ModelStanding: String, Encodable {
+    /// It answered here.
+    case working
+    /// It hasn't been tried with this key.
+    case unknown
+    /// The provider didn't offer it to this account when it was last used.
+    case unavailable
+    /// A test showed that it can't take or give a plain message.
+    case unsupported
+    /// An admin turned it off, or never turned it on.
+    case off
+    /// It isn't in the provider's models any more, or the provider was removed.
+    case removed
+
+    init(_ model: ProviderModel?) {
+        guard let model else { self = .removed; return }
+        guard model.enabled else { self = .off; return }
+        switch model.trial {
+        case .untried: self = .unknown
+        case .answered: self = .working
+        case .notFound: self = .unavailable
+        case .incompatible: self = .unsupported
+        }
     }
 }
 

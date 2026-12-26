@@ -16,6 +16,7 @@ public final class HomeServer: Sendable {
     let signIns = SignInGuard()
     let imports = ImportDesk()
     let modelTests = ModelTestDesk()
+    let backups = BackupDesk()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
@@ -24,6 +25,9 @@ public final class HomeServer: Sendable {
     let setupCode: String
     private let presenceKey: SymmetricKey
     let folder: URL
+    /// Scheduled questions can spend money while nobody watches. The app has no way to turn them on until spending
+    /// limits for tasks and approval are in place. Tests turn them on against a made-up provider.
+    let runsPromptTasks: Bool
     private let mainKey: Data
     private let build: String
     private let port: Int
@@ -42,9 +46,11 @@ public final class HomeServer: Sendable {
         return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil) throws {
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
+         runsPromptTasks: Bool = false) throws {
         self.lock = lock
         self.desktop = desktop
+        self.runsPromptTasks = runsPromptTasks
         self.folder = folder
         current = CurrentStore(try HomeStore(folder: folder, key: key))
         mainKey = key
@@ -82,7 +88,11 @@ public final class HomeServer: Sendable {
     public func run(onReady: @escaping @Sendable () async -> Void) async throws {
         // Digests run here, so no browser or window needs to be open.
         let schedules = Task(priority: .utility) { await self.runSchedules() }
-        defer { schedules.cancel() }
+        let backups = Task(priority: .utility) { await self.runBackups() }
+        defer {
+            schedules.cancel()
+            backups.cancel()
+        }
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
         } catch {
@@ -108,14 +118,17 @@ public final class HomeServer: Sendable {
         addAccounts(to: router)
         addPeople(to: router)
         addLedger(to: router)
+        addRates(to: router)
         addProviders(to: router)
         addBackup(to: router)
         addMigration(to: router)
+        addBackupPlan(to: router)
         addChats(to: router)
         addChatActions(to: router)
         addTemplates(to: router)
         addKnowledge(to: router)
         addDigests(to: router)
+        addPromptTasks(to: router)
         return router
     }
 
@@ -413,6 +426,14 @@ public final class HomeServer: Sendable {
         let preferred: Bool
         /// False only for that one, when it was turned off or removed. The page says so instead of choosing another.
         let available: Bool
+        let standing: ModelStanding
+    }
+
+    private struct DemoChoice: Encodable {
+        let provider = Demo.id
+        let model = Demo.model
+        let name = Demo.name
+        let about = Demo.about
     }
 
     private struct ChatView: Encodable {
@@ -421,8 +442,18 @@ public final class HomeServer: Sendable {
         /// False when the chat's provider or model is no longer offered.
         let available: Bool
         let notFound: Bool
+        /// Nil in a demo chat, which has no model.
+        let standing: ModelStanding?
         /// The chat's files that are still there. A chat that lost one can be read but not continued.
         let files: [FileView]
+    }
+
+    /// Says why a model can't be used, and never offers another in its place.
+    private func unavailable(_ provider: UUID, _ model: String) throws -> HomeError {
+        switch ModelStanding(try store.models(of: provider).first { $0.id == model }) {
+        case .removed: return .missing("This model or its provider was removed from this home. Start a new chat and choose another model.")
+        default: return .missing("This model is turned off in this home. An admin can turn it on in Providers and models, or you can start a new chat with another one.")
+        }
     }
 
     func usable(_ provider: UUID, _ model: String) throws -> (Provider, ProviderModel)? {
@@ -441,23 +472,29 @@ public final class HomeServer: Sendable {
                 for model in try self.store.models(of: provider.id) {
                     let isPreferred = preferred == ModelChoice(provider: provider.id, model: model.id)
                     let choice = Choice(providerID: provider.id, provider: provider.name, model: model.id, label: model.label,
-                                        trial: model.trial, preferred: isPreferred, available: model.enabled)
+                                        trial: model.trial, preferred: isPreferred, available: model.enabled, standing: .init(model))
                     if model.enabled { choices.append(choice) } else if isPreferred { gone = choice }
                 }
             }
             if let preferred, !choices.contains(where: \.preferred) {
                 // Its provider may be gone too, and then only its ID is left.
                 choices.append(gone ?? Choice(providerID: preferred.provider, provider: "", model: preferred.model, label: preferred.model,
-                                              trial: .untried, preferred: true, available: false))
+                                              trial: .untried, preferred: true, available: false, standing: .removed))
             }
             return try Self.json(choices)
+        }
+        // Kept out of the models, so a page can't pick it when no model is left. Only a person's own choice starts it.
+        router.get("/api/demo") { request, _ in
+            guard try self.account(request).role.canChat else { throw HomeError.childChat }
+            return try Self.json(DemoChoice())
         }
         router.put("/api/models/preferred") { request, _ in
             let form = try await Self.body(ModelChoice.self, request)
             let account = try self.account(request)
             guard account.role.canChat else { throw HomeError.childChat }
+            guard form.provider != Demo.id else { throw HomeError.invalid("The demo is chosen for one chat at a time.") }
             guard try self.usable(form.provider, form.model) != nil else {
-                throw HomeError.missing("This model is no longer available. Choose another one.")
+                throw try self.unavailable(form.provider, form.model)
             }
             try self.store.setPreferredModel(form, of: account.id)
             return Response(status: .noContent)
@@ -469,8 +506,9 @@ public final class HomeServer: Sendable {
             let chats = try self.store.chats(of: try self.account(request))
             let chat = try chats.chat(try Self.id(context))
             let model = try self.usable(chat.providerID, chat.model)?.1
+            let standing = chat.demo ? nil : ModelStanding(try self.store.models(of: chat.providerID).first { $0.id == chat.model })
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
-                                          available: model != nil, notFound: model?.trial == .notFound,
+                                          available: chat.demo || model != nil, notFound: model?.trial == .notFound, standing: standing,
                                           files: try self.files(chat.files, for: try self.account(request))))
         }
         router.delete("/api/chats/:id") { request, context in
@@ -503,8 +541,17 @@ public final class HomeServer: Sendable {
             guard let provider = chat?.providerID ?? form.provider, let model = chat?.model ?? form.model else {
                 throw HomeError.invalid("Choose a model first.")
             }
+            if provider == Demo.id {
+                guard model == Demo.model else { throw HomeError.invalid("Choose a model first.") }
+                guard form.files?.isEmpty != false else { throw HomeError.invalid("The demo can’t read files. Choose a model to ask about them.") }
+                return try Self.json(try await self.replies.startDemo(
+                    form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
+                    checkAccess: {
+                        guard try self.account(request).role.canChat else { throw HomeError.childChat }
+                    }))
+            }
             guard let (chosen, choice) = try self.usable(provider, model) else {
-                throw HomeError.missing("This model is no longer available. Start a new chat with another one.")
+                throw try self.unavailable(provider, model)
             }
             let files = chat?.files ?? form.files ?? []
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current

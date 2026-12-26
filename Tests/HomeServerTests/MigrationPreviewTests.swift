@@ -86,8 +86,8 @@ final class MigrationPreviewTests: HomeTestCase {
                 try library.add(week)
                 try library.add(try KnowledgeSource(kind: .fact, title: DesktopSample.titles[1], bytes: Data("The shed opens at nine.".utf8)))
                 try server.store.addDigest(DesktopSample.titles[2], files: [week.id], for: person.id)
-                let chats = try server.store.chats(of: person), provider = Provider(id: UUID(), name: "Any", kind: .openAI, address: URL(string: "https://example.com")!, key: "")
-                let chat = try chats.create(provider: provider, model: "m", prompt: contents.chats[0].lines[0].text)
+                let chats = try server.store.chats(of: person)
+                let chat = try chats.create(provider: UUID(), named: "Any", model: "m", prompt: contents.chats[0].lines[0].text)
                 try chats.db.locked {
                     for line in contents.chats[0].lines {
                         try chats.db.execute("INSERT INTO message(chat_id, role, text, state, note, citations, input_tokens, output_tokens, created) VALUES (?, ?, ?, 'done', '', '', 0, 0, 1)",
