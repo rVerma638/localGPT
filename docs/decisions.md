@@ -26,6 +26,16 @@
 - **Removal counts at once.** It is saved first, then that person's replies in the project are stopped. Membership is read again for each request, once an upload has arrived, before each reply is sent and while one is streamed. Their chats in the project are hidden and kept, and come back if they do. A provider may already have received a question.
 - **Deleting a project removes its files for good.** People in it keep their own chats as ordinary ones. Someone removed earlier doesn't get theirs back. Older backups still hold the files.
 
+### On the page
+
+**Added for [#30](https://github.com/rVerma638/localGPT/issues/30), on a branch.**
+
+- **One place decides what is in view.** The menu shows the project someone is in. The chat list, new chats, file choices and search all follow it. Opening a chat goes to its project. A reload comes back to it.
+- **Search stays in the project.** `filter.project` in `POST /api/chats/search` limits it, and answers 404 to anyone who isn't in the project. Outside a project, search covers all of a person's chats and names the project of each.
+- **Removal clears the page.** The page asks for its projects every ten seconds, when its window is used again, and when the server refuses something in a project or a reply there breaks off. Then the open chat, project page, file, results and unsent text of that project go. Until it asks, what was already on the screen stays there.
+- **Names stay out of the browser's history.** The tab says "Files, people and settings" instead of the project's name.
+- **A folder name is the person's own,** so renaming a folder reaches chats with that folder in all their projects, and the page says so. Chats hidden by a removal keep theirs.
+
 Which chat belongs to which project is kept in home.v1.db, beside the membership, so one read decides both. That database moves to version 13, one way. Backups include every project.
 
 ### Addresses

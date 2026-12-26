@@ -31,7 +31,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
+    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -77,20 +77,28 @@ const kept = {
   clear() { try { sessionStorage.clear(); } catch { /* Nothing was kept. */ } },
 };
 
-/// Unsent text. A chat that hasn't started is `null`.
+/// Unsent text. A chat that hasn't started is `null`, or `new` and its project.
 function setDraft(chat, text) {
   if (text) state.drafts.set(chat, text); else state.drafts.delete(chat);
   kept.set("draft " + (chat ?? "new"), text);
 }
 
-/// Brings back this person's unsent text after a reload. Returns the chat that was open.
+const newDraft = (project) => project ? "new " + project : null;
+
+/// Forgets unsent text for chats and projects that this person can't open any more.
+function forgetDrafts() {
+  const open = new Set([null, ...state.chats.map((chat) => chat.id), ...state.projects.map((project) => newDraft(project.id))]);
+  for (const place of [...state.drafts.keys()]) if (!open.has(place)) setDraft(place, "");
+}
+
+/// Brings back this person's unsent text after a reload. Returns the chat and the project that were open.
 function recall() {
   if (kept.get("person") !== state.account.id) kept.clear();
   kept.set("person", state.account.id);
   for (const name of kept.names()) {
     if (name.startsWith("draft ")) state.drafts.set(name === "draft new" ? null : name.slice(6), kept.get(name));
   }
-  return kept.get("open");
+  return { chat: kept.get("open"), project: kept.get("project") };
 }
 
 /// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
@@ -145,7 +153,7 @@ function saveFile(file, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null };
 
 // Setup and sign-in
 
@@ -266,12 +274,12 @@ function signIn(intro = "Use the name and password for this home.") {
 // Frame
 
 const managesHome = () => ["owner", "admin"].includes(state.account?.role);
-let frame, list, main;
+let frame, list, main, search;
 
 /// Shows the pages this person's role has a use for.
 function offerPages() {
   for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
-  for (const id of ["files", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
+  for (const id of ["files", "projects", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
   document.querySelector("#backup").hidden = state.account.role !== "owner";
 }
 
@@ -284,11 +292,12 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
+  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
   main = h("main");
+  search = chatSearch();
   const go = (action) => () => { openMenu(false); action(); };
   frame = h("div", { className: "frame",
     // While the menu is open the page behind it takes no clicks, so they arrive here.
@@ -296,11 +305,14 @@ async function openHome() {
     h("button", { type: "button", className: "skip", onclick: () => (main.querySelector("textarea") ?? main.querySelector("h1"))?.focus() }, "Skip to the page"),
     h("nav", { "aria-label": "Main" },
       h("strong", {}, "localGPT Home"),
+      h("details", { id: "where", hidden: true }),
+      h("button", { type: "button", id: "project", className: "plain", hidden: true, onclick: go(() => openProject(state.project)) }, "Files, people and settings"),
       h("button", { type: "button", id: "new", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
-      chatSearch(),
+      search.parts,
       list,
       h("div", { className: "foot" },
         h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
+        h("button", { type: "button", id: "projects", className: "plain", onclick: go(openProjects) }, "Projects"),
         h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests", newMark()),
         h("p", { id: "manage", className: "quiet" }, "Manage this home"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
@@ -313,9 +325,9 @@ async function openHome() {
   root.replaceChildren(frame);
   offerPages();
   const turn = opening;
-  let chats, models;
+  let chats, models, projects;
   try {
-    [chats, models] = await Promise.all([api("GET", "/chats"), api("GET", "/models")]);
+    [chats, models, projects] = await Promise.all([api("GET", "/chats"), api("GET", "/models"), loadProjects()]);
   } catch (error) {
     if (turn === opening && state.account) {
       show("Your chats couldn’t be loaded", null, null, h("div", { className: "scroll" }, trouble(error, openHome)));
@@ -327,15 +339,19 @@ async function openHome() {
     if (!state.account) return;
     state.chats = [...state.chats, ...chats.filter((chat) => !state.chats.some((other) => other.id === chat.id))];
     if (!state.models.length) takeModels(models);
+    state.projects = projects;
+    forgetDrafts();
+    drawProjects();
     drawList(openNow());
     return;
   }
-  state.chats = chats;
+  Object.assign(state, { chats, projects });
+  forgetDrafts();
   takeModels(models);
   await readNews().catch(() => {});
   if (turn !== opening || !state.account) return;
   if (!state.models.length && managesHome() && !state.chats.length) await openAdmin();
-  else await openChat(chats.some((chat) => chat.id === last) ? last : null);
+  else await openChat(chats.some((chat) => chat.id === last.chat) ? last.chat : null, undefined, last.project);
 }
 
 /// On a narrow window the menu covers the page, which can't be reached until the menu closes.
@@ -344,7 +360,7 @@ function openMenu(open) {
   frame.classList.toggle("open", open);
   main.inert = open;
   main.querySelector(".menu")?.setAttribute("aria-expanded", String(open));
-  if (open) frame.querySelector("nav button").focus();
+  if (open) [...frame.querySelectorAll("nav :is(button, summary)")].find((node) => node.checkVisibility()).focus();
 }
 matchMedia("(max-width: 760px)").addEventListener("change", () => openMenu(false));
 
@@ -373,7 +389,8 @@ async function finishLeaving() {
 }
 
 /// The page or chat in view, for drawing the menu again without opening anything.
-const openNow = () => frame.querySelector(".foot [aria-current=page]")?.id ?? state.chat?.id;
+const pageNow = () => frame.querySelector("#project[aria-current=page], .foot [aria-current=page]")?.id;
+const openNow = () => pageNow() ?? state.chat?.id;
 
 function drawList(current) {
   const row = (chat) => h("button", {
@@ -381,7 +398,9 @@ function drawList(current) {
     onclick: () => { openMenu(false); openChat(chat.id); },
   }, chat.title);
   const group = (title, chats) => chats.length ? [h("h3", {}, title), ...chats.map(row)] : [];
-  const active = state.chats.filter((chat) => !chat.archived), archived = state.chats.filter((chat) => chat.archived);
+  // Only the chats of the project someone is in, or those in none.
+  const here = state.chats.filter((chat) => (chat.project ?? null) === state.project);
+  const active = here.filter((chat) => !chat.archived), archived = here.filter((chat) => chat.archived);
   const pinned = active.filter((chat) => chat.pinned), others = active.filter((chat) => !chat.pinned && !chat.folder);
   const folder = (name) => {
     const chats = active.filter((chat) => !chat.pinned && chat.folder === name);
@@ -390,15 +409,15 @@ function drawList(current) {
     h("summary", {}, `${name} (${chats.length})`), chats.map(row),
     h("button", { type: "button", className: "edit", "aria-label": `Rename or remove the folder ${name}`, onclick: () => editFolder(name) }, "Rename or remove"));
   };
-  const folders = folderNames().map(folder);
+  const folders = folderNames(here).map(folder);
   const open = list.querySelector("details.archived")?.open || archived.some((chat) => chat.id === current);
   const place = list.scrollTop;
   list.replaceChildren(...group("Pinned", pinned), ...folders, ...pinned.length || folders.length ? group("Chats", others) : others.map(row),
     ...archived.length ? [h("details", { className: "archived", open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
-    ...state.chats.length ? [] : [h("p", { className: "quiet" }, "Your chats will appear here.")]);
+    ...here.length ? [] : [h("p", { className: "quiet" }, state.project ? "Your chats in this project will appear here. Nobody else sees them." : "Your chats will appear here.")]);
   list.scrollTop = place;
   document.title = "localGPT Home";
-  for (const page of ["new", "files", "digests", "admin", "people", "usage", "backup", "you"]) {
+  for (const page of ["new", "project", "files", "projects", "digests", "admin", "people", "usage", "backup", "you"]) {
     const button = document.getElementById(page);
     if ((current ?? "new") === page) {
       button.setAttribute("aria-current", "page");
@@ -409,7 +428,7 @@ function drawList(current) {
 }
 
 /// Folders exist as long as a chat is in them. An archived chat keeps its folder for when it is restored.
-const folderNames = () => [...new Set(state.chats.map((chat) => chat.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+const folderNames = (chats = state.chats) => [...new Set(chats.map((chat) => chat.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
 /// A small form over the page. `submit` gets its values, and the window closes once that worked. `after` puts the
 /// keyboard back, because what opened the window may have been drawn again.
@@ -444,9 +463,10 @@ function editFolder(name) {
     drawList(openNow());
   };
   const back = () => (list.querySelector(".folder > summary") ?? document.getElementById("new")).focus();
-  const problem = rowProblem();
+  const problem = rowProblem(), elsewhere = state.chats.some((chat) => chat.folder === name && (chat.project ?? null) !== state.project);
   const { dialog, close } = ask("Rename or remove a folder", "Save", (values) => take(folderName(values.name)), "Folder renamed.", back,
-    folderField({ value: name }), h("p", { className: "quiet" }, "With the name of another folder, the two become one."),
+    folderField({ value: name }), h("p", { className: "quiet" }, "With the name of another folder, the two become one."
+      + (elsewhere ? " This also changes the folder with this name in your other projects." : "")),
     sureButton("Remove folder", "Remove it and keep the chats?", problem, async () => { await take(""); close(); }, "Folder removed. Its chats are still here."), problem);
   dialog.querySelector("input").select();
 }
@@ -465,10 +485,11 @@ function moveChat(chat, change, back) {
 }
 
 /// Finds chats by their name or what was said in them. While there are words in the box or a filter is on, results
-/// replace the list.
+/// replace the list. In a project it looks only there. Otherwise it looks at every chat.
 function chatSearch() {
   const found = h("div", { className: "list found", hidden: true });
-  let turn = 0, timer;
+  let turn = 0, timer, within = null;
+  const place = () => within ? " in " + projectName(within) : "";
   const look = async () => {
     const mine = ++turn, text = input.value.trim(), filter = chosen(), on = Object.keys(filter).length > 0;
     const active = [model, from, to].filter((part) => part.value).length;
@@ -480,12 +501,15 @@ function chatSearch() {
     let content;
     try {
       if (from.value && to.value && from.value > to.value) throw new Error("The first day is after the last one.");
-      const matches = await api("POST", "/chats/search", { text, filter });
-      content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat")), ...matches.map((match) => h("button", { type: "button", title: match.title,
+      const matches = await api("POST", "/chats/search", { text, filter: { ...filter, project: within ?? undefined } });
+      content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat") + place()), ...matches.map((match) => h("button", { type: "button", title: match.title,
         onclick: () => { openMenu(false); openChat(match.chat, match.message); } },
-      h("span", {}, match.title), h("small", {}, [match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
-        : [h("p", { className: "quiet", role: "status" }, !on ? "No chats have these words." : text ? "No chats have these words with these filters." : "No chats match these filters.")];
-    } catch (error) { content = [h("p", { className: "bad" }, error.message)]; }
+      h("span", {}, match.title), h("small", {}, [match.project !== within && projectName(match.project), match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
+        : [h("p", { className: "quiet", role: "status" }, `No chats${place()} ` + (!on ? "have these words." : text ? "have these words with these filters." : "match these filters."))];
+    } catch (error) {
+      content = [h("p", { className: "bad" }, error.message)];
+      if (error.status === 404) readProjects().catch(() => {});
+    }
     if (mine === turn) found.replaceChildren(...content);
   };
   const input = h("input", { type: "search", "aria-label": "Search chats", placeholder: "Search chats", maxLength: 500, autocomplete: "off",
@@ -517,7 +541,263 @@ function chatSearch() {
   };
   const filters = h("details", { className: "filters", ontoggle: () => { if (filters.open) offer(); } }, h("summary", {}, "Filters"),
     h("div", {}, h("label", {}, "Model", model), h("label", {}, "Written from", from), h("label", {}, "Written until", to), clear));
-  return [input, filters, found];
+  /// Follows the project someone is in. Results in view stay when one of them is opened, unless someone chose another
+  /// project. A search in a project that they can't see any more ends.
+  const follow = (always) => {
+    const gone = within && !projectName(within);
+    if (gone) input.value = model.value = from.value = to.value = "";
+    if (always || gone || found.hidden) within = state.project;
+    input.placeholder = "Search chats" + place();
+    input.setAttribute("aria-label", input.placeholder);
+    if (always) again();
+  };
+  /// Looks once more. What was found before goes at once, because it may no longer be this person's to see.
+  const again = () => { clearTimeout(timer); found.replaceChildren(); look(); };
+  return { parts: [input, filters, found], follow, again };
+}
+
+// Projects
+
+const projectName = (id) => state.projects.find((project) => project.id === id)?.name ?? "";
+
+/// Shows which project someone is in, and lets them go to another one. Without any project there is nothing to choose.
+function drawProjects() {
+  const where = document.getElementById("where");
+  const choice = (id, name) => h("button", { type: "button", className: "plain", title: name, "aria-current": state.project === id ? "true" : null,
+    onclick: () => { where.open = false; openMenu(false); goToProject(id); } }, name);
+  where.hidden = !state.projects.length;
+  where.replaceChildren(h("summary", {}, "Project: " + (projectName(state.project) || "none")),
+    h("div", {}, choice(null, "No project"), state.projects.map(({ id, name }) => choice(id, name))));
+  document.getElementById("project").hidden = !state.project;
+}
+
+/// Opens a new chat there. The list and the search follow.
+async function goToProject(id) {
+  await openChat(null, undefined, id);
+  if (state.project !== id) return;
+  search.follow(true);
+  say(id ? `You’re in the project ${projectName(id)}.` : "You’re in no project.");
+}
+
+/// The page now in view belongs to this project, or to none.
+function enter(project) {
+  // Files chosen in one project can't be used in another.
+  if (state.project !== project) Object.assign(state, { project, asking: new Set() });
+  kept.set("project", project);
+  drawProjects();
+  search.follow();
+}
+
+/// Children can't be in a project yet, and the server refuses their question.
+const loadProjects = async () => state.account.role === "child" ? [] : api("GET", "/projects");
+
+let projectTurn = 0;
+
+/// Reads this person's projects again, because someone else can change them or take this person out of one.
+async function readProjects() {
+  const turn = ++projectTurn, next = await loadProjects();
+  if (turn === projectTurn && state.account) await takeProjects(next);
+}
+
+/// `own` is set when this person left or deleted one here, which says so itself.
+async function takeProjects(next, own) {
+  projectTurn++;
+  const before = state.projects, without = (some, others) => some.filter(({ id }) => !others.some((project) => project.id === id));
+  if (JSON.stringify(next) === JSON.stringify(before)) return;
+  state.projects = next;
+  drawProjects();
+  search.follow();
+  const gone = without(before, next);
+  if (gone.length) { await leaveProjects(gone, own); return; }
+  // Someone who is let in again gets their chats there back.
+  if (!without(next, before).length) return;
+  const chats = await api("GET", "/chats");
+  if (!state.account) return;
+  state.chats = chats;
+  drawList(openNow());
+}
+
+/// Clears what is here from projects this person can't use any more: the page in view, chats, search results and unsent
+/// text. Chats of a deleted project may still be theirs, so the server says which ones are left.
+async function leaveProjects(gone, own) {
+  const lost = (id) => gone.some((project) => project.id === id), page = pageNow(), chat = state.chat?.id;
+  const inView = settled === opening && lost(state.project) && (!page || page === "project");
+  let turn = opening;
+  if (inView) {
+    turn = ++opening;
+    state.reply?.abort();
+    Object.assign(state, { reply: null, chat: null });
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    show("One moment…");
+  }
+  if (lost(state.project)) enter(null);
+  state.chats = state.chats.filter((other) => !lost(other.project));
+  drawList(openNow());
+  search.follow();
+  search.again();
+  const left = await api("GET", "/chats").catch(() => null);
+  if (!state.account) return;
+  if (left) state.chats = left;
+  forgetDrafts();
+  const asked = state.unanswered && JSON.parse(state.unanswered.content);
+  if (asked && (lost(asked.project) || asked.chat && !state.chats.some((other) => other.id === asked.chat))) state.unanswered = null;
+  if (inView && turn === opening) await openChat(state.chats.some((other) => other.id === chat) ? chat : null); else drawList(openNow());
+  if (!own) tell(`${gone.map((project) => project.name).join(", ")} is no longer available to you.`);
+}
+
+const manages = (project) => project.members.some((member) => member.id === state.account.id && member.manager);
+
+const openProjects = () => openPage("projects", "Projects", async () => {
+  const mine = opening, problem = rowProblem(), holder = h("div", {});
+  await readProjects();
+  let shown;
+  const draw = () => {
+    shown = state.projects;
+    holder.replaceChildren(shown.length ? h("ul", { className: "files" }, shown.map((project) => h("li", { "data-row": project.id },
+      h("button", { type: "button", className: "link", onclick: () => openProject(project.id) }, project.name),
+      h("small", {}, (project.members.length === 1 ? "Only you" : `${project.members.length} people`) + (manages(project) ? " · You manage it" : "")))))
+      : h("p", { className: "quiet" }, "You aren’t in a project yet."));
+  };
+  draw();
+  refreshPage = async (turn) => {
+    if (mine !== turn || turn !== opening || shown === state.projects) return;
+    const here = holder.contains(document.activeElement);
+    // A name leaves at once when this person can't see its project any more. Anything else waits for the keyboard to move on.
+    if (here && shown.every((project) => projectName(project.id))) return;
+    draw();
+    if (here) main.querySelector("h1").focus();
+  };
+  const save = h("button", { type: "submit", className: "main" }, "Create project");
+  const form = h("form", { className: "panel", onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      const before = state.projects;
+      await takeProjects(await api("POST", "/projects", Object.fromEntries(new FormData(form))));
+      const made = state.projects.find(({ id }) => !before.some((project) => project.id === id));
+      if (made) await openProject(made.id);
+    }, "Project created.");
+  } }, field("Project name", { name: "name", maxLength: 60, autocomplete: "off" }), problem, h("div", { className: "row" }, save));
+  return [h("p", { className: "quiet" }, "A project is a place for a few people of this home, with files and instructions of its own. Only its people can see that it exists. Chats in it stay private to each person."),
+    holder, h("section", { className: "section" }, h("h2", {}, "New project"), form)];
+});
+
+/// A project's files, people and settings.
+function openProject(id) {
+  return openPage("project", projectName(id) || "Project", async () => {
+    const mine = opening;
+    // The name may have changed by then.
+    reopen = () => openProject(id);
+    let [view, models] = await Promise.all([api("GET", "/files?project=" + id), api("GET", "/models")]);
+    const project = () => state.projects.find((other) => other.id === id);
+    if (!project()) await readProjects();
+    if (!project()) throw new Error("This project doesn’t exist, or you aren’t in it.");
+    if (mine === opening) enter(id);
+    models = models.filter((model) => model.available);
+
+    const files = h("div", {}), people = h("div", {}), adding = h("div", {}), settings = h("div", {}), search = searchSection(id);
+    const takeFiles = (next) => { view = next; drawFiles(); };
+    const drawFiles = () => {
+      search.offer(view.files);
+      files.replaceChildren(view.files.length ? h("ul", { className: "files" }, view.files.map((file) => fileRow(file, true, takeFiles)))
+        : h("p", { className: "quiet" }, "Nothing here yet. Files and facts that anyone in the project adds appear here."));
+    };
+    /// Each part is drawn again only when it changed, and never under someone's hands.
+    const shown = new Map(), typed = new Set();
+    for (const holder of [adding, settings]) holder.addEventListener("input", () => typed.add(holder));
+    const draw = (now) => {
+      const latest = project();
+      if (!latest) return;
+      const title = main.querySelector("h1");
+      if (mine === opening && title && pageNow() === "project") title.textContent = latest.name;
+      for (const [holder, data, make] of [[people, latest.members, () => [projectPeople(latest, take(people))]],
+        [adding, manages(latest), () => [manages(latest) && addPerson(id, take(people))]],
+        [settings, [latest.name, latest.settings, manages(latest)], () => projectSettings(latest, models, take(settings))]]) {
+        const next = JSON.stringify(data);
+        if (now !== holder && (shown.get(holder) === next || typed.has(holder) || holder.contains(document.activeElement) || holder.querySelector("[data-asking], :disabled"))) continue;
+        shown.set(holder, next);
+        typed.delete(holder);
+        holder.replaceChildren(...make().filter(Boolean));
+      }
+    };
+    /// Shows a change made here. Someone who left or deleted the project is somewhere else by now.
+    const take = (holder) => async (next) => { await takeProjects(next, true); draw(holder); };
+    drawFiles();
+    draw();
+    refreshPage = async (turn) => {
+      const busy = () => mine !== turn || turn !== opening || files.querySelector("[data-asking], :disabled, form") || files.contains(document.activeElement);
+      if (mine !== turn || turn !== opening) return;
+      draw();
+      if (busy()) return;
+      const before = view, next = await api("GET", "/files?project=" + id);
+      if (!busy() && view === before && JSON.stringify(next) !== JSON.stringify(view)) takeFiles(next);
+    };
+    return [h("p", { className: "quiet" }, "Everyone in this project can use, add, correct and remove its files and facts. They work only in chats that start here. Your chats here are yours alone."),
+      h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: () => openChat(null) }, "New chat in this project")),
+      h("section", { className: "section" }, h("h2", {}, "Files and facts"), search.form, files), uploadSection(false, takeFiles, id), factSection(false, takeFiles, id),
+      h("section", { className: "section" }, h("h2", {}, "People"),
+        h("p", { className: "quiet" }, "Managers choose who is here and can delete the project. Someone who leaves or is removed can’t see it, its files or their own chats here. Their chats come back if they do."), people, adding), h("section", { className: "section" }, h("h2", {}, "Settings"), settings)];
+  });
+}
+
+function projectPeople(project, take) {
+  const mayChange = manages(project), path = `/projects/${project.id}/members`;
+  const row = (member) => {
+    const problem = rowProblem(), isYou = member.id === state.account.id, name = member.name;
+    const change = h("button", { type: "button", onclick: () => run(change, problem, async () => take(await api("PUT", `${path}/${member.id}`, { manager: !member.manager })),
+      member.manager ? `${name} no longer manages this project.` : `${name} can manage this project now.`) }, member.manager ? "Make member" : "Make manager");
+    return h("li", { "data-row": member.id }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, name + (isYou ? " (you)" : "")), h("small", {}, member.manager ? "Manager" : "Member")),
+      h("div", { className: "row" }, mayChange && !isYou && change,
+        isYou ? sureButton("Leave project", "Leave this project?", problem, async () => take(await api("DELETE", `${path}/${member.id}`)), "You left the project.")
+          : mayChange && sureButton("Remove", `Remove ${name}?`, problem, async () => take(await api("DELETE", `${path}/${member.id}`)), `${name} is no longer in this project.`))), problem);
+  };
+  return h("ul", { className: "files" }, project.members.map(row));
+}
+
+function addPerson(project, take) {
+  const problem = rowProblem(), add = h("button", { type: "submit", className: "main" }, "Add to project");
+  const form = h("form", { className: "panel", onsubmit: (event) => {
+    event.preventDefault();
+    const { name, manager } = Object.fromEntries(new FormData(form));
+    run(add, problem, async () => {
+      await take(await api("POST", `/projects/${project}/members`, { name, manager: Boolean(manager) }));
+      form.reset();
+      form.querySelector("input").focus();
+    }, `${name.trim()} is in this project now.`);
+  } }, field("Name of someone in this home", { name: "name", maxLength: 60, autocomplete: "off" }),
+  h("label", { className: "check" }, h("input", { type: "checkbox", name: "manager" }), "Can manage this project"), problem, h("div", { className: "row" }, add));
+  return form;
+}
+
+function projectSettings(project, models, take) {
+  const { instructions, model } = project.settings, path = "/projects/" + project.id;
+  const label = (each) => `${friendly(each.model, each.label)} · ${each.provider}`;
+  const now = model && models.findIndex((each) => each.providerID === model.provider && each.model === model.model);
+  const about = h("p", { className: "quiet" }, "Sent to the provider with each question here, after this home’s own instructions. The home’s count where the two disagree. Everyone in the project can read them.");
+  if (!manages(project)) {
+    return [h("h3", {}, "Instructions"), instructions ? h("p", { className: "asked" }, instructions) : h("p", { className: "quiet" }, "None. Someone who manages the project can add them."), instructions && about,
+      model && h("p", {}, "Suggested model: " + (now >= 0 ? label(models[now]) : `${friendly(model.model)}, which is no longer available`))];
+  }
+  const problem = rowProblem(), other = rowProblem(), last = rowProblem();
+  const text = h("textarea", { name: "instructions", rows: 5, value: instructions });
+  const choice = h("select", { name: "model" }, h("option", { value: "" }, "No suggestion"), now === -1 && h("option", { value: "old" }, `${friendly(model.model)} (no longer available)`),
+    models.map((each, index) => h("option", { value: index }, label(each))));
+  choice.value = !model ? "" : now === -1 ? "old" : now;
+  const save = h("button", { type: "submit", className: "main" }, "Save settings"), rename = h("button", { type: "submit" }, "Rename");
+  const name = field("Project name", { name: "name", maxLength: 60, autocomplete: "off", value: project.name });
+  return [h("form", { onsubmit: (event) => {
+    event.preventDefault();
+    const chosen = models[choice.value];
+    run(save, problem, async () => take(await api("PUT", path + "/settings", { instructions: text.value,
+      model: choice.value === "old" ? model : chosen && { provider: chosen.providerID, model: chosen.model } })), "Settings saved. New questions here will use them.");
+  } }, h("label", {}, "Instructions for this project", text), about, h("label", {}, "Suggested model", choice),
+  h("p", { className: "quiet" }, "It’s offered first in a new chat here. Everyone can still choose another."), problem, h("div", { className: "row" }, save)),
+  h("form", { className: "actions", onsubmit: (event) => {
+    event.preventDefault();
+    run(rename, other, async () => take(await api("PATCH", path, { name: name.lastChild.value })), "Project renamed.");
+  } }, name, other, h("div", { className: "row" }, rename)),
+  h("h3", {}, "Delete this project"), h("p", { className: "quiet" }, "Its files and facts are deleted for good. Everyone who is in it now keeps their own chats, outside any project."), last,
+  sureButton("Delete project", "Delete its files for good?", last, async () => take(await api("DELETE", path)), "The project was deleted. Your chats from it are still here.")];
 }
 
 /// Brings an open page up to date after someone else changed a role or turned off access.
@@ -528,11 +808,13 @@ async function lookAgain() {
   try {
     const { id, role } = state.account, turn = opening;
     await checkAccount();
+    const changed = state.account?.id === id && state.account.role !== role;
+    if (changed) offerPages();
+    if (state.account?.id === id) await readProjects();
     if (state.account?.id === id) await readNews();
     if (turn !== opening || state.account?.id !== id) return;
-    if (state.account.role === role) { await refreshPage?.(turn); return; }
-    offerPages();
-    const page = frame.querySelector(".foot [aria-current=page]")?.id;
+    if (!changed) { await refreshPage?.(turn); return; }
+    const page = pageNow();
     if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
     else if (page && document.getElementById(page).hidden) openChat(null);
     else await refreshPage?.(turn);
@@ -626,6 +908,8 @@ function takeModels(models) {
 }
 
 let opening = 0;
+// The last page that arrived. While it isn't `opening`, another one is on its way.
+let settled = 0;
 // Opens the current page again. A chat has none.
 let reopen = null;
 
@@ -653,8 +937,8 @@ async function sendOnce(question) {
   return chat;
 }
 
-/// `message` is a search result to bring into view.
-async function openChat(id, message) {
+/// `message` is a search result to bring into view. A new chat starts in `project`, or in none.
+async function openChat(id, message, project = state.project) {
   let turn = ++opening;
   state.reply?.abort();
   state.reply = null;
@@ -664,21 +948,32 @@ async function openChat(id, message) {
     const arrived = expect(turn, "Chat");
     try {
       saved = await api("GET", "/chats/" + id);
+      // Someone was let into its project, or taken out of it, since the page last asked.
+      const within = saved.chat.project;
+      if (within && !projectName(within)) await readProjects();
+      if (within && !projectName(within)) throw new Error("This chat isn’t available any more.");
     } catch (error) {
       if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, trouble(error, () => openChat(id),
         h("button", { type: "button", onclick: () => openChat(null) }, "New chat"))));
+      if (error.status === 404) readProjects().catch(() => {});
       return;
     } finally { arrived(); }
   } else {
     // A failed reply may have changed what is known about a model.
     starting = turn;
-    const models = await api("GET", "/models").catch(() => null);
+    const known = () => state.projects.some((other) => other.id === project);
+    const models = await api("GET", "/models" + (known() ? "?project=" + project : "")).catch(() => null);
+    if (!known()) project = null;
     if (starting === turn) starting = 0;
     // A page that stays in view keeps the models its picker was made from.
     if (models && (turn === opening || !state.models.length)) takeModels(models);
   }
   if (turn !== opening || !state.account) return;
+  settled = turn;
   state.chat = saved?.chat ?? null;
+  if (saved) project = saved.chat.project ?? null;
+  enter(project);
+  const draft = id ?? newDraft(project);
   // The answer to this question was lost, but the server has it, as the chat shows. Asking it again is a new message.
   const unsure = saved && state.unanswered && JSON.parse(state.unanswered.content);
   if (unsure?.chat === id && unsure.text === saved.messages.findLast((message) => message.role === "user")?.text) state.unanswered = null;
@@ -691,8 +986,8 @@ async function openChat(id, message) {
   const scroll = h("div", { className: "scroll" }, column);
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const input = h("textarea", {
-    rows: 1, "aria-label": "Message", placeholder: "Message", maxLength: 200000, value: state.drafts.get(id) ?? "",
-    oninput: () => { setDraft(id, input.value); fit(); update(); },
+    rows: 1, "aria-label": "Message", placeholder: "Message", maxLength: 200000, value: state.drafts.get(draft) ?? "",
+    oninput: () => { setDraft(draft, input.value); fit(); update(); },
     onkeydown: (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     },
@@ -731,7 +1026,7 @@ async function openChat(id, message) {
     button.disabled = !state.reply && !ready();
   };
 
-  const model = () => state.chat && h("span", { title: "Model ID: " + state.chat.model }, chatModelName(state.chat) + " · " + state.chat.providerName);
+  const model = () => state.chat && h("span", { title: "Model ID: " + state.chat.model }, [projectName(state.chat.project), chatModelName(state.chat), state.chat.providerName].filter(Boolean).join(" · "));
   const drawHeading = () => {
     main.querySelector(":scope > header")?.replaceWith(heading(state.chat.title, model(), options()));
     // The button that was used is gone, so the keyboard goes on from the menu it was in.
@@ -794,8 +1089,8 @@ async function openChat(id, message) {
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
   // The files are chosen before the first question and stay with the chat, like its model.
-  const about = state.chat ? null : filePicker(turn);
-  const templates = templatePicker(turn, input, () => { setDraft(id, input.value); fit(); update(); });
+  const about = state.chat ? null : filePicker(turn, project);
+  const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const lost = saved && saved.files.length < saved.chat.files.length;
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
@@ -822,26 +1117,26 @@ async function openChat(id, message) {
     if (state.reply || !(earlier || ready())) return;
     problem.hidden = true;
     // A question asked here while another new chat is opening keeps this one in view.
-    if (!id && starting && starting === opening) turn = ++opening;
+    if (!id && starting && starting === opening) settled = turn = ++opening;
     const waiting = new AbortController();
     state.reply = waiting;
     button.disabled = true;
     input.readOnly = !earlier; // So nothing typed meanwhile is lost with the sent text.
     const model = state.models[picker.value];
     const question = {
-      chat: state.chat?.id, provider: model?.providerID, model: model?.model, text,
+      chat: state.chat?.id, project: state.chat ? undefined : project ?? undefined, provider: model?.providerID, model: model?.model, text,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
     };
     // Another page opened meanwhile doesn't offer the question again, unless sending it fails. The tab keeps it until
     // the server has it, so a reload in between doesn't lose it.
     const drafts = state.drafts;
-    if (!earlier) drafts.delete(id);
+    if (!earlier) drafts.delete(draft);
     try {
       const chat = await sendOnce(question);
       if (!earlier) {
         // Something typed meanwhile stays.
         if (input.value.trim() === text) input.value = "";
-        if (!drafts.has(id)) setDraft(id, "");
+        if (!drafts.has(draft)) setDraft(draft, "");
       }
       if (about && String([...state.asking]) === String(question.files ?? [])) state.asking = new Set();
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
@@ -854,11 +1149,12 @@ async function openChat(id, message) {
       follow(chat.id, waiting);
     } catch (error) {
       if (drafts !== state.drafts) return;
-      const back = !earlier && !drafts.get(id);
-      if (back) setDraft(id, text);
+      const back = !earlier && !drafts.get(draft);
+      if (back) setDraft(draft, text);
+      if (error.status === 404 && project) readProjects().catch(() => {});
       if (turn !== opening) {
         // The same chat was opened again without the question, so it's drawn once more with it.
-        if (back && !starting && (openNow() ?? null) === (id ?? null)) openChat(id);
+        if (back && !starting && (openNow() ?? newDraft(state.project)) === draft) openChat(id);
         return;
       }
       state.reply = null;
@@ -916,6 +1212,8 @@ async function openChat(id, message) {
     }
     // Turning off someone's access stops their reply.
     if (ending.state === "stopped") await checkAccount().catch(() => {});
+    // So does taking them out of its project, and then the chat can't be read either.
+    if (ending.state !== "done" && project) await readProjects().catch(() => {});
     let citations;
     if (saved?.files.length) citations = await api("GET", "/chats/" + chat).then((latest) => latest.messages.at(-1).citations, () => undefined);
     if (turn !== opening) return;
@@ -941,8 +1239,8 @@ async function openChat(id, message) {
   const showRetry = (question, notFound) => {
     if (!question || saved.chat.archived) return;
     const place = (chat, text) => { // Never replaces other unsent text.
-      const draft = state.drafts.get(chat)?.trim();
-      if (draft && draft !== text) throw new Error(chat ? "Send or clear what you’ve written first." : "Your new chat already has unsent text. Send or clear it first.");
+      const written = state.drafts.get(chat)?.trim();
+      if (written && written !== text) throw new Error(chat === id ? "Send or clear what you’ve written first." : "Your new chat already has unsent text. Send or clear it first.");
       setDraft(chat, text);
     };
     const attempt = (action) => () => { problem.hidden = true; try { action(); } catch (error) { fail(error); } };
@@ -957,7 +1255,7 @@ async function openChat(id, message) {
         input.focus();
       }) }, "Edit question"),
       h("button", { type: "button", onclick: attempt(() => {
-        place(null, question);
+        place(newDraft(project), question);
         state.asking = new Set(lost ? [] : saved.chat.files);
         openChat(null);
       }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
@@ -976,17 +1274,18 @@ async function openChat(id, message) {
     if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
     if (pending) follow(id, new AbortController());
   } else {
-    if (state.models.length && state.gone) problem.textContent = `${modelName(state.gone)}, the model you chose, is no longer available. Choose another one.`;
+    const suggested = state.projects.find((other) => other.id === project)?.settings.model;
+    if (state.models.length && state.gone) problem.textContent = `${modelName(state.gone)}, the model ${suggested ? "suggested for this project" : "you chose"}, is no longer available. Choose another one.`;
     else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on worked when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
     problem.hidden = !problem.textContent;
     column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
-      h("p", { className: "quiet" }, state.models.length ? "Your chats are saved on the home Mac. Messages go to the provider of the model you choose."
+      h("p", { className: "quiet" }, state.models.length ? (project ? "This chat can use the project’s files and instructions. Only you see it. " : "Your chats are saved on the home Mac. ") + "Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
       state.models.length > 0 && best === undefined && !state.gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models")));
     column.classList.add("empty");
-    show("New chat", null, null, scroll, compose);
+    show("New chat", project && "In the project " + projectName(project), null, scroll, compose);
   }
   fit();
   update();
@@ -1103,8 +1402,8 @@ const count = (number, word) => `${number.toLocaleString()} ${word}${number === 
 const describe = (entry) => entry.kind === "fact" ? "Fact"
   : [kindName[entry.kind], count(entry.length, entry.kind === "pdf" ? "page" : "line"), sizeName(entry.bytes)].join(" · ");
 
-/// Lets a new chat ask about chosen files and facts.
-function filePicker(turn) {
+/// Lets a new chat ask about chosen files and facts. In a project it can use the project's too.
+function filePicker(turn, project) {
   const panel = h("div", { className: "picker", hidden: true });
   const label = () => { button.textContent = "Ask files" + (state.asking.size ? ` (${state.asking.size})` : ""); };
   const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
@@ -1113,19 +1412,19 @@ function filePicker(turn) {
     if (panel.hidden) return;
     if (!panel.childNodes.length) panel.append(h("p", { className: "quiet", role: "status" }, "Opening your files…"));
     try {
-      const { files } = await api("GET", "/files");
+      const files = (await Promise.all([...project ? ["?project=" + project] : [], ""].map((place) => api("GET", "/files" + place)))).flatMap((view) => view.files);
       if (turn !== opening) return;
       state.asking = new Set([...state.asking].filter((id) => files.some(({ entry }) => entry.id === id)));
       label();
       panel.replaceChildren(files.length
-        ? h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {},
+        ? h("ul", { className: "models" }, files.map(({ entry, shared, project: from }) => h("li", {}, h("label", {},
           h("input", { type: "checkbox", checked: state.asking.has(entry.id), onchange: (event) => {
             if (event.target.checked) state.asking.add(entry.id); else state.asking.delete(entry.id);
             label();
-          } }), h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : "")))))))
+          } }), h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : from ? " · " + projectName(from) : "")))))))
         : h("p", { className: "quiet" }, "No files or facts yet."),
       h("div", { className: "row" }, h("p", { className: "quiet" }, "Matching passages go to the model’s provider with each question."),
-        h("button", { type: "button", onclick: openFiles }, "Files and facts")));
+        project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts")));
     } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
   } });
   label();
@@ -1527,13 +1826,13 @@ function factForm(old, label, save, take, extra) {
 
 const shareChoice = (canShare) => canShare && h("label", { className: "check" }, h("input", { type: "checkbox", name: "shared" }), "Share with everyone here");
 
-function factSection(canShare, take) {
+function factSection(canShare, take, project) {
   return h("section", { className: "section" }, h("h2", {}, "Add a fact"),
     h("p", { className: "quiet" }, "Something short that you’ve checked, such as an appliance’s model number. A correction is used from the next question on."),
-    factForm({ title: "", text: "" }, "Save fact", (form) => api("POST", "/facts", form), take, shareChoice(canShare)));
+    factForm({ title: "", text: "" }, "Save fact", (form) => api("POST", "/facts", { ...form, project }), take, shareChoice(canShare)));
 }
 
-function uploadSection(canShare, take) {
+function uploadSection(canShare, take, project) {
   const results = h("ul", { className: "results" });
   const share = shareChoice(canShare);
   const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf", onchange: async () => {
@@ -1548,7 +1847,7 @@ function uploadSection(canShare, take) {
       try {
         same(); // The files that are left must not go to whoever signs in next.
         if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
-        const response = await fetch("/api/files" + (shared ? "?shared=true" : ""), { method: "POST", body: file,
+        const response = await fetch("/api/files" + (project ? "?project=" + project : shared ? "?shared=true" : ""), { method: "POST", body: file,
           headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
           .catch(() => { throw new Error("The home server isn’t answering."); });
         const next = await response.json().catch(() => null);
@@ -1565,7 +1864,8 @@ function uploadSection(canShare, take) {
     share, h("label", {}, "Choose files", input), h("div", { role: "status" }, results));
 }
 
-function searchSection() {
+/// Searches this person's own and shared files, or only a project's.
+function searchSection(project) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const results = h("div", { role: "status" });
   const button = h("button", { type: "submit", "data-busy": "Searching…" }, "Search");
@@ -1592,7 +1892,7 @@ function searchSection() {
   const form = h("form", { className: "search", onsubmit: (event) => {
     event.preventDefault();
     run(button, problem, async () => {
-      const found = await api("POST", "/files/search", { text: input.value, files: chosen.size ? [...chosen] : undefined });
+      const found = await api("POST", "/files/search", { text: input.value, files: chosen.size ? [...chosen] : undefined, project });
       results.replaceChildren(found.length ? h("ul", { className: "files" }, found.map((item) => h("li", {},
         h("button", { type: "button", className: "link", onclick: () => openReader(item.source, item.ordinal, undefined) }, `${item.title}, ${item.place}`),
         h("small", {}, item.text.slice(0, 240) + (item.text.length > 240 ? "…" : "")))))
@@ -1800,6 +2100,8 @@ async function run(button, problem, action, done) {
     // What this button acts on is gone, so the page is out of date.
     if (error.status === 404 && reopen && main.contains(problem)) problem.append(" ", h("button", { type: "button", className: "link", onclick: reopen }, "Show the latest"));
     problem.hidden = false;
+    // It may have been in a project that this person can't use any more.
+    if (error.status === 404 && state.project) readProjects().catch(() => {});
   }
   button.textContent = label;
   button.disabled = false;
@@ -2059,9 +2361,13 @@ async function openPage(id, title, load) {
     await checkAccount();
     if (turn !== opening) return;
     content = await load();
-  } catch (error) { content = trouble(error, reopen); }
+  } catch (error) {
+    content = trouble(error, reopen);
+    if (error.status === 404 && turn === opening) readProjects().catch(() => {});
+  }
   arrived();
   if (turn !== opening || !state.account) return;
+  settled = turn;
   drawList(id);
   show(title, null, null, h("div", { className: "scroll" }, h("div", { className: "column" }, content)));
   // Says which page this is, and lets the keyboard go on from its top.
