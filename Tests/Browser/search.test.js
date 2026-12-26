@@ -72,7 +72,7 @@ workflow("Filters fit a small phone and offer only one's own models", async (hom
     return [...document.querySelectorAll(".filters *")].filter((node) => node.offsetWidth && node.getBoundingClientRect().right > right).map((node) => node.outerHTML.slice(0, 80));
   });
   assert.deepEqual(outside, []);
-  if (process.env.SCREENSHOTS) await page.screenshot({ path: process.env.SCREENSHOTS + "/filters-phone.png" });
+  await owner.picture("filters-phone");
   await kim.button("Sign out Kim").scrollIntoViewIfNeeded();
   await kim.button("Clear filters").click();
   assert.equal(await page.locator(".found").isVisible(), false);
