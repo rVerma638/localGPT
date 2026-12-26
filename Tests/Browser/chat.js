@@ -15,6 +15,16 @@ const md =
   "Here's a **quick plan** for the week.\n\n## Dinners\n\n1. *Monday*: pasta with `basil`\n2. Tuesday: tacos\n   - corn tortillas\n   - black beans\n3. Wednesday: soup\n\n| Day | Cook | Time |\n|---|---|---|\n| Mon | Sam | 30 min |\n| Tue | Kim | 20 min |\n\n```python\nfor day in week:\n    print(day)  # <script>alert(1)</script>\n```\n\n> Shop on Sunday.\n\nSee [a recipe](https://example.com/r) or [bad](javascript:alert(1)). <img src=x onerror=alert(1)>\n\n- [x] shop\n- [ ] cook\n\n~~old~~ snake_case_name \\*literal\\* https://example.com/bare.\n\n| Item | Cost |\n|:--|--:|\n| `a | b` | 1<br>2 |\n| a \\| b | 3 |\n\n````md\n```js\nlet a = 1 // one\n```\n````";
 let failed = false;
 let asked = 0;
+
+// One line that says how far the checks got. A wait that times out stops the script, and the checks after it don't run.
+let last = 'the start';
+let version = '';
+let checks = 0;
+let failures = 0;
+let first;
+const result = (end) =>
+  console.log(`result ${name} ${version}: ${checks} checks, ${failures} failed, ${first ? `first: ${first}, ` : ''}${end}`);
+
 const fake = http.createServer((q, r) => {
   let b = '';
   q.on('data', (d) => (b += d)).on('end', async () => {
@@ -51,13 +61,14 @@ const fake = http.createServer((q, r) => {
 
 (async () => {
   // Some waits, such as reading from the page, have no limit of their own.
-  let last = 'the start';
   setTimeout(() => {
     console.log('FAIL took over 4 minutes, stuck after: ' + last);
+    result('stopped after: ' + last);
     process.exit(1);
   }, 240000);
   await new Promise((ready) => fake.listen(0, '127.0.0.1', ready));
   const b = await engine.launch();
+  version = b.version();
   const errs = [];
   const c = await b.newContext({
     viewport: { width: 1200, height: 800 },
@@ -86,7 +97,12 @@ const fake = http.createServer((q, r) => {
   const ok = (n, v) => {
     console.log(v ? 'ok  ' : 'FAIL', n);
     last = n;
-    if (!v) process.exitCode = 1;
+    checks++;
+    if (!v) {
+      failures++;
+      first ??= n;
+      process.exitCode = 1;
+    }
   };
   const btn = (name, exact = true) => p.getByRole('button', { name, exact });
   const box = () => p.getByLabel('Message', { exact: true });
@@ -122,6 +138,12 @@ const fake = http.createServer((q, r) => {
     await p.waitForTimeout(300);
   }
   await fresh();
+  // Only noted here. Whether it is tall enough is checked with the layout.
+  for (const width of [320, 390, 1200]) {
+    await p.setViewportSize({ width, height: 800 });
+    const { height } = await p.getByLabel('Model', { exact: true }).boundingBox();
+    console.log(`note the model menu is ${height} points tall at ${width}`);
+  }
   await p.getByLabel('Model', { exact: true }).selectOption({ index: 0 });
   await ask('Plan dinners for the week');
   await p.getByText('Shop on Sunday').waitFor();
@@ -431,9 +453,11 @@ const fake = http.createServer((q, r) => {
   ok('sign-out clears drafts', (await p.evaluate(() => sessionStorage.length)) === 0);
   console.log('errors', errs);
   if (errs.length) process.exitCode = 1;
+  result(`${errs.length} page errors, reached the end`);
   await b.close();
   process.exit();
 })().catch((e) => {
   console.error(e);
+  result('stopped after: ' + last);
   process.exit(1);
 });

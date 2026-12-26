@@ -139,8 +139,8 @@ final class Browser {
 
     /// Adds a file the way the page does and returns the list that follows.
     @discardableResult
-    func add(_ name: String, _ content: Data, shared: Bool = false, expect status: Int = 200) async throws -> [String: Any] {
-        let response = try await client.execute(uri: "/api/files" + (shared ? "?shared=true" : ""), method: .post, headers: [
+    func add(_ name: String, _ content: Data, shared: Bool = false, project: String? = nil, expect status: Int = 200) async throws -> [String: Any] {
+        let response = try await client.execute(uri: "/api/files" + (project.map { "?project=\($0)" } ?? (shared ? "?shared=true" : "")), method: .post, headers: [
             .authorization: "Bearer " + (session ?? ""), .origin: "http://localhost", .contentType: "application/octet-stream",
             .init("X-File-Name")!: name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         ], body: ByteBuffer(bytes: content)) { $0 }

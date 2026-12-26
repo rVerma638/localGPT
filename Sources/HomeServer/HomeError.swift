@@ -2,13 +2,13 @@ import Foundation
 
 /// A problem that is safe to show in the browser. It never carries a key, a prompt or a provider's reply.
 enum HomeError: LocalizedError, Equatable {
-    case signIn, credentials, accessOff, childChat, monthlyLimit, taskLimit, unknownTaskCost, wait(Int), notAllowed, notYours, setupDone, setupCode
+    case signIn, credentials, accessOff, childChat, monthlyLimit, taskLimit, unknownTaskCost, wait(Int), notAllowed, notYours, notManager, setupDone, setupCode
     case invalid(String), missing(String), busy(String), unapproved(String), storage
 
     var status: Int {
         switch self {
         case .signIn, .credentials: return 401
-        case .notAllowed, .notYours, .accessOff, .childChat, .monthlyLimit, .taskLimit, .setupCode: return 403
+        case .notAllowed, .notYours, .notManager, .accessOff, .childChat, .monthlyLimit, .taskLimit, .setupCode: return 403
         case .wait: return 429
         case .setupDone, .busy, .unapproved, .unknownTaskCost: return 409
         case .invalid: return 400
@@ -29,6 +29,7 @@ enum HomeError: LocalizedError, Equatable {
         case .unknownTaskCost: return "This task has a limit in money, but its model has no price in that currency, so the cost isn’t known and nothing was sent. An admin can enter the price."
         case .notAllowed: return "Only an admin can do this."
         case .notYours: return "Only the owner can do this."
+        case .notManager: return "Only someone who manages this project can do this."
         case .setupDone: return "This home already has an owner. Sign in instead."
         case .setupCode: return "This setup link has expired. Open a new one from the localGPT Home app."
         case .invalid(let reason), .missing(let reason), .busy(let reason), .unapproved(let reason): return reason

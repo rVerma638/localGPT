@@ -25,7 +25,7 @@ final class AccessTests: HomeTestCase {
 
         var name: String { "\(method.rawValue) \(path)" }
         func path(_ id: String) -> String {
-            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":page", with: "1")
+            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":page", with: "1")
         }
     }
 
@@ -59,6 +59,10 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .post, "/api/tasks/:id/approval", ["scope": "made up", "days": 30]), Route(.signedIn, .delete, "/api/tasks/:id/approval"),
         Route(.signedIn, .patch, "/api/tasks/:id", ["active": false]), Route(.signedIn, .delete, "/api/tasks/:id"),
         Route(.signedIn, .get, "/api/demo"),
+        Route(.signedIn, .get, "/api/projects"), Route(.signedIn, .post, "/api/projects", ["name": "Added"]),
+        Route(.signedIn, .patch, "/api/projects/:id", ["name": "Changed"]), Route(.signedIn, .delete, "/api/projects/:id"),
+        Route(.signedIn, .post, "/api/projects/:id/members", ["name": "Kim"]),
+        Route(.signedIn, .put, "/api/projects/:id/members/:member", ["manager": false]), Route(.signedIn, .delete, "/api/projects/:id/members/:member"),
 
         Route(.admin, .get, "/api/admin/people"), Route(.admin, .post, "/api/admin/people", ["name": "Pat", "role": "member"]),
         Route(.admin, .patch, "/api/admin/people/:id", ["access": false]), Route(.admin, .post, "/api/admin/people/:id/link"),
