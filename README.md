@@ -76,7 +76,7 @@ localGPT Home is a separate app for a household. It runs a small server on this 
 
 Child accounts are planned and not available yet.
 
-Each message sends the chat so far, the shared instructions, and the date, time and time zone to the provider of the model you chose, and can incur charges. There is no spending limit in the app yet, so set one in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off.
+Each message sends the chat so far, the shared instructions, and the date, time and time zone to the provider of the model you chose, and can incur charges. There is no spending limit in the app yet, so set one in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off, unless **Keep Home on in the background** is on in the app window. Then Home starts when you log in to the Mac and stays on without the app. It can't run while the Mac is asleep. Keep the app in one place while this is on, such as the Applications folder.
 
 ## Developer commands
 

@@ -16,12 +16,28 @@ public final class HomeServer: Sendable {
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
-    let setupCode = Data.random(24).token
+    /// It follows from the key, so the app can make the same link when the server runs in the background.
+    /// It is worth nothing once there is an owner.
+    let setupCode: String
+    private let presenceKey: SymmetricKey
+    private let build: String
     private let port: Int
+    /// Held for as long as this object lives.
+    private let lock: FolderLock?
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
-    public init(folder: URL, key: Data, port: Int = HomeServer.defaultPort) throws {
+    /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
+    public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) async throws -> HomeServer {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: try await FolderLock(folder))
+    }
+
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil) throws {
+        self.lock = lock
         store = try HomeStore(folder: folder, key: key)
+        setupCode = Self.setupCode(key)
+        presenceKey = HomePresence.proofKey(key)
+        self.build = build
         self.port = port
     }
 
@@ -35,8 +51,15 @@ public final class HomeServer: Sendable {
 
     /// The page to open. Before setup it carries the one-time code after `#`, which browsers do not send or log.
     public func entrance() throws -> URL {
-        let page = "http://127.0.0.1:\(port)/"
-        return URL(string: try store.hasOwner() ? page : page + "#setup=" + setupCode)!
+        Self.page(needsSetup: try !store.hasOwner(), code: setupCode, port: port)
+    }
+
+    static func page(needsSetup: Bool, code: String, port: Int) -> URL {
+        URL(string: "http://127.0.0.1:\(port)/" + (needsSetup ? "#setup=" + code : ""))!
+    }
+
+    static func setupCode(_ key: Data) -> String {
+        HomePresence.derive(key, "setup").withUnsafeBytes { Data($0) }.token
     }
 
     /// Saves what has arrived of every reply in progress. Call it before the app quits.
@@ -139,6 +162,14 @@ public final class HomeServer: Sendable {
             let account: Account?
             do { account = try self.account(request) } catch HomeError.signIn { account = nil }
             return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account))
+        }
+
+        router.get("/api/presence/:challenge") { _, context in
+            guard let challenge = context.parameters.get("challenge"), challenge.utf8.count <= 100 else {
+                throw HomeError.invalid("This request is too large.")
+            }
+            return try Self.json(HomePresence(needsSetup: try !self.store.hasOwner(), build: self.build,
+                                              challenge: challenge, key: self.presenceKey))
         }
 
         struct Setup: Decodable {
