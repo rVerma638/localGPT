@@ -125,9 +125,9 @@ extension HomeServer {
         }
         router.post("/api/tasks") { request, _ in
             _ = try self.reader(request)
-            guard self.runsPromptTasks else { throw Self.notYet }
             let form = try await Self.body(Form.self, request)
             let person = try self.reader(request), now = Date()
+            guard self.runsPromptTasks else { throw Self.notYet }
             let name = try ProviderRules.name(form.name), prompt = form.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !prompt.isEmpty else { throw HomeError.invalid("Write what to ask first.") }
             guard prompt.utf8.count <= HomeStore.promptLimit else { throw HomeError.invalid("This is too long for a task.") }
