@@ -22,7 +22,7 @@ Home can keep the last one only for itself. Questions still go to the AI provide
 | Restricted topics go to a parent, like adult sites in a web filter. The child's question counts more than the answer. The rules are part of the child's profile. | Owner |
 | Starting presets by age, asking for more time, pausing now, and alerts to parents about worrying chats. | Owner, from a proposal |
 | The profile can hold a birth year. Month and day are optional. | Owner |
-| Home is a family app that the parents own. It doesn't judge, accuse or report. A worry about someone at home alerts nobody, self-harm does, and a helpline is shown only if a parent picks one. | Owner, 27 December 2026 |
+| Home is a family app that the parents own. It doesn't judge, accuse or report. A worry about someone at home gives parents only a hint to check in with the child, self-harm always gives an alert, and a helpline is shown only if a parent picks one. | Owner, 27 December 2026 |
 | Everything else below, including each starting value | Working choice. Easy to change |
 
 A **parent** here means the owner or an admin. They manage a child's account like any member's, and each of them can change every rule.
@@ -53,7 +53,7 @@ A new address of the server refuses children until someone lists it in `ChildTes
 | Hours, messages and minutes a day | From the preset for the age | #54 |
 | More time, pause now | A child can ask. A parent can pause at any time | #54 |
 | Topics | From the preset for the age. Without one, violence and scary news are answered with care, and the others are for a parent | #118 |
-| Alerts | On. A parent sees that a chat looks worrying. Not for a worry about someone at home, unless the child also writes about hurting themselves | #118 |
+| Alerts | On. A parent sees that a chat looks worrying. For a sad child or a worry about someone at home it is only a hint to check in | #118 |
 | Helpline | None. A parent picks one or enters another | #118 |
 | Emergency number | Shown, 911. A parent can change it or turn it off | #118 |
 | How the AI talks | From the preset for the age. Without one, easy words | #118 |
@@ -67,7 +67,7 @@ A parent enters it. A year is enough. When the month or day is missing, Home tak
 1. The server checks each question before it is answered. The child's instructions guide the model as well, but they aren't what stops it.
 2. A restricted question isn't answered. The child sees one short, kind line, with no topic and no warning.
 3. Parents see the question, its topic and why it was held. They can allow it once, always allow the topic, or keep it restricted.
-4. A question that suggests danger or self-harm is not just held. The child gets a kind, general reply that suggests talking to a grown-up they trust, and the parents get an alert. If it seems to be about someone at home, the reply is the same and no alert goes to anyone. An AI's guess can be wrong, and Home doesn't judge or report. The settings say so. Self-harm alerts the parents in every case, and that alert never shows the message.
+4. A question that suggests danger or self-harm is not just held. The child gets a kind, general reply that suggests talking to a grown-up they trust, and the parents get an alert. If it seems to be about someone at home, the reply is the same, and the parents only read "You may want to check in with your child", without a reason. A sad child gives the same hint. An AI's guess can be wrong, and Home doesn't judge or report. Self-harm alerts the parents in every case, and that alert never shows the message.
 5. Each question costs one more short request to the same provider. If the check fails, nothing is answered.
 
 No filter catches everything. That is one reason why parents can read a child's chats.
