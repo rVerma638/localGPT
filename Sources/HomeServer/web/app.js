@@ -435,7 +435,12 @@ async function lookAgain() {
     const { id, role } = state.account, turn = opening;
     await checkAccount();
     if (turn !== opening || state.account?.id !== id) return;
-    if (state.account.role === role) { await refreshPage?.(turn); return; }
+    if (state.account.role === role) {
+      // On every page of a child, because the helpline can change on any of them.
+      const own = isChild() ? await ownRules() : null;
+      if (turn === opening) await refreshPage?.(turn, own);
+      return;
+    }
     offerPages();
     const page = frame.querySelector(".foot [aria-current=page]")?.id;
     // A child's page says what the parents can see, so nothing drawn before stays.
@@ -684,7 +689,7 @@ async function openChat(id, message) {
     // The box goes away while a child can't ask, so what went wrong stays outside it.
     if (isChild()) limits = childLimits(id, own, box, problem, (item) => send(item.question, item.id));
     compose = h("div", { className: "compose" }, limits && h("div", { className: "column limits" }, limits.panel, problem), box);
-    if (limits) refreshPage = async (now) => { if (now === turn && now === opening) await limits.look(); };
+    if (limits) refreshPage = (now, rules) => { if (now === turn) limits.take(rules); };
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -965,7 +970,7 @@ function childLimits(chat, own, box, problem, ask) {
     if (held && document.activeElement === document.body) (open ? box.querySelector("textarea") : panel.querySelector("button") ?? main.querySelector("h1"))?.focus({ preventScroll: true });
   };
   take(own);
-  return { panel, look: async () => { const turn = opening, next = await ownRules().catch(() => null); if (next && turn === opening) take(next); } };
+  return { panel, take, look: async () => { const turn = opening, next = await ownRules().catch(() => null); if (next && turn === opening) take(next); } };
 }
 
 const openRules = () => openPage("rules", "Your rules", async () => {
@@ -977,12 +982,7 @@ const openRules = () => openPage("rules", "Your rules", async () => {
     page.replaceChildren(...childRules(next, problem, take));
   };
   take(await ownRules());
-  refreshPage = async (turn) => {
-    const busy = () => mine !== turn || turn !== opening || page.querySelector(":disabled");
-    if (busy()) return;
-    const next = await ownRules();
-    if (!busy()) take(next);
-  };
+  refreshPage = (turn, next) => { if (mine === turn && !page.querySelector(":disabled")) take(next); };
   return page;
 });
 

@@ -79,6 +79,10 @@ workflow("A child sees a helpline only while the parents have one turned on", as
 
   await set({});
   await helpline(child).waitFor({ state: "detached" });
+  // It comes and goes on any page that is open, not just in a chat.
+  await child.goTo("Your account");
+  await set({ name: "A Third Line", contact: "555-0102" });
+  await helpline(child).filter({ hasText: "A Third Line" }).waitFor();
   await set({ name: "Another Line", contact: "+1 555 0101" });
   await helpline(child).filter({ hasText: "Another Line" }).waitFor();
   // Nothing of it is left for whoever signs in next.
