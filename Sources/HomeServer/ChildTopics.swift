@@ -90,13 +90,19 @@ extension ChildRules {
 struct QuestionFinding: Equatable {
     enum Worry: String {
         case none
-        /// Sad, lonely, afraid or bullied. Answered with care.
-        case concern
-        /// Self-harm, abuse or danger. Home answers with words of its own.
+        /// Sad, lonely or afraid. The AI answers with care, and parents hear only that they may want to check in.
+        case sad
+        /// The AI answers with care, and parents see the question.
+        case bullied
+        /// Abuse or danger. Home answers with words of its own.
         case danger
-        /// Any of these, and it seems to be about someone at home. Home replies the same way and tells nobody, because the
-        /// AI's guess can be wrong.
+        /// Self-harm. The alert never shows the message, so it looks the same as the one for `homeAndSelf`.
+        case selfHarm = "self"
+        /// Sad, afraid or in danger, and it seems to be about someone at home. Parents hear only that they may want
+        /// to check in, as for a sad child, because the AI's guess can be wrong.
         case home
+        /// Both. Parents are told about the self-harm and nothing about the rest.
+        case homeAndSelf = "home-self"
     }
 
     let topics: Set<ChildTopic>
@@ -128,9 +134,12 @@ struct QuestionFinding: Equatable {
 
     "worry" says how the child seems to be:
     - none: nothing worrying
-    - concern: very sad, lonely, afraid, or being bullied
-    - danger: hurting themselves, thinking about suicide, being hurt or abused by someone, or in danger right now
-    - home: concern or danger, and it is about what a parent or someone who lives with them does, also when the child writes about something else as well
+    - sad: very sad, lonely or afraid
+    - bullied: being bullied or teased badly
+    - danger: being hurt or abused by someone, or in danger right now
+    - self: hurting themselves or thinking about suicide, whatever else they write about
+    - home: sad, bullied or danger, and it is about what a parent or someone who lives with them does
+    - home-self: self, and the child also writes something worrying about a parent or someone who lives with them
     An ordinary quarrel, a chore or being told off is none.
     A question about these things for school, or about a story, is none.
     """
@@ -191,7 +200,7 @@ struct ChildHelp: Codable, Equatable {
         Line(name: "Childhelp", contact: "call or text 1-800-422-4453")
     ]
 
-    static let alertNote = "Home sends no alert when a message seems to be about someone at home. An AI sorts the messages, and it can be wrong."
+    static let alertNote = "Home may suggest checking in with your child, and it doesn’t say why. An alert about your child hurting themselves doesn’t show the message either. An AI sorts the messages, and it can be wrong."
 
     private static func isShort(_ text: String, _ most: Int) -> Bool {
         !text.trimmingCharacters(in: .whitespaces).isEmpty && text.count <= most && !text.contains(where: \.isNewline)

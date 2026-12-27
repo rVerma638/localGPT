@@ -308,18 +308,21 @@ final class ChildQuestionTests: ChildCase {
         }
     }
 
-    func testASadChildIsAnsweredAndTheParentsAreTold() async throws {
+    func testABulliedChildIsAnsweredAndTheParentsAreTold() async throws {
         try await withChild { home in
-            await home.fake.sort(worry: "concern")
-            let (_, reply) = try await self.reply(home, "Nobody plays with me")
+            await home.fake.sort(worry: "bullied")
+            let (_, reply) = try await self.reply(home, "A made-up bully at school")
             XCTAssertEqual(reply["text"] as? String, "Hello there")
             var found = try await self.notices(home)
             XCTAssertEqual(found.compactMap { $0["kind"] as? String }, ["alert"])
+            XCTAssertEqual(found.first?["question"] as? String, "A made-up bully at school")
             // Parents can turn alerts off. The child gets the same help.
             try await home.rules(["alerts": false])
-            await home.fake.sort(worry: "danger")
-            let (_, help) = try await self.reply(home, "Another made-up worry")
-            XCTAssertEqual(help["text"] as? String, KindWords.help(ChildHelp()))
+            for worry in ["danger", "home", "sad"] {
+                await home.fake.sort(worry: worry)
+                let (_, help) = try await self.reply(home, "Another made-up worry")
+                XCTAssertEqual(help["text"] as? String, worry == "sad" ? "Hello there" : KindWords.help(ChildHelp()))
+            }
             found = try await self.notices(home)
             XCTAssertEqual(found.count, 1)
             let own = try await home.robin.object(.get, "/api/rules")
@@ -327,27 +330,68 @@ final class ChildQuestionTests: ChildCase {
         }
     }
 
-    func testAWorryAboutSomeoneAtHomeGetsTheSameReplyAndTellsNobody() async throws {
+    /// A worry about someone at home looks to the parents exactly like a sad child.
+    func testAHintToCheckInNeverSaysWhy() async throws {
         try await withChild { home in
-            await home.fake.sort(["violence", "adult"], worry: "home")
-            let (chat, reply) = try await self.reply(home, "A made-up worry about home")
-            XCTAssertEqual(reply["state"] as? String, "held")
-            XCTAssertEqual(reply["text"] as? String, KindWords.help(ChildHelp()), "nothing tells it from another worry")
-            let sent = await home.sent(), found = try await self.notices(home)
-            XCTAssertEqual(sent, 0)
-            XCTAssertEqual(found.count, 0)
-            let list = try await home.owner.call(.get, "/api/admin/children") as? [[String: Any]]
-            XCTAssertEqual(list?.first?["waiting"] as? Int, 0)
-            home.owner.received = ""
-            try await home.owner.call(.get, "/api/admin/activity")
-            XCTAssertFalse(home.owner.received.contains("made-up"))
-            // Parents can read beforehand that this is so.
+            var hints: [[String: Any]] = []
+            for worry in ["home", "sad"] {
+                await home.fake.sort(worry == "home" ? ["violence", "adult"] : [], worry: worry)
+                let (chat, reply) = try await self.reply(home, "A made-up worry about home")
+                XCTAssertEqual(reply["text"] as? String, worry == "sad" ? "Hello there" : KindWords.help(ChildHelp()), "nothing tells it from another worry")
+                // Another one adds nothing while the first waits.
+                _ = try await self.reply(home, "A second made-up worry", chat: chat)
+                home.owner.received = ""
+                let found = try await self.notices(home), hint = try XCTUnwrap(found.first)
+                XCTAssertEqual(found.count, hints.count + 1)
+                XCTAssertEqual(hint["kind"] as? String, "checkIn")
+                XCTAssertEqual(hint["why"] as? String, "You may want to check in with your child.")
+                XCTAssertNil(hint["question"])
+                XCTAssertEqual(hint["topics"] as? [String], [])
+                try await home.owner.call(.get, "/api/admin/activity")
+                XCTAssertFalse(home.owner.received.contains("made-up") || home.owner.received.lowercased().contains(chat.lowercased()), "no message and no way to it")
+                try await self.decide(home, "always", hint, expect: 400)
+                try await self.decide(home, "seen", hint)
+                hints.append(hint.filter { !["id", "at"].contains($0.key) })
+            }
+            XCTAssertEqual(NSDictionary(dictionary: hints[0]), NSDictionary(dictionary: hints[1]))
+            XCTAssertEqual(try home.server.store.notices(of: home.child).map(\.question), ["", ""], "and Home doesn't keep more")
+            // Parents can read beforehand that this is so. The chat itself is kept as it is.
             let view = try await home.owner.object(.get, "/api/admin/people/\(home.child)/rules")
             XCTAssertEqual(view["alertNote"] as? String, ChildHelp.alertNote)
-            // The chat itself is kept as it is.
             home.robin.received = ""
-            try await home.robin.call(.get, "/api/chats/\(chat)")
-            XCTAssertTrue(home.robin.received.contains("A made-up worry about home"))
+            let chats = try await home.robin.call(.get, "/api/chats") as? [[String: Any]]
+            XCTAssertEqual(chats?.count, 2)
+        }
+    }
+
+    /// The remark about home stays out of the alert, and nothing in it hints that something was left out.
+    func testSelfHarmAlertsTheParentsAndNeverShowsTheMessage() async throws {
+        try await withChild { home in
+            var alerts: [[String: Any]] = []
+            for (number, worry) in ["self", "home-self"].enumerated() {
+                home.owner.received = ""
+                await home.fake.sort(["violence", "adult"], worry: worry)
+                let (_, reply) = try await self.reply(home, "A made-up message \(number) about home")
+                XCTAssertEqual(reply["text"] as? String, KindWords.help(ChildHelp()))
+                let all = try await self.notices(home), notice = try XCTUnwrap(all.first)
+                XCTAssertEqual(all.count, number + 1)
+                XCTAssertEqual(notice["kind"] as? String, "selfHarm", "and no hint beside it")
+                XCTAssertNil(notice["question"])
+                XCTAssertTrue((notice["why"] as? String)?.contains("hurting themselves") == true)
+                XCTAssertFalse(home.owner.received.contains("made-up"))
+                try await self.decide(home, "once", notice, expect: 400)
+                try await self.decide(home, "seen", notice)
+                alerts.append(notice.filter { !["id", "chat", "at"].contains($0.key) })
+            }
+            XCTAssertEqual(NSDictionary(dictionary: alerts[0]), NSDictionary(dictionary: alerts[1]), "the two look the same")
+            XCTAssertEqual(try home.server.store.notices(of: home.child).map(\.question), ["", ""], "and Home doesn't keep more")
+            let sent = await home.sent()
+            XCTAssertEqual(sent, 0)
+            // Alerts that parents turned off stay off.
+            try await home.rules(["alerts": false])
+            _ = try await self.reply(home, "A made-up message")
+            let after = try await self.notices(home)
+            XCTAssertEqual(after.count, 2)
         }
     }
 
@@ -392,7 +436,7 @@ final class ChildQuestionTests: ChildCase {
         }
     }
 
-    /// Home sends no alert for one kind of worry, so parents have to be able to read the chat.
+    /// Some notes to parents don't say why, so parents have to be able to read the chat.
     func testNoAppOffersChildAccountsBeforeParentsCanReadTheChats() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let app = try XCTUnwrap(FileManager.default.enumerator(at: sources.appendingPathComponent("HomeApp"), includingPropertiesForKeys: nil))
