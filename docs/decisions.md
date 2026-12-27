@@ -33,6 +33,62 @@
 
 `POST /api/migration/contents` lists what can be chosen, with titles. `POST /api/migration/import` takes `{chats?, files?, facts?, digests?, schedules?, instructions?}`, the first four as lists of IDs, and answers `{parts: [{kind, chosen, added, present, left}], unmatched, instructions}`. There is no undo, so the page should offer a backup first. No database version changes.
 
+## ADR 025 · Automatic backups
+
+**26 December 2026 · [#57](https://github.com/rVerma638/localGPT/issues/57), on a branch, pending checks on the owner's Mac.** Adds to the backups in ADR 017, with the same file and the same code.
+
+- **Off until the owner sets it.** The owner names a folder that exists, daily or weekly, and how many to keep, from 1 to 60. It needs a backup code first. Home never makes the folder, so a disk that isn't connected gives an error instead of a copy in the wrong place.
+- **Checked before it counts.** The file is written under a temporary name, then read back and prepared for a restore in full, with the same code a new Mac runs. Only then does it get its name, and only after that are the oldest removed. If any step fails, the file goes and the earlier ones stay.
+- **Home deletes only its own.** It keeps a list of what it made, with the SHA-256 of each. Before it removes one, it reads the whole file and compares. A file that is something else now is left alone and forgotten, and one that can't be read is left alone and tried again after the next backup. The settings and the file are checked once more at the moment of deleting. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
+- **A crash at any point** leaves the earlier backups whole. The next run tidies up.
+- **Failures are shown to the owner** in our own words and tried again after an hour. The activity log says that a backup was made, without its folder.
+- **Settings that change meanwhile win.** A new owner, a new code or other settings make a backup in progress worthless, so it is thrown away. Taking over ends automatic backups, because the earlier owner chose the folder. A restored home starts with them off, so two Macs never tidy the same folder.
+- **Not covered.** A set time of day, folders that need macOS to give permission, checking older backups again, and warning anyone but the owner. A folder on the same disk is allowed and marked, but doesn't protect against losing that disk. After a new code, older files still need the older code.
+
+The settings are stored as before, so the database version stays the same.
+
+## ADR 024 · Estimated cost
+
+**26 December 2026 · [#26](https://github.com/rVerma638/localGPT/issues/26), on a branch, pending checks on the owner's Mac.** Adds to the limits in ADR 017, which still count tokens.
+
+- **Prices are typed in.** Providers' lists don't give them, and a built-in table would go out of date unseen. An admin enters a currency, a price per million tokens read and written, and where the price comes from. Home keeps the date.
+- **Optional.** Without a price, usage reads in tokens as before. A missing price is shown as missing and never as zero, and the report counts the messages it left out. Zero can be entered, such as for a model on this Mac.
+- **An estimate.** This month's tokens times the price entered now, so a changed price changes the whole month. Amounts are exact decimals, sent as text. Different currencies are never added up.
+- **Unfinished replies give a range:** what arrived, and the most that could have been written.
+- **A price belongs to a provider and model, not to a name.** Usage now keeps the provider's ID. Earlier entries get the provider with that name, unless two share it. A removed provider's prices stay, so its last month still adds up.
+- **Only admins see costs,** by person and model. The report holds no messages or keys.
+- **Not covered.** Discounts, cached input, tiers, taxes and fees that aren't per token, limits in money, and earlier months. home.v1.db moves to version 9, one way.
+
+## ADR 023 · The offline demo in Home
+
+**26 December 2026 · [#20](https://github.com/rVerma638/localGPT/issues/20), on a branch, pending checks on the owner's Mac.**
+
+- **Not a provider.** The demo has no address, key or settings, and its replies are written by code that can't make a request. Anyone who can chat can use it without a key, a connection or a model that is turned on.
+- **Chosen, never chosen for someone.** It stays out of the list of models, which the page picks from, and can't be kept as a preferred model. A missing model or a failed provider gives the same error as before.
+- **Labelled in the data.** Each reply says in its text and in the note below it that it is a demo and not an AI answer, so an old page, a copy or an export says so too. The chat's model reads as Offline demo.
+- **Otherwise a chat.** It arrives in pieces and can be stopped, reopened, continued and backed up like any other. It keeps to the demo, as every chat keeps its model.
+- **Not counted.** It uses no tokens, so it adds nothing to usage and works when a limit is reached.
+- **Not covered.** Questions about files. A page has to offer the demo before people can start one.
+
+## ADR 021 · Provider status and model tests
+
+A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
+
+- **Provider:** when it last answered, and its latest problem: key, credit, too many messages, outage or connection. This comes only from requests someone made. Nothing is sent in the background to check.
+- **Key:** proven once a model replies, or for OpenAI and Anthropic once the list arrives. Other providers may list models to anyone. A key the provider turns down is no longer proven, and only a reply clears a key or credit problem. A list clears only an outage or connection problem.
+- **Model:** working, not tested, unavailable (not found, or not allowed for this key), or doesn't work here. A 403 concerns the model being used, unless it answers a request for the list. Only a test can give the last label, and only when the reply was empty, the message was too long or the provider named a part of the request the model doesn't take. A plain 400 proves nothing, because Anthropic also sends it for a spending limit. A thinking model that reaches its length limit first keeps the label it had. Another key clears all three.
+- **Test:** an admin starts it for one model, after reading that it may cost a little. It sends one fixed message in the same format as a chat, without the home's instructions, counts toward the admin's usage and limit, and is never repeated by itself.
+- **Errors:** a provider's status and fixed error codes choose one of our own messages. Its words are dropped, because they can repeat a key or a question. A wait in seconds is passed on when the provider gives one.
+- **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. If it was turned off or removed, the page says so and selects nothing until the person chooses. A chat never changes its model.
+
+**26 December 2026 · Added for [#25](https://github.com/rVerma638/localGPT/issues/25):**
+
+- **One word per model.** The server says for each choice and each chat whether the model is working, unknown, unavailable, unsupported, off or removed. A model that is only listed is unknown.
+- **Another list forgets nothing.** What a listed model did here is kept when the list is updated, also for a model that is turned off. A model that is off and leaves the list goes, and starts afresh if it returns.
+- **An answer in another form** than a chat reply, such as an embedding, now counts as unsupported in a test. A connection that broke still shows nothing.
+
+Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
+
 ## ADR 022 · Reading localGPT.app's data
 
 **26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.
@@ -57,19 +113,6 @@
 - **Preview (#45).** The owner can see counts, duplicates, what can't move, where it would go and ways back, on the Backup page. It reads both sides and changes neither. The answer holds only counts and fixed words. No request can name a folder or a key: they come from whoever starts the server, and neither app passes them yet, so only the tests show it. Something is a duplicate when the same person already has the same text, or when it is in localGPT.app twice.
 - **Not covered.** The import (#48) and handing over schedules (#52).
 
-## ADR 021 · Provider status and model tests
-
-A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
-
-- **Provider:** when it last answered, and its latest problem: key, credit, too many messages, outage or connection. This comes only from requests someone made. Nothing is sent in the background to check.
-- **Key:** proven once a model replies, or for OpenAI and Anthropic once the list arrives. Other providers may list models to anyone. A key the provider turns down is no longer proven, and only a reply clears a key or credit problem. A list clears only an outage or connection problem.
-- **Model:** working, not tested, unavailable (not found, or not allowed for this key), or doesn't work here. A 403 concerns the model being used, unless it answers a request for the list. Only a test can give the last label, and only when the reply was empty, the message was too long or the provider named a part of the request the model doesn't take. A plain 400 proves nothing, because Anthropic also sends it for a spending limit. A thinking model that reaches its length limit first keeps the label it had. Another key clears all three.
-- **Test:** an admin starts it for one model, after reading that it may cost a little. It sends one fixed message in the same format as a chat, without the home's instructions, counts toward the admin's usage and limit, and is never repeated by itself.
-- **Errors:** a provider's status and fixed error codes choose one of our own messages. Its words are dropped, because they can repeat a key or a question. A wait in seconds is passed on when the provider gives one.
-- **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. If it was turned off or removed, the page says so and selects nothing until the person chooses. A chat never changes its model.
-
-Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
-
 ## ADR 020 · Everyday chat in Home
 
 **25 December 2026 · On a branch stacked on step 6, pending checks on the owner's Mac.**
@@ -82,6 +125,25 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Nothing is sent again by itself.** After a failed or stopped reply a person can send the question again, edit it or ask in a new chat. When the page can't tell whether the reply finished, it offers only to check.
 - **Versions.** Chat files move to version 3 and home.v1.db to version 7, one way. Nothing changes in home.v1.db itself, so an earlier build stops at once instead of failing at the chats.
 
+## ADR 030 · Text extraction measured on made-up files
+
+**Accepted for issue #33, 26 December 2026.** `CitationCorpus` holds made-up text files and PDFs whose facts sit at known lines and pages. `CitationTests` asks about each fact through Home's API and opens the first passage found. It passes only if that passage holds the fact, names its line or page, and opens at the same words. Only what this measured was changed.
+
+| Problem | Files | Before | Now |
+|---|---|---|---|
+| Form feeds and Unicode separators counted as line ends | `printed.txt`, `separators.txt` | Line 41 cited as 43, line 88 as 91 | Lines end at LF, CR or CR LF, as in editors |
+| Joined letters such as ﬁ and ﬃ | `ligatures.txt`, `ligature-names.pdf`, `ligature-map.pdf` | Nothing found. In the PDFs only the joined ffi failed | A search also tries the joined spelling |
+| Invisible hyphens inside words | `soft-hyphens.txt` | Nothing found | Left out of passages |
+| Words divided over two lines | `hyphenated.txt`, `hyphenated.pdf` | Nothing found | A search also tries each division, for the first 16 words |
+| Text typed into a form field | `form.pdf` | Nothing found | Added at the end of its page's text. Password and hidden fields are left out |
+| Languages without spaces | `chinese.txt` | Nothing found | Unchanged, a known gap. Words are found only whole, between spaces |
+
+Already right before: the three kinds of line end, files over 64 KB, very long lines, byte order marks, separate accents, and PDFs with empty pages, turned pages, columns, spaces made by moving, or a hidden text layer.
+
+A text saved by an earlier build keeps its old line numbers, so its citations still open at the same words. Passages without invisible hyphens and with form fields apply to files added from now on. Add an older file again to get them.
+
+`gap` in the corpus marks a known failure, and its test fails once the gap is closed. Revisit for languages without spaces, which need another way to split words in the index. PDFs can only be measured on a Mac.
+
 ## ADR 019 · Digests and schedules in Home
 
 **24 December 2026 · Step 6, on a branch, pending checks on the owner's Mac.**
@@ -89,11 +151,23 @@ Status and choices are stored as settings, so the database version stays the sam
 - **The same digests.** A digest covers up to four texts and picks out open checklist items, or first lines, with the rules from localGPT.app. The server makes it and sends nothing to a provider. Each person sees only their own.
 - **Several schedules.** localGPT.app allows one active schedule. In Home each person can have up to 20, once, daily or weekly, in the time zone of the browser that made them.
 - **One run per slot.** The result and the schedule's place are saved in one transaction, and only if the schedule hasn't moved meanwhile. A stop or crash at any point leaves a run either finished once or still to do. The lock from ADR 016 allows one server per data folder.
+- **Checked again before saving** ([#17](https://github.com/rVerma638/localGPT/issues/17)). Reading takes time, so the save also requires that the person still has access, that the schedule wasn't stopped or started again, and that the digest and its texts are as they were. Otherwise nothing is saved. A slot that is still wanted runs on the next round. A run by hand gets the same checks.
+- **Starting again after the clock went back** skips a slot that already ran, for up to a day. A schedule whose last run lies further ahead ran on a wrong clock, and starts from the present.
 - **Late runs.** After sleep or a restart, only the latest missed slot runs, and only within an hour. A single run missed by more is marked as missed.
 - **Clock changes.** A time that happens twice in one night runs once. This corrects `ScheduleTiming`, which localGPT.app shares.
 - **Results hold places, not words.** They store which lines were found, and the words are read from the file each time. Removing a file therefore removes its lines from earlier results. A schedule whose file is gone stops and says why.
 - **Restoring pauses schedules,** so two Macs with one backup don't both run them. Their owner starts them again.
 - **Not covered.** Digests written by a model, notifications, waking the Mac, and importing schedules from localGPT.app, which is step 7. home.v1.db moves to version 6, one way.
+
+## ADR 031 · Private access from other devices
+
+**26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
+
+- **Home keeps listening on 127.0.0.1 only.** A private network in front of it, Tailscale Serve first, carries encrypted connections from the household's devices.
+- **The network isn't an identity.** Home's accounts stay the only one. Each device is enrolled once with a code from the Mac, and the person still signs in.
+- **The network can be switched.** Home keeps its own protections and asks a network for two rules only: which addresses are its own, and how a public request looks. Switching ends every enrolled device.
+- **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
+- **Keys, backups, codes, setup and takeover stay on the Mac.**
 
 ## ADR 018 · Knowledge in Home
 
@@ -113,15 +187,20 @@ Status and choices are stored as settings, so the database version stays the sam
 **24 December 2026 · Step 3 except the demo model, on a branch, pending checks on the owner's Mac.**
 
 - **Limits count tokens.** Providers report tokens, not prices, so a limit in money would need prices typed in by hand. A limit is per person and calendar month, on the server's clock. Set one in the provider's account too, because these counts can differ from the bill.
-- **Booked before sending.** The check and an estimate of the question are saved in one transaction before anything is sent. The provider's count replaces the estimate. Without a final count the estimate stands. A request the provider refused costs nothing. A reply that has begun may finish past the limit.
+- **Booked before sending** ([#16](https://github.com/rVerma638/localGPT/issues/16)). The check, an estimate of the question and the longest reply are saved in one transaction before anything is sent, also for a model test. The provider is asked to write no more than was booked. With less left than the usual reply length, it is asked for a shorter one, and with less than 256 tokens left nothing is sent.
+- **What an ending counts.** Refused or never reached: nothing. A count from the provider: that count, even if it is over what was booked. A whole reply without a count: an estimate from its text. A reply cut at its length without a count: all that was booked. A reply that was stopped, broke off or was lost in a crash: what arrived is shown as used, and the rest of the booking stays held against the limit until the month ends, because the provider may have written or thought more than arrived. An admin can raise the limit if that gets in the way.
+- **What can still pass a limit.** The question's size is an estimate of three bytes to a token, so unusual text can count more. A provider that ignores the length it was given can also go over. Both are counted afterwards, so the next message is held back.
+- **Months.** A reply counts in the month its question was sent, also when it ends in the next.
 - **Usage is separate from chats.** It holds amounts, providers and models, never text. Deleting a chat doesn't lower it.
 - **Activity.** Sign-ins and changes to people, providers, limits and codes, kept for a year. Admins see it. It holds names and settings, never messages, keys or links.
-- **One backup file.** It holds copies of the databases as they are, encrypted with the main key, and a sealed list with that key and a digest of every file. A printed code of 125 random bits seals the list. The owner can see the code again with their password. The Keychain isn't copied.
+- **One backup file.** It holds copies of the databases as they are, encrypted, and a sealed list with their key and a digest of every file. A printed code of 125 random bits seals the list. The owner can see the code again with their password. The Keychain isn't copied.
 - **Restoring only fills an empty home.** It needs the setup link from the app, so it can't replace a home in use. Every byte is checked, the files are encrypted again with the new Mac's own key, and the accounts file goes in last. Sessions and links are removed.
+- **A new owner needs a new code** ([#15](https://github.com/rVerma638/localGPT/issues/15)). Taking over removes the backup code, because the earlier owner knows it. Until the new owner makes one, no backup can be made. Earlier files still open with the earlier code. A download checks before each part that it still goes to the owner.
+- **Each backup has a key of its own.** Before, a backup held the home's main key, so anyone who could open one could read a later one without its code. Now the copies are encrypted again for each file, which takes longer and needs free space for them twice. Backups made before this still open, and still hold the main key, so keep or destroy them with care.
 - **A backup is one moment** ([#14](https://github.com/rVerma638/localGPT/issues/14)). Every database is held still while all are copied, so an account, its chats and its files always match. Anyone saving meanwhile waits. On a Mac's own disk the copies are clones and take little time. On another disk a large home waits longer.
 - **A restore is whole or absent.** The checked files wait in a folder of their own. Renaming that folder decides the restore, and the next start finishes a decided one. Before that a crash leaves an empty home. If the files can't be put in place while Home runs, setup is refused until it is opened again.
 - **Strays are set aside.** Chats and files found in a home without an owner move to a `set-aside-` folder, so a new owner never receives them and nothing is deleted. The app has no way to open that folder.
-- **Not covered.** Backups are made by hand, not on a schedule. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
+- **Not covered.** Backups on a schedule, which ADR 025 adds. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
 
 ## ADR 016 · Home runs as a background service
 
