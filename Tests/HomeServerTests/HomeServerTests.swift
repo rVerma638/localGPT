@@ -175,6 +175,11 @@ final class Browser {
     }
 }
 
+extension HomeServer {
+    /// Runs what is due as if no time passed meanwhile.
+    func runDueTasks(now: Date) async throws { try await runDueTasks(clock: { now }) }
+}
+
 class HomeTestCase: XCTestCase {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let key = Data(repeating: 4, count: 32)
