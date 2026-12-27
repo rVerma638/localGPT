@@ -902,9 +902,12 @@ async function ownRules() {
 /// A setting of the parents that starts off. Without it, the page names no helpline.
 function helpline() {
   if (!isChild() || !state.helpline) return null;
-  const { name, number } = state.helpline;
-  return h("aside", { className: "helpline", "aria-label": "Helpline" }, "Need help? You can call " + name + ": ", h("a", { href: "tel:" + number.replace(/[^+\d]/g, "") }, number));
+  const { name, contact } = state.helpline;
+  return h("aside", { className: "helpline", "aria-label": "Helpline" }, `Need help? You can contact ${name}: `, withNumbers(contact));
 }
+
+/// A parent's words for how to reach someone, with the numbers in them ready to call.
+const withNumbers = (text) => text.split(/(\+?\d[\d\s().-]*\d)/).map((part, index) => index % 2 ? h("a", { href: "tel:" + part.replace(/[^+\d]/g, "") }, part) : part);
 
 /// What a child reads before the first question.
 const childNote = () => [h("p", {}, "Your parents can read your chats. ", h("button", { type: "button", className: "link", onclick: openRules }, "More about that")),
@@ -994,6 +997,7 @@ function childRules({ rules, time }, problem, take) {
       h("li", {}, rules.alerts ? "If a question sounds as if you are very sad, scared or in danger, they can get a note about it."
         : "They get no note when a question sounds as if you are very sad, scared or in danger.")),
     h("p", {}, "If you don’t want your parents to read something, don’t write it here."),
+    rules.emergency && h("p", {}, "If someone is in danger right now, call ", withNumbers(rules.emergency), "."),
     h("p", { className: "quiet" }, "Nobody else in this home can see your chats. Your questions go to the AI, which can be a company outside your home.")),
   h("section", { className: "section" }, h("h2", {}, "What you can do"),
     h("p", { className: "quiet" }, "Your parents choose this. Talk to them if you want something to change."),

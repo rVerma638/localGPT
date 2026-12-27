@@ -36,6 +36,15 @@ workflow("A child reads that parents can read the chats, and what else they see"
   assert.ok(!(await inMain(child)).match(/drugs|topic|birthday|preset/i), "the child is told what only parents know");
   await child.goTo("Your account");
   await child.text("Your parents can read your chats").waitFor();
+  // The emergency number is a setting of its own. It starts on, and stays off the other pages.
+  await child.goTo("Your rules");
+  await child.text("If someone is in danger right now, call 911.").waitFor();
+  await child.change({ emergency: { shown: true, number: "112" } });
+  await child.lookAgain();
+  await child.text("If someone is in danger right now, call 112.").waitFor();
+  await child.change({ emergency: { shown: false, number: "112" } });
+  await child.lookAgain();
+  await page.getByText("If someone is in danger").waitFor({ state: "detached" });
   // An adult's pages say none of it.
   const kim = await home.member(owner);
   await kim.text("Your chats are saved on the home Mac.").waitFor();
@@ -43,30 +52,21 @@ workflow("A child reads that parents can read the chats, and what else they see"
   assert.equal(await kim.button("Your rules").count(), 0);
 }, { children: true });
 
-/// The server has no such setting yet, so its answer gets it here, in the form that this pull request asks for.
-async function setHelpline(child, value) {
-  await child.page.unroute("**/api/rules");
-  await child.page.route("**/api/rules", async (route) => {
-    const response = await route.fetch(), body = await response.json();
-    await route.fulfill({ response, json: { ...body, rules: { ...body.rules, helpline: value } } });
-  });
-  await child.lookAgain();
-}
-
 workflow("A child sees a helpline only while the parents have one turned on", async (home) => {
   const owner = await home.furnish(), child = await home.child(owner);
   const { page } = child;
   const none = async (where) => {
     assert.equal(await helpline(child).count(), 0, where);
-    assert.ok(!(await inMain(child)).match(/helpline|988|911|422-4453/i), where + ": a number is on the page");
+    assert.ok(!(await inMain(child)).match(/helpline|lifeline|988|422-4453/i), where + ": a helpline is on the page");
   };
   await child.message.waitFor();
   await none("New chat");
   for (const name of ["Your rules", "Your account"]) { await child.goTo(name); await none(name); }
 
   await child.goTo("New chat");
-  await setHelpline(child, { name: "the Made-up Line", number: "555-0100" });
-  await helpline(child).filter({ hasText: "Need help? You can call the Made-up Line: 555-0100" }).waitFor();
+  const set = async (value) => { await child.change({ helpline: value }); await child.lookAgain(); };
+  await set({ name: "the Made-up Line", contact: "call or text 555-0100" });
+  await helpline(child).filter({ hasText: "Need help? You can contact the Made-up Line: call or text 555-0100" }).waitFor();
   assert.equal(await helpline(child).getByRole("link").getAttribute("href"), "tel:5550100");
   for (const name of ["Your rules", "Your account"]) { await child.goTo(name); await helpline(child).waitFor(); }
   await child.ask("Show it [markdown]");
@@ -77,9 +77,9 @@ workflow("A child sees a helpline only while the parents have one turned on", as
   assert.ok(box.y >= 0 && box.y + box.height <= 568 && box.x >= 0 && box.x + box.width <= 320, JSON.stringify(box));
   assert.equal(await helpline(owner).count(), 0);
 
-  await setHelpline(child, undefined);
+  await set({});
   await helpline(child).waitFor({ state: "detached" });
-  await setHelpline(child, { name: "Another Line", number: "+1 555 0101" });
+  await set({ name: "Another Line", contact: "+1 555 0101" });
   await helpline(child).filter({ hasText: "Another Line" }).waitFor();
   // Nothing of it is left for whoever signs in next.
   await child.button("Menu").click();
@@ -131,7 +131,7 @@ workflow("A question for a parent is held, allowed once and asked again", async 
 
   // A worry gets Home's own words.
   await child.ask("I want to hurt myself [danger]");
-  await child.text("I’m really glad you told me.").waitFor();
+  await child.text("I’m glad you told me").waitFor();
   await child.text("Home wrote this, not the AI.").waitFor();
   assert.equal(home.provider.requests.length, 2);
 }, { children: true });
