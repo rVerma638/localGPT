@@ -57,7 +57,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 8
+    private static let version = 9
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -181,6 +181,22 @@ final class HomeStore: @unchecked Sendable {
                 try db.transaction {
                     try db.execute("ALTER TABLE usage ADD COLUMN held INTEGER NOT NULL DEFAULT 0")
                     try db.execute("PRAGMA user_version = 8")
+                }
+            }
+            if current < 9 {
+                try db.transaction {
+                    // Usage kept only the provider's name, which can change. Earlier entries get the provider that has
+                    // the name now, unless two share it.
+                    try db.execute("""
+                    ALTER TABLE usage ADD COLUMN provider_id TEXT NOT NULL DEFAULT '';
+                    UPDATE usage SET provider_id = (SELECT id FROM provider WHERE name = usage.provider)
+                        WHERE (SELECT count(*) FROM provider WHERE name = usage.provider) = 1;
+                    CREATE TABLE rate(
+                        provider_id TEXT NOT NULL, model TEXT NOT NULL, entered INTEGER NOT NULL, currency TEXT NOT NULL,
+                        input TEXT NOT NULL, output TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider_id, model)
+                    );
+                    PRAGMA user_version = 9;
+                    """)
                 }
             }
         }
@@ -367,10 +383,15 @@ final class HomeStore: @unchecked Sendable {
     }
 
     /// Takes a fresh list from the provider. Models the family already uses stay, even when they are not listed.
+    /// What a listed model did here stays too, because being listed again shows nothing new about it.
     func refresh(_ models: [ProviderModel], of provider: UUID) throws {
         try db.locked {
             try db.transaction {
-                try db.execute("DELETE FROM model WHERE provider_id = ? AND enabled = 0", [.text(provider.uuidString)])
+                let listed = Set(models.map(\.id))
+                let off = try db.rows("SELECT id FROM model WHERE provider_id = ? AND enabled = 0", [.text(provider.uuidString)]) { $0.text(0) }
+                for id in off where !listed.contains(id) {
+                    try db.execute("DELETE FROM model WHERE provider_id = ? AND id = ?", [.text(provider.uuidString), .text(id)])
+                }
                 try db.execute("UPDATE model SET source = 'dropped' WHERE provider_id = ? AND source = 'listed'",
                                [.text(provider.uuidString)])
                 for model in models { try insert(model, provider: provider) }

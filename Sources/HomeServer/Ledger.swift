@@ -22,6 +22,10 @@ struct ModelUsage: Encodable, Equatable {
     let provider: String
     let model: String
     let usage: Usage
+    /// Nil when nobody entered a price, which is not the same as free.
+    var rate: Rate?
+    /// Nil without a price.
+    var cost: Cost?
 }
 
 /// Something worth looking back on, kept for a year. It holds names and settings, never messages, keys or links.
@@ -30,7 +34,7 @@ struct HomeEvent: Encodable, Equatable {
         case setUp, signedIn, invited, linkMade, invitationCancelled, joined, passwordReplaced, passwordChanged
         case accessOff, accessOn, roleChanged, limitChanged, recoveryCodeMade, tookOver
         case backupCodeShown, backupMade, restored
-        case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged
+        case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged, rateChanged, rateRemoved
         case sharedAdded, sharedChanged, sharedRemoved
     }
 
@@ -101,8 +105,9 @@ extension HomeStore {
                 }
                 try db.execute("DELETE FROM usage WHERE at < ?", [.int(Int(now.timeIntervalSince1970) - 400 * 86_400)])
                 try db.execute("""
-                INSERT INTO usage(account_id, at, provider, model, input, output, held) VALUES (?, ?, ?, ?, ?, 0, ?)
-                """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate), .int(output)])
+                INSERT INTO usage(account_id, at, provider, model, input, output, held, provider_id) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+                """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate), .int(output),
+                      .text(provider.id.uuidString)])
                 return .init(entry: try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0], output: output)
             }
         }
@@ -143,10 +148,16 @@ extension HomeStore {
     func usage(of person: UUID, now: Date = Date()) throws -> (used: Usage, limit: Int?, models: [ModelUsage]) {
         try db.locked {
             let models = try db.rows("""
-            SELECT provider, model, count(*), sum(input), sum(output), sum(max(held - output, 0)) FROM usage WHERE account_id = ? AND at >= ?
-            GROUP BY provider, model ORDER BY sum(input) + sum(output) DESC
+            SELECT u.provider, u.model, count(*), sum(u.input), sum(u.output), sum(max(u.held - u.output, 0)),
+                r.currency IS NOT NULL, coalesce(r.currency, ''), coalesce(r.input, ''), coalesce(r.output, ''), coalesce(r.source, '')
+            FROM usage u LEFT JOIN rate r ON r.provider_id = u.provider_id AND r.model = u.model
+            WHERE u.account_id = ? AND u.at >= ?
+            GROUP BY u.provider, u.model, u.provider_id ORDER BY sum(u.input) + sum(u.output) DESC
             """, [.text(person.uuidString), .int(Int(Self.month(of: now).timeIntervalSince1970))]) {
-                ModelUsage(provider: $0.text(0), model: $0.text(1), usage: Usage(messages: $0.int(2), input: $0.int(3), output: $0.int(4), held: $0.int(5)))
+                var found = ModelUsage(provider: $0.text(0), model: $0.text(1), usage: Usage(messages: $0.int(2), input: $0.int(3), output: $0.int(4), held: $0.int(5)),
+                                       rate: $0.int(6) == 1 ? Self.rate($0, from: 7) : nil)
+                found.cost = Cost.totals([found]).first
+                return found
             }
             return (models.reduce(Usage()) { $0 + $1.usage }, try limit(of: person), models)
         }
