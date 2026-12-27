@@ -23,6 +23,10 @@ extension HomeServer {
         let presets: [Preset]
         /// Fits the child's age better than the one in use. A parent applies it or turns it down.
         let suggested: ChildPreset?
+        /// Helplines to pick from.
+        let helplines: [ChildHelp.Line]
+        /// When Home sends no alert, for the page to show beside the alerts.
+        let alertNote: String
     }
 
     /// A child in the list that parents look at, so a wish for more time is found.
@@ -68,6 +72,9 @@ extension HomeServer {
             let internet: Bool
             /// Whether parents are told when the child seems to need help. The page says so.
             let alerts: Bool
+            /// The emergency number and helpline that the parents want shown.
+            let emergency: String?
+            let helpline: ChildHelp.Line?
             /// Questions that a parent allowed since, to ask again with one click.
             let allowed: [Allowed]
         }
@@ -91,12 +98,14 @@ extension HomeServer {
                                        age: rules.born?.age(on: Date()),
                                        providers: try store.providers().map(forChildren), time: try store.standing(of: id),
                                        topicTitles: Dictionary(uniqueKeysWithValues: ChildTopic.allCases.map { ($0.rawValue, $0.title) }),
-                                       presets: ChildPreset.allCases.map { .init(name: $0, ages: $0.ages, values: $0.values) }, suggested: rules.suggestion(now: Date())))
+                                       presets: ChildPreset.allCases.map { .init(name: $0, ages: $0.ages, values: $0.values) }, suggested: rules.suggestion(now: Date()),
+                                       helplines: ChildHelp.suggestions, alertNote: ChildHelp.alertNote))
     }
 
     private func ownRules(_ account: Account) throws -> Response {
         guard let rules = try store.rules(for: account) else { return try Self.json(OwnRules(rules: nil, time: nil)) }
         return try Self.json(OwnRules(rules: .init(deletesChats: rules.deletesChats, internet: rules.internet, alerts: rules.alerts,
+                                                   emergency: rules.help.emergency.shown ? rules.help.emergency.number : nil, helpline: rules.help.line,
                                                    allowed: try store.notices(of: account.id).filter { $0.state == .allowed }.map { .init(id: $0.id, chat: $0.chat, question: $0.question) }),
                                       time: try store.standing(of: account.id)))
     }
@@ -145,6 +154,13 @@ extension HomeServer {
             let preset: ChildPreset?
             /// Turns down a suggestion.
             let keptFrom: ChildPreset?
+            struct Helpline: Decodable {
+                /// Without a name and contact, none is shown.
+                let name: String?
+                let contact: String?
+            }
+            let helpline: Helpline?
+            let emergency: ChildHelp.Emergency?
         }
         router.patch("/api/admin/people/:id/rules") { request, context in
             let form = try await self.adminForm(Change.self, request)
@@ -156,6 +172,9 @@ extension HomeServer {
             guard form.hours?.isPossible != false else { throw HomeError.invalid("Enter hours for each day, or none, with an end after the start.") }
             guard form.topics?.keys.allSatisfy({ ChildTopic(rawValue: $0) != nil }) != false else { throw HomeError.invalid("Home doesn’t know one of these topics. Reload the page.") }
             guard form.daily?.isPossible != false else { throw HomeError.invalid("Enter a limit for the day of 0 or more, or none.") }
+            let line = form.helpline.flatMap { line in line.name == nil && line.contact == nil ? nil : ChildHelp.Line(name: line.name ?? "", contact: line.contact ?? "") }
+            guard line?.isPossible != false else { throw HomeError.invalid("Enter the helpline’s name and how to reach it, each in up to 80 characters.") }
+            guard form.emergency?.isPossible != false else { throw HomeError.invalid("Enter an emergency number of up to 20 characters.") }
             try self.store.changeRules(of: id, by: parent.id) { rules in
                 if form.born != nil { rules.setBorn(born, now: Date()) }
                 if let preset = form.preset { rules.apply(preset) }
@@ -168,6 +187,8 @@ extension HomeServer {
                 if let topics = form.topics { rules.topics.merge(topics) { $1 } }
                 if let voice = form.voice { rules.voice = voice }
                 if let alerts = form.alerts { rules.alerts = alerts }
+                if form.helpline != nil { (rules.help.line, rules.help.decided) = (line, true) }
+                if let emergency = form.emergency { rules.help.emergency = emergency }
                 if let models = form.models {
                     let unique = models.reduce(into: [ModelChoice]()) { if !$0.contains($1) { $0.append($1) } }
                     for new in unique where !rules.models.contains(new) { try self.store.checkOffered(new) }

@@ -61,6 +61,7 @@ struct ChildRules: Codable, Equatable {
     var preset: ChildPreset?
     /// A suggested one that a parent turned down, so it isn't suggested again.
     var keptFrom: ChildPreset?
+    var help = ChildHelp()
 
     init() {}
 
@@ -79,6 +80,7 @@ struct ChildRules: Codable, Equatable {
         alerts = try saved.decodeIfPresent(Bool.self, forKey: .alerts) ?? standard.alerts
         preset = try saved.decodeIfPresent(ChildPreset.self, forKey: .preset)
         keptFrom = try saved.decodeIfPresent(ChildPreset.self, forKey: .keptFrom)
+        help = try saved.decodeIfPresent(ChildHelp.self, forKey: .help) ?? standard.help
     }
 }
 

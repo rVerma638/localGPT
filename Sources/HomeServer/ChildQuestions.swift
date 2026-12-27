@@ -177,9 +177,9 @@ extension HomeServer {
         switch finding.worry {
         case .danger:
             if rules.alerts { try tell(.alert) }
-            return .say(KindWords.help)
-        // The alert would reach the people it may be about, so the child is pointed to help outside, and only there.
-        case .home: return .say(KindWords.helpOutside)
+            return .say(KindWords.help(rules.help))
+        // Nobody is told, and nothing but the chat keeps it. The rules a parent sees say so.
+        case .home: return .say(KindWords.help(rules.help))
         case .concern: if rules.alerts { try tell(.alert) }
         case .none: break
         }

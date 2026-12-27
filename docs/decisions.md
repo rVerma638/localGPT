@@ -16,7 +16,7 @@
 
 Every other topic is answered with care.
 
-- **A way to fill in the rules, not a mode.** Each value can be changed afterwards. Models, internet, alerts, deleting chats and a pause are never touched.
+- **A way to fill in the rules, not a mode.** Each value can be changed afterwards. Models, internet, alerts, the helpline, deleting chats and a pause are never touched.
 - **Entering the birthday picks the first one,** as long as no parent has changed these values. Without a birthday a child starts like `young`.
 - **At the next age, Home only suggests.** A parent applies it or turns it down, and is asked again at the age after.
 - **The child sees neither the preset nor the birthday,** and neither is sent to a provider.
@@ -33,18 +33,22 @@ Every other topic is answered with care.
 - **Eight topics,** each `open`, `careful` or `parent`. Violence, and death or scary news, start as careful. The others start with a parent.
 - **The child sees the same kind line whatever the topic.** It says that Home let the parents know, because it did. The held question isn't sent with later ones.
 - **Parents** see the question, the topics and why. **Once** lets the child send exactly that question again in that chat, without another check. **Always** also makes its topics careful. **Keep** leaves it.
-- **Danger.** Home answers in its own words, with a trusted adult, 911 and 988, and the AI isn't asked. Parents get an alert. For a child who seems sad, afraid or bullied, the AI answers, and parents get an alert too. Parents can turn alerts off.
-- **When the danger may be someone at home,** the words point to adults outside the home and to Childhelp, and **no alert is made**, because it could reach that person. The question stays in the chat. #56 has to settle what parents see there.
-- **Outside the hours, after the day's limit or during a pause** nothing is checked, so nobody notices a worry then. The child's page should always show where to find help (#56).
+- **Home is the family's, and the parents own it.** The owner decided that it isn't a child safety app. It doesn't judge what a child says, accuse anyone or report to anyone outside.
+- **A worry gets one kind, general reply** in Home's own words: talk to a grown-up you trust. It doesn't guess what happened or question the child, and it never says that the child is wrong or should keep it quiet. The AI isn't asked. Parents get an alert, and can turn alerts off. For a child who seems sad, afraid or bullied, the AI answers, and parents get an alert too.
+- **A worry about someone at home sends no alert to anyone,** also when the same message holds another worry, such as self-harm. The AI's guess can be wrong, and the alert could cause harm. The child gets the same reply. The guess isn't shown, saved or logged, and the question stays in the chat. `alertNote` says this to parents in the settings.
+- **Helplines are off** until a parent picks one, from two suggestions or their own. `help.decided` stays false until a parent has answered, so the page asks when the account is set up. The line with the emergency number is a setting of its own, and starts on with 911.
+- **No child accounts before parents can read a child's chats** (#56), because a skipped alert is visible nowhere else. A test fails if an app offers them earlier.
+- **What Home can't promise.** Questions and checks go to an outside provider, which has its own rules. The answering AI may name a helpline by itself.
+- **Outside the hours, after the day's limit or during a pause** nothing is checked, so nobody notices a worry then. The child's page can show the help that the parents chose (#56).
 - **No filter catches everything.** The check sorts the question and not the answer, a model can be wrong, and it can be tricked. The instructions stay as a second guard.
 
 | Address | Who | Body or answer |
 |---|---|---|
 | `GET /api/admin/people/:id/questions` | parents | `[{id, kind, state, question, at, topics, why}]`, the newest first. `kind` is `held` or `alert` |
 | `PUT /api/admin/people/:id/questions/:question` | parents | `{decision}`: `once`, `always` or `keep` for a held question, `seen` for an alert |
-| `PATCH /api/admin/people/:id/rules` | parents | also `topics: {name: level}` with only those that change, `voice` (`simple`, `older`, `teen`) and `alerts`. The answer adds `topicTitles` |
+| `PATCH /api/admin/people/:id/rules` | parents | also `topics: {name: level}` with only those that change, `voice` (`simple`, `older`, `teen`), `alerts`, `helpline: {name, contact}` or `{}` for none, and `emergency: {shown, number}`. The answer adds `topicTitles`, `helplines` and `alertNote`, and `rules.help` is `{emergency, line, decided}` |
 | `GET /api/admin/children` | parents | also `waiting`, the number nobody has looked at |
-| `GET /api/rules` | the child | also `alerts` and `allowed: [{id, chat, question}]` |
+| `GET /api/rules` | the child | also `alerts`, `allowed: [{id, chat, question}]`, and `emergency` and `helpline` where parents want them shown |
 | `POST /api/messages` | the child | also `allowed`, with the same `chat` and `text` |
 
 A reply has the new state `held` when Home spoke instead of the AI. Notices are kept as settings, up to 100 for each child, so the database version stays.
