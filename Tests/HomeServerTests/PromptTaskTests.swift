@@ -18,7 +18,7 @@ final class PromptTaskTests: HomeTestCase {
     }
 
     private func form(_ provider: String, _ change: [String: Any] = [:]) -> [String: Any] {
-        ["name": "Morning", "prompt": "What is on today?", "provider": provider, "model": "small", "when": daily()].merging(change) { $1 }
+        ["name": "Morning", "prompt": "What is on today?", "provider": provider, "model": "small", "when": daily(), "limit": ["tokens": 1_000_000]].merging(change) { $1 }
     }
 
     /// Runs with a member who has one task and a model that has answered.

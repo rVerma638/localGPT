@@ -2,6 +2,20 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 028 · Limits for tasks
+
+**26 December 2026 · [#43](https://github.com/rVerma638/localGPT/issues/43), on a branch.** Adds to ADR 017 and ADR 026. Tasks stay turned off until approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) is connected.
+
+- **Every task has a limit in tokens for a calendar month.** It can also have one in money. There is no task without a limit.
+- **One check for both limits.** The task's and the person's are read and booked in one transaction, right before sending. The provider is asked for no longer a reply than both allow, and nothing is sent when that is too short to be an answer.
+- **An unknown cost is not zero.** A limit in money needs a price for the model in the same currency. Without one, the task can't be made, or stops at its next run and says so. A limit in tokens alone needs no price, and the page is told that the cost is unknown.
+- **A reply that broke off keeps its booking,** as in ADR 017, for the task as well.
+- **Reaching a limit skips the run** and leaves the task on, because a new month settles it.
+
+The limits are estimates before sending. The question's size is estimated from its length, so the provider's count can be higher by that difference. A new price also applies to what was used earlier in the month. Someone can remove a task and make it again, which starts its own limit again but not the person's.
+
+home.v1.db moves to version 11, one way. A task from version 10 may use nothing until it is made again.
+
 ## ADR 027 · Custom times for tasks
 
 **26 December 2026 · [#36](https://github.com/rVerma638/localGPT/issues/36), on a branch.** Extends the times in ADR 026. Tasks are still turned off. Digests and localGPT.app keep once, daily and weekly as they were.

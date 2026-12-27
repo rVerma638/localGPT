@@ -16,6 +16,10 @@ extension HomeServer {
         let standing: ModelStanding
         let files: [UUID]
         let timing: RecurrenceForm
+        let budget: TaskBudget
+        /// This month's use, and what it cost where there is a price. Without one the cost is unknown, not zero.
+        let used: Usage
+        let cost: Cost?
         let state: DigestSchedule.State
         /// The next few runs. Empty when it isn't on.
         let upcoming: [Date]
@@ -45,8 +49,10 @@ extension HomeServer {
         return try Self.json(TasksView(
             available: runsPromptTasks,
             tasks: try store.tasks(of: person.id).map { task in
-                TaskView(id: task.id, name: task.name, prompt: task.prompt, providerID: task.choice.provider, provider: task.provider,
+                let spent = try store.spending(of: task, person: person.id, now: now)
+                return TaskView(id: task.id, name: task.name, prompt: task.prompt, providerID: task.choice.provider, provider: task.provider,
                          model: task.choice.model, standing: try standing(task.choice), files: task.files, timing: RecurrenceForm(task.timing),
+                         budget: task.budget, used: spent.used, cost: spent.rate.map { Cost(spent.used, at: $0) },
                          state: task.state, upcoming: task.next(now: now).map { [$0] + task.timing.preview(after: $0, count: 4) } ?? [])
             },
             runs: try store.taskRuns(of: person.id).prefix(30).map { run in
@@ -88,7 +94,7 @@ extension HomeServer {
                 switch error as? HomeError {
                 case ReplyCenter.full: try? store.release(run, of: task, due: due)
                 // The next month settles this one by itself.
-                case .monthlyLimit: try? store.taskBlocked(run, of: task, problem, stops: false)
+                case .monthlyLimit, .taskLimit: try? store.taskBlocked(run, of: task, problem, stops: false)
                 default: try? store.taskBlocked(run, of: task, problem, stops: true)
                 }
             }
@@ -105,7 +111,7 @@ extension HomeServer {
             // The last moment before sending, on the actor that also stops a person's replies.
             try store.checkStillWanted(task, for: person)
             _ = try self.proven(task.choice)
-            return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output)
+            return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output, task: task, now: now)
         }, settle: { try? store.settle($0, $1) })
         return try await replies.start(person: person, store: try store.chats(of: account), chat: nil, prompt: task.prompt,
                                        about: task.files.isEmpty ? nil : try question(about: task.files, for: account),
@@ -123,6 +129,13 @@ extension HomeServer {
             let model: String
             let files: [UUID]?
             let when: RecurrenceForm
+            /// The most it may use in a month. There is no task without one.
+            let limit: Limit
+        }
+        struct Limit: Decodable {
+            let tokens: Int
+            var currency: String?
+            var amount: String?
         }
         router.post("/api/tasks") { request, _ in
             _ = try self.reader(request)
@@ -133,12 +146,15 @@ extension HomeServer {
             guard !prompt.isEmpty else { throw HomeError.invalid("Write what to ask first.") }
             guard prompt.utf8.count <= HomeStore.promptLimit else { throw HomeError.invalid("This is too long for a task.") }
             let (provider, model) = try self.proven(ModelChoice(provider: form.provider, model: form.model))
+            let budget = try TaskBudget.checked(tokens: form.limit.tokens, currency: form.limit.currency, amount: form.limit.amount)
+            // Says now, rather than at the first run, that an amount can't be kept without a price.
+            if budget.money != nil { _ = try budget.room(for: 0, output: 0, after: Usage(), at: try self.store.db.locked { try self.store.savedRate(of: .init(provider: provider.id, model: model.id)) }) }
             let files = form.files ?? []
             guard Set(files).count == files.count, try self.files(files, for: person).count == files.count else {
                 throw HomeError.missing("One of these files can’t be used. Reload the page and choose again.")
             }
             try self.store.addTask(name, prompt: prompt, provider: provider, model: model.id, files: files,
-                                   timing: try form.when.timing(now: now), for: person.id, now: now)
+                                   timing: try form.when.timing(now: now), budget: budget, for: person.id, now: now)
             return try self.tasksView(person)
         }
 
