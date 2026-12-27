@@ -22,6 +22,7 @@ Only the test server can turn tasks on. The way to do so is visible inside this 
 - **A yes covers one exact task:** its question, provider, model, files with their contents, times, missed-run choice and limits. If any of that changes, the yes no longer counts. Its name isn't part of it.
 - **The page sends back what it showed.** The list gives each task a `scope`, and approving needs the same one. Someone can't approve a version they didn't see.
 - **Checked last.** Access, the task, its model, the approval and the limits are read again right before each run is sent. A yes replaces none of the other checks.
+- **By the clock at that moment.** Earlier tasks or a backup can hold up a run. So its approval and its month follow the time it is sent, not the time it was due, and the approval is checked once more when the request leaves. A run held up past its missed-run choice isn't sent.
 - **A run without a yes is skipped and says why.** The task stays on, so approving is all it takes.
 - **A restored home has no approvals.**
 
@@ -75,7 +76,7 @@ home.v1.db moves to version 10, one way.
 
 - **Off until the owner sets it.** The owner names a folder that exists, daily or weekly, and how many to keep, from 1 to 60. It needs a backup code first. Home never makes the folder, so a disk that isn't connected gives an error instead of a copy in the wrong place.
 - **Checked before it counts.** The file is written under a temporary name, then read back and prepared for a restore in full, with the same code a new Mac runs. Only then does it get its name, and only after that are the oldest removed. If any step fails, the file goes and the earlier ones stay.
-- **Home deletes only its own.** It keeps a list of what it made, and leaves a file alone when its size changed. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
+- **Home deletes only its own.** It keeps a list of what it made, with the SHA-256 of each. Before it removes one, it reads the whole file and compares. A file that is something else now is left alone and forgotten, and one that can't be read is left alone and tried again after the next backup. The settings and the file are checked once more at the moment of deleting. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
 - **A crash at any point** leaves the earlier backups whole. The next run tidies up.
 - **Failures are shown to the owner** in our own words and tried again after an hour. The activity log says that a backup was made, without its folder.
 - **Settings that change meanwhile win.** A new owner, a new code or other settings make a backup in progress worthless, so it is thrown away. Taking over ends automatic backups, because the earlier owner chose the folder. A restored home starts with them off, so two Macs never tidy the same folder.
@@ -106,6 +107,25 @@ The settings are stored as before, so the database version stays the same.
 - **Not counted.** It uses no tokens, so it adds nothing to usage and works when a limit is reached.
 - **Not covered.** Questions about files. A page has to offer the demo before people can start one.
 
+## ADR 021 · Provider status and model tests
+
+A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
+
+- **Provider:** when it last answered, and its latest problem: key, credit, too many messages, outage or connection. This comes only from requests someone made. Nothing is sent in the background to check.
+- **Key:** proven once a model replies, or for OpenAI and Anthropic once the list arrives. Other providers may list models to anyone. A key the provider turns down is no longer proven, and only a reply clears a key or credit problem. A list clears only an outage or connection problem.
+- **Model:** working, not tested, unavailable (not found, or not allowed for this key), or doesn't work here. A 403 concerns the model being used, unless it answers a request for the list. Only a test can give the last label, and only when the reply was empty, the message was too long or the provider named a part of the request the model doesn't take. A plain 400 proves nothing, because Anthropic also sends it for a spending limit. A thinking model that reaches its length limit first keeps the label it had. Another key clears all three.
+- **Test:** an admin starts it for one model, after reading that it may cost a little. It sends one fixed message in the same format as a chat, without the home's instructions, counts toward the admin's usage and limit, and is never repeated by itself.
+- **Errors:** a provider's status and fixed error codes choose one of our own messages. Its words are dropped, because they can repeat a key or a question. A wait in seconds is passed on when the provider gives one.
+- **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. If it was turned off or removed, the page says so and selects nothing until the person chooses. A chat never changes its model.
+
+**26 December 2026 · Added for [#25](https://github.com/rVerma638/localGPT/issues/25):**
+
+- **One word per model.** The server says for each choice and each chat whether the model is working, unknown, unavailable, unsupported, off or removed. A model that is only listed is unknown.
+- **Another list forgets nothing.** What a listed model did here is kept when the list is updated, also for a model that is turned off. A model that is off and leaves the list goes, and starts afresh if it returns.
+- **An answer in another form** than a chat reply, such as an embedding, now counts as unsupported in a test. A connection that broke still shows nothing.
+
+Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
+
 ## ADR 022 · Reading localGPT.app's data
 
 **26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.
@@ -130,25 +150,6 @@ The settings are stored as before, so the database version stays the same.
 - **Preview (#45).** The owner can see counts, duplicates, what can't move, where it would go and ways back, on the Backup page. It reads both sides and changes neither. The answer holds only counts and fixed words. No request can name a folder or a key: they come from whoever starts the server, and neither app passes them yet, so only the tests show it. Something is a duplicate when the same person already has the same text, or when it is in localGPT.app twice.
 - **Not covered.** The import (#48) and handing over schedules (#52).
 
-## ADR 021 · Provider status and model tests
-
-A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
-
-- **Provider:** when it last answered, and its latest problem: key, credit, too many messages, outage or connection. This comes only from requests someone made. Nothing is sent in the background to check.
-- **Key:** proven once a model replies, or for OpenAI and Anthropic once the list arrives. Other providers may list models to anyone. A key the provider turns down is no longer proven, and only a reply clears a key or credit problem. A list clears only an outage or connection problem.
-- **Model:** working, not tested, unavailable (not found, or not allowed for this key), or doesn't work here. A 403 concerns the model being used, unless it answers a request for the list. Only a test can give the last label, and only when the reply was empty, the message was too long or the provider named a part of the request the model doesn't take. A plain 400 proves nothing, because Anthropic also sends it for a spending limit. A thinking model that reaches its length limit first keeps the label it had. Another key clears all three.
-- **Test:** an admin starts it for one model, after reading that it may cost a little. It sends one fixed message in the same format as a chat, without the home's instructions, counts toward the admin's usage and limit, and is never repeated by itself.
-- **Errors:** a provider's status and fixed error codes choose one of our own messages. Its words are dropped, because they can repeat a key or a question. A wait in seconds is passed on when the provider gives one.
-- **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. If it was turned off or removed, the page says so and selects nothing until the person chooses. A chat never changes its model.
-
-**26 December 2026 · Added for [#25](https://github.com/rVerma638/localGPT/issues/25):**
-
-- **One word per model.** The server says for each choice and each chat whether the model is working, unknown, unavailable, unsupported, off or removed. A model that is only listed is unknown.
-- **Another list forgets nothing.** What a listed model did here is kept when the list is updated, also for a model that is turned off. A model that is off and leaves the list goes, and starts afresh if it returns.
-- **An answer in another form** than a chat reply, such as an embedding, now counts as unsupported in a test. A connection that broke still shows nothing.
-
-Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
-
 ## ADR 020 · Everyday chat in Home
 
 **25 December 2026 · On a branch stacked on step 6, pending checks on the owner's Mac.**
@@ -160,6 +161,25 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Unsent text stays in the browser tab.** It is kept in session storage with the open chat's ID, marked with the person, so a reload brings both back. It is not encrypted. It goes when the session ends in that tab, and it is never sent to the server before Send. Another tab doesn't see it.
 - **Nothing is sent again by itself.** After a failed or stopped reply a person can send the question again, edit it or ask in a new chat. When the page can't tell whether the reply finished, it offers only to check.
 - **Versions.** Chat files move to version 3 and home.v1.db to version 7, one way. Nothing changes in home.v1.db itself, so an earlier build stops at once instead of failing at the chats.
+
+## ADR 030 · Text extraction measured on made-up files
+
+**Accepted for issue #33, 26 December 2026.** `CitationCorpus` holds made-up text files and PDFs whose facts sit at known lines and pages. `CitationTests` asks about each fact through Home's API and opens the first passage found. It passes only if that passage holds the fact, names its line or page, and opens at the same words. Only what this measured was changed.
+
+| Problem | Files | Before | Now |
+|---|---|---|---|
+| Form feeds and Unicode separators counted as line ends | `printed.txt`, `separators.txt` | Line 41 cited as 43, line 88 as 91 | Lines end at LF, CR or CR LF, as in editors |
+| Joined letters such as ﬁ and ﬃ | `ligatures.txt`, `ligature-names.pdf`, `ligature-map.pdf` | Nothing found. In the PDFs only the joined ffi failed | A search also tries the joined spelling |
+| Invisible hyphens inside words | `soft-hyphens.txt` | Nothing found | Left out of passages |
+| Words divided over two lines | `hyphenated.txt`, `hyphenated.pdf` | Nothing found | A search also tries each division, for the first 16 words |
+| Text typed into a form field | `form.pdf` | Nothing found | Added at the end of its page's text. Password and hidden fields are left out |
+| Languages without spaces | `chinese.txt` | Nothing found | Unchanged, a known gap. Words are found only whole, between spaces |
+
+Already right before: the three kinds of line end, files over 64 KB, very long lines, byte order marks, separate accents, and PDFs with empty pages, turned pages, columns, spaces made by moving, or a hidden text layer.
+
+A text saved by an earlier build keeps its old line numbers, so its citations still open at the same words. Passages without invisible hyphens and with form fields apply to files added from now on. Add an older file again to get them.
+
+`gap` in the corpus marks a known failure, and its test fails once the gap is closed. Revisit for languages without spaces, which need another way to split words in the index. PDFs can only be measured on a Mac.
 
 ## ADR 019 · Digests and schedules in Home
 
@@ -175,6 +195,16 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Results hold places, not words.** They store which lines were found, and the words are read from the file each time. Removing a file therefore removes its lines from earlier results. A schedule whose file is gone stops and says why.
 - **Restoring pauses schedules,** so two Macs with one backup don't both run them. Their owner starts them again.
 - **Not covered.** Digests written by a model, notifications, waking the Mac, and importing schedules from localGPT.app, which is step 7. home.v1.db moves to version 6, one way.
+
+## ADR 031 · Private access from other devices
+
+**26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
+
+- **Home keeps listening on 127.0.0.1 only.** A private network in front of it, Tailscale Serve first, carries encrypted connections from the household's devices.
+- **The network isn't an identity.** Home's accounts stay the only one. Each device is enrolled once with a code from the Mac, and the person still signs in.
+- **The network can be switched.** Home keeps its own protections and asks a network for two rules only: which addresses are its own, and how a public request looks. Switching ends every enrolled device.
+- **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
+- **Keys, backups, codes, setup and takeover stay on the Mac.**
 
 ## ADR 018 · Knowledge in Home
 

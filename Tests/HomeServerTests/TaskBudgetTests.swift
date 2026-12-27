@@ -124,7 +124,8 @@ final class TaskBudgetTests: HomeTestCase {
 
     // MARK: Through the server
 
-    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600)
+    /// A full hour that is at least an hour away. XCTest makes this object long before the test runs, so the next one could be over by then.
+    private let hour = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 3600).rounded(.up) * 3600 + 3600)
 
     private func form(_ provider: String, _ limit: [String: Any]?, _ prompt: String = "What is on today?") -> [String: Any] {
         var calendar = Calendar(identifier: .gregorian)
@@ -169,6 +170,44 @@ final class TaskBudgetTests: HomeTestCase {
             XCTAssertEqual((tasks[1]["used"] as? [String: Any])?["messages"] as? Int, 0)
             XCTAssertNil(tasks[0]["cost"], "unknown, not zero")
             XCTAssertEqual((tasks[2]["budget"] as? [String: Any])?["money"] as? [String: String], ["currency": "USD", "amount": "1.50"])
+        }
+    }
+
+    /// The month ends while an earlier task holds up this one. What is sent in the new month counts there.
+    func testADelayedRunIsChargedToTheMonthItIsSentIn() async throws {
+        try await withHome(tasks: true) { owner, server, fake, provider in
+            try await owner.call(.post, "/api/admin/providers/\(provider)/test", ["model": "small"])
+            let month = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: HomeStore.month(of: Date().addingTimeInterval(7_200))))
+            let due = month.addingTimeInterval(-1_800), late = month.addingTimeInterval(60), clock = Calendar.current.dateComponents([.hour, .minute], from: due)
+            for prompt in ["First", "Second", "Third"] {
+                var form = self.form(provider, ["tokens": 5_000], prompt)
+                form["when"] = ["frequency": "daily", "zone": TimeZone.current.identifier, "hour": clock.hour ?? 0, "minute": clock.minute ?? 0]
+                try await owner.call(.post, "/api/tasks", form)
+            }
+            try await owner.approveTasks(days: 90)
+            let store = server.store, sam = try XCTUnwrap(try store.account(named: "Sam")?.account.id)
+            let tasks = ["First", "Second", "Third"].compactMap { prompt in try? store.tasks(of: sam).first { $0.prompt == prompt } }
+            XCTAssertEqual(tasks.count, 3)
+            // Earlier days, so that this one is what is due.
+            try store.db.locked { try store.db.execute("UPDATE task SET processed = ?", [.int(Int(due.timeIntervalSince1970) - 86_400)]) }
+            func use(_ task: PromptTask, _ output: Int, at date: Date) throws {
+                let entry = try store.reserve(for: sam, provider: try store.providers()[0], model: "small", bytes: 3, output: output, task: task, now: date).entry
+                try store.settle(entry, .served(TokenUsage(input: 1, output: output), bytes: 0, .complete))
+            }
+            // The old month is used up for the second. The new one already is for the third.
+            try use(tasks[1], 4_990, at: due.addingTimeInterval(-60))
+            try use(tasks[2], 4_990, at: late.addingTimeInterval(-30))
+            let before = await fake.requests.count, other = try HomeStore(folder: self.folder, key: self.key)
+            try await server.runDueTasks { (try? other.taskRuns(of: sam).contains { $0.chat != nil }) == true ? late : due }
+            let runs = try store.taskRuns(of: sam)
+            XCTAssertEqual(runs.map(\.due), [due, due, due])
+            XCTAssertEqual(runs.map(\.problem), [HomeError.taskLimit.localizedDescription, "", ""])
+            for run in runs { if let chat = run.chat { _ = try await owner.finishedReply(in: chat.uuidString) } }
+            let sent = await fake.requests.dropFirst(before)
+            XCTAssertEqual(sent.count, 2)
+            XCTAssertFalse(sent.contains { $0.contains("Third") })
+            let inNew = try store.db.locked { try tasks.map { try store.used(byTask: $0.id, of: sam, now: late).messages } }
+            XCTAssertEqual(inNew, [0, 1, 1], "the first was sent before, the second after, the third not at all")
         }
     }
 
