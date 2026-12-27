@@ -133,6 +133,10 @@ workflow("A parent allows a provider, picks a model and sets the rules", async (
   await time.getByRole("button", { name: "Save" }).click();
   await owner.alert.filter({ hasText: "The end has to be after the start on Monday." }).waitFor();
   await time.getByLabel("Monday to").fill("21:00");
+  await time.getByLabel("Minutes a day").fill("1441");
+  await time.getByRole("button", { name: "Save" }).click();
+  await owner.alert.filter({ hasText: "Minutes a day has to be a whole number from 0 to 1,440, or empty for no limit." }).waitFor();
+  await time.getByLabel("Minutes a day").fill("45");
   await time.getByRole("button", { name: "Save" }).click();
   await time.locator("summary", { hasText: "different each day" }).waitFor();
   rules = await saved();
