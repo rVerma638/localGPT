@@ -25,6 +25,9 @@ public final class HomeServer: Sendable {
     let setupCode: String
     private let presenceKey: SymmetricKey
     let folder: URL
+    /// Scheduled questions can spend money while nobody watches. The app has no way to turn them on until spending
+    /// limits for tasks and approval are in place. Tests turn them on against a made-up provider.
+    let runsPromptTasks: Bool
     private let mainKey: Data
     private let build: String
     private let port: Int
@@ -43,9 +46,10 @@ public final class HomeServer: Sendable {
         return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil) throws {
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil, runsPromptTasks: Bool = false) throws {
         self.lock = lock
         self.desktop = desktop
+        self.runsPromptTasks = runsPromptTasks
         self.folder = folder
         current = CurrentStore(try HomeStore(folder: folder, key: key))
         mainKey = key
@@ -123,6 +127,7 @@ public final class HomeServer: Sendable {
         addTemplates(to: router)
         addKnowledge(to: router)
         addDigests(to: router)
+        addPromptTasks(to: router)
         return router
     }
 
