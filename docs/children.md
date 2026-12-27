@@ -74,7 +74,7 @@ No filter catches everything. That is one reason why parents can read a child's 
 
 ## What parents see
 
-Parents can read a child's chats, and the child's page says so. The screens and the exact words are [#56](https://github.com/rVerma638/localGPT/issues/56). Until they are built, nobody can read another person's chats, and child accounts stay off.
+Parents can read a child's chats and change nothing in them, and the child's page says so. If an account was an adult's before, the chats from that time stay private. The screens and the exact words are [#56](https://github.com/rVerma638/localGPT/issues/56), and child accounts stay off until they are built. The server's part is in [ADR 045](decisions.md).
 
 ## What Home can't change
 

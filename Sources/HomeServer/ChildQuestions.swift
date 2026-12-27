@@ -214,6 +214,8 @@ extension HomeServer {
         let id: UUID
         let kind: ChildNotice.Kind
         let state: ChildNotice.State
+        /// Where it was asked, so a parent can read what came before. Nil together with the question.
+        let chat: UUID?
         /// Nil for self-harm and a hint to check in.
         let question: String?
         let at: Date
@@ -224,8 +226,8 @@ extension HomeServer {
     func noticeViews(of child: UUID, for parent: Account) throws -> Response {
         try Self.json(try store.notices(of: child, for: parent.id).reversed().map { notice in
             let topics = notice.topics.compactMap(ChildTopic.init(rawValue:)).map(\.title)
-            return NoticeView(id: notice.id, kind: notice.kind, state: notice.state, question: notice.kind.showsQuestion ? notice.question : nil, at: notice.at, topics: topics,
-                              why: why(notice.kind, topics))
+            return NoticeView(id: notice.id, kind: notice.kind, state: notice.state, chat: notice.kind.showsQuestion ? notice.chat : nil,
+                              question: notice.kind.showsQuestion ? notice.question : nil, at: notice.at, topics: topics, why: why(notice.kind, topics))
         })
     }
 

@@ -70,6 +70,9 @@ extension HomeServer {
         struct Shown: Encodable {
             let deletesChats: Bool
             let internet: Bool
+            /// The page says so. A date means that chats from before it stay private.
+            let parentsReadChats = true
+            let parentsReadChatsSince: Date?
             /// Whether parents are told when the child seems to need help. The page says so.
             let alerts: Bool
             /// The emergency number and helpline that the parents want shown.
@@ -104,7 +107,8 @@ extension HomeServer {
 
     private func ownRules(_ account: Account) throws -> Response {
         guard let rules = try store.rules(for: account) else { return try Self.json(OwnRules(rules: nil, time: nil)) }
-        return try Self.json(OwnRules(rules: .init(deletesChats: rules.deletesChats, internet: rules.internet, alerts: rules.alerts,
+        return try Self.json(OwnRules(rules: .init(deletesChats: rules.deletesChats, internet: rules.internet,
+                                                   parentsReadChatsSince: try store.childSince(account.id), alerts: rules.alerts,
                                                    emergency: rules.help.emergency.shown ? rules.help.emergency.number : nil, helpline: rules.help.line,
                                                    allowed: try store.notices(of: account.id).filter { $0.state == .allowed }.map { .init(id: $0.id, chat: $0.chat, question: $0.question) }),
                                       time: try store.standing(of: account.id)))

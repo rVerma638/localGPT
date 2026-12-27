@@ -995,6 +995,7 @@ function childRules({ rules, time }, problem, take) {
   const words = timeWords(time);
   return [h("section", { className: "section" }, h("h2", {}, "What your parents can see"),
     h("p", {}, "Your parents can read your chats. Here, that means the people who look after this home’s accounts."),
+    rules.parentsReadChatsSince && h("p", {}, `They can’t read the chats you started before this became a child’s account, on ${new Date(rules.parentsReadChatsSince).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.`),
     h("ul", { className: "lines" },
       h("li", {}, "They see how much you ask, and when you sign in."),
       h("li", {}, "When Home keeps a question for a parent, it shows them that question, so they can talk with you about it."),
