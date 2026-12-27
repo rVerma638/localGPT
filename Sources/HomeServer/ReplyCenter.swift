@@ -40,7 +40,8 @@ actor ReplyCenter {
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
 
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
-    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, client: ProviderClient,
+    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil,
+               remembering memory: @Sendable () throws -> String = { "" }, client: ProviderClient,
                model: ProviderModel, instructions: String,
                bill: ReplyBill, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
         if let earlier = try earlier(id, person: person, store: store) { return earlier }
@@ -48,7 +49,7 @@ actor ReplyCenter {
         let history = try existing.map { ChatStore.history(try store.messages(in: $0)) } ?? []
         // The passages are found here, so they follow from the same history that is sent.
         let found = try files?.gather(prompt, history)
-        let messages = history + [Message(role: "user", text: found?.prompt ?? prompt)], wanted = client.outputLimit(of: model)
+        let messages = history + [Message(role: "user", text: try memory() + (found?.prompt ?? prompt))], wanted = client.outputLimit(of: model)
         var request = try client.replyRequest(model: model, messages: messages, instructions: instructions, output: wanted)
         // Booked here because stopping a person's replies runs on this actor too, so none can slip in after it.
         let booking = try bill.reserve(request.httpBody?.count ?? 0, wanted)
