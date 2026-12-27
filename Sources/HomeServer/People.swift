@@ -24,12 +24,13 @@ enum PeopleRules {
         return actor.role == .owner || (actor.role == .admin && !person.role.managesHome)
     }
 
-    /// Only the owner makes admins, and nobody can make a second owner.
+    /// Only the owner makes admins, and nobody can make a second owner. Whether there are child accounts at all is up to
+    /// the server.
     static func grants(_ actor: Account, _ role: Role) -> Bool {
         switch role {
-        case .owner, .child: return false
+        case .owner: return false
         case .admin: return actor.role == .owner
-        case .member: return actor.role.managesHome
+        case .member, .child: return actor.role.managesHome
         }
     }
 }

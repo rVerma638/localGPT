@@ -1,0 +1,65 @@
+# Children's accounts
+
+The rules for children's accounts in localGPT Home, for [#49](https://github.com/rVerma638/localGPT/issues/49). The reasons are in [ADR 040](decisions.md). **No app offers child accounts yet.** Turning them on is the owner's decision, after an independent review.
+
+## Decisions
+
+| Rule | Whose choice |
+|---|---|
+| Every control is a default that a parent can change, like Screen Time on a laptop. Nothing is locked against parents. | Owner, 26 December 2026 |
+| There are controls for hours, messages, internet access while the AI answers, and sensitive topics. | Owner |
+| Restricted topics go to a parent, like adult sites in a web filter. The child's question counts more than the answer. The rules are part of the child's profile. | Owner |
+| Starting presets by age, asking for more time, pausing now, and alerts to parents about worrying chats. | Owner, from a proposal |
+| The profile can hold a birth year. Month and day are optional. | Owner |
+| Everything else below, including each starting value | Working choice. Easy to change |
+
+A **parent** here means the owner or an admin. They manage a child's account like any member's, and each of them can change every rule.
+
+## Who can do what
+
+| | Child, before a parent sets anything | Child, once a parent allows it | Parent | Other members |
+|---|---|---|---|---|
+| Sign in, change the password, sign out other browsers | Yes | Yes | Resets it with a link | Own account |
+| Read, rename, pin, archive and search own chats | Yes | Yes | Own chats. A child's: see "What parents see" | Own chats |
+| Delete own chats | No | Yes | Decides | Own chats |
+| Ask a model | No | The models a parent chose, in the allowed time | Chooses them | As today |
+| Shared files, projects, files and facts, memory | No | Not built yet | As today | As today |
+| Digests and scheduled questions | No | Not built yet | As today | As today |
+| See or change the rules | Sees those that concern them, without topics or the birthday | The same | Yes | No |
+| People, providers, usage of others, activity, backup | No | No | As today | No |
+
+A new address of the server refuses children until someone lists it in `ChildTests`.
+
+## The controls
+
+| Control | Starts as | Built in |
+|---|---|---|
+| Deleting chats | Not allowed | #49 |
+| Models | None. A parent picks each one | #51 |
+| Provider | Off for children until a parent has read a note about its terms and confirmed. It is a warning, not a block | #51 |
+| Internet | Off. Home gives no model a web search today. Models that search by themselves are refused too | #51 |
+| Hours, messages and minutes a day | From the preset for the age | #54 |
+| More time, pause now | A child can ask. A parent can pause at any time | #54 |
+| Topics | From the preset for the age. Each is open, careful, or for a parent | A new issue, after #54 |
+| Alerts | On. A parent sees that a chat looks worrying | The same new issue |
+
+## The birthday
+
+A parent enters it. A year is enough. When the month or day is missing, Home takes the youngest age that is possible. It picks the starting preset. When a child reaches the next one, Home suggests it to the parents and changes nothing by itself. The birthday stays in this home's encrypted file and in its backups. It isn't sent to a provider, shown to the child or written to the activity log.
+
+## Questions about restricted topics
+
+1. The server checks each question before it is answered. The child's instructions guide the model as well, but they aren't what stops it.
+2. A restricted question isn't answered. The child sees one short, kind line, with no topic and no warning.
+3. Parents see the question, its topic and why it was held. They can allow it once, always allow the topic, or keep it restricted.
+4. A question that suggests danger or self-harm is not just held. The child gets a caring reply that points to a trusted adult and to help, and the parents get an alert.
+
+No filter catches everything. That is one reason why parents can read a child's chats.
+
+## What parents see
+
+Parents can read a child's chats, and the child's page says so. The screens and the exact words are [#56](https://github.com/rVerma638/localGPT/issues/56). Until they are built, nobody can read another person's chats.
+
+## What Home can't change
+
+Providers have their own safety rules and age terms. Home can't switch them off, and a provider could close an account that breaks them.

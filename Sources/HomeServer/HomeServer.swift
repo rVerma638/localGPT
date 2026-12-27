@@ -28,6 +28,8 @@ public final class HomeServer: Sendable {
     /// Scheduled questions can spend money while nobody watches. The app has no way to turn them on until spending
     /// limits for tasks and approval are in place. Tests turn them on against a made-up provider.
     let runsPromptTasks: Bool
+    /// Whether children can have accounts. No app turns this on until the rules for them are finished and reviewed.
+    let childAccounts: Bool
     private let mainKey: Data
     private let build: String
     private let port: Int
@@ -36,16 +38,19 @@ public final class HomeServer: Sendable {
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
-    public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort) async throws -> HomeServer {
+    public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort,
+                            childAccounts: Bool = false) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, childAccounts: childAccounts)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, runsPromptTasks: Bool = false) throws {
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, runsPromptTasks: Bool = false,
+         childAccounts: Bool = false) throws {
         self.lock = lock
+        self.childAccounts = childAccounts
         self.runsPromptTasks = runsPromptTasks
         self.folder = folder
         current = CurrentStore(try HomeStore(folder: folder, key: key))
@@ -113,6 +118,7 @@ public final class HomeServer: Sendable {
         addPages(to: router)
         addAccounts(to: router)
         addPeople(to: router)
+        addChildren(to: router)
         addLedger(to: router)
         addRates(to: router)
         addProviders(to: router)
@@ -510,8 +516,10 @@ public final class HomeServer: Sendable {
                                           files: try self.files(chat.files, for: try self.account(request), project: chat.project)))
         }
         router.delete("/api/chats/:id") { request, context in
-            let chats = try self.store.chats(of: try self.account(request))
+            let account = try self.account(request)
+            let chats = try self.store.chats(of: account)
             let chat = try chats.chat(try Self.id(context))
+            guard try self.store.rules(for: account)?.deletesChats != false else { throw HomeError.keptChat }
             await self.replies.stop(chat.id)
             try chats.delete(chat.id)
             return Response(status: .noContent)

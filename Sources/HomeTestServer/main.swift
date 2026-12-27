@@ -4,6 +4,7 @@ import HomeServer
 // The home server for browser tests. It is not part of either app. It never uses the Keychain, and it opens
 // only a folder inside the temporary directory, so it can't reach a real home.
 // Usage: HomeTestServer <existing folder> <port>
+// HOME_TEST_CHILDREN=1 allows child accounts, which no app does yet.
 
 func refuse(_ reason: String) -> Never {
     FileHandle.standardError.write(Data((reason + "\n").utf8))
@@ -25,7 +26,8 @@ guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder
 }
 
 // Synthetic and public. It protects nothing.
-let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port)
+let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port,
+                                       childAccounts: ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1")
 let entrance = try server.entrance().absoluteString
 try await server.run {
     print("ready " + entrance)
