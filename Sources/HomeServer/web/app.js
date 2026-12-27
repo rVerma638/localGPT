@@ -2225,7 +2225,8 @@ function childSettings(name, view, save, takeProvider) {
   const group = (id, title, now, fields, values, extra) => {
     const problem = rowProblem(), button = h("button", { type: "submit", className: "main" }, "Save");
     return h("details", { id: "rule-" + id, className: "rule" }, h("summary", {}, title, h("small", {}, now)),
-      h("form", { onsubmit: (event) => { event.preventDefault(); run(button, problem, async () => save(values(), `#rule-${id} summary`), "Saved."); } }, fields.flat(), problem, h("div", { className: "row" }, button, extra)));
+      // Safari can take a cleared time for a wrong one and then not send the form, without a word. `values` checks the times.
+      h("form", { noValidate: id === "time", onsubmit: (event) => { event.preventDefault(); run(button, problem, async () => save(values(), `#rule-${id} summary`), "Saved."); } }, fields.flat(), problem, h("div", { className: "row" }, button, extra)));
   };
   /// A single yes or no, saved at once. It goes back when that fails.
   const choice = (key, label, about) => {
@@ -2280,7 +2281,8 @@ function childSettings(name, view, save, takeProvider) {
   const readDays = () => {
     const read = spans.map(({ from, to, day }, index) => {
       if (same.checked && index > 0) return null;
-      if (!from.value && !to.value) return null;
+      const half = from.validity.badInput || to.validity.badInput;
+      if (!from.value && !to.value && !half) return null;
       if (!from.value || !to.value) throw new Error(`Enter both times for ${same.checked ? "every day" : day}, or leave both empty for no time.`);
       const span = { from: asMinutes(from.value), to: asMinutes(to.value) || 1440 };
       if (span.from >= span.to) throw new Error(`The end has to be after the start${same.checked ? "" : " on " + day}. Use 12:00 AM for the end of the day.`);
@@ -2290,6 +2292,10 @@ function childSettings(name, view, save, takeProvider) {
   };
   const most = (key, max) => h("input", { type: "number", inputMode: "numeric", min: 0, max, value: rules.daily[key] ?? "", placeholder: "No limit" });
   const messages = most("messages", 10000), minutes = most("minutes", 1440);
+  const limit = (input, name) => {
+    if (!input.checkValidity()) throw new Error(`${name} has to be a whole number from 0 to ${Number(input.max).toLocaleString()}, or empty for no limit.`);
+    return number(input);
+  };
   const hoursNow = same.checked ? spanWords(days[0]) : "different each day";
   const limitsNow = [rules.daily.messages !== undefined && count(rules.daily.messages, "question"), rules.daily.minutes !== undefined && count(rules.daily.minutes, "minute")].filter(Boolean).join(" and ");
 
@@ -2311,7 +2317,7 @@ function childSettings(name, view, save, takeProvider) {
       h("label", { className: "check" }, same, "The same hours every day"), h("div", { className: "spans" }, spans.map(({ row }) => row)),
       h("p", { className: "quiet" }, `Leave both times empty for no time. The clock is ${rules.hours.zone ? "that of " + rules.hours.zone : "the Mac’s"}.`),
       h("label", {}, "Questions a day", messages), h("label", {}, "Minutes a day", minutes), h("p", { className: "quiet" }, "Minutes are an estimate. Each question counts as five, and questions close together share them.")],
-    () => ({ hours: { days: readDays(), zone: rules.hours.zone }, daily: { messages: number(messages), minutes: number(minutes) } })),
+    () => ({ hours: { days: readDays(), zone: rules.hours.zone }, daily: { messages: limit(messages, "Questions a day"), minutes: limit(minutes, "Minutes a day") } })),
     group("topics", "Topics and words", `${askFirst ? count(askFirst, "topic") + " for a parent first" : "every topic is answered"}`, [
       h("p", { className: "quiet" }, `Home asks the AI what each question is about, before anything is answered. It can be wrong. ${name} isn’t told these settings.`),
       topics.map(([topic, select]) => h("label", {}, topicTitles[topic], select)), h("label", {}, "How the AI talks", voice)],
