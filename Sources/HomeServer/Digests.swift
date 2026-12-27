@@ -131,16 +131,16 @@ extension HomeStore {
     }
 
     /// The first slot of a schedule that starts now. `processed` is the last one that ran before it was stopped.
-    static func start(_ timing: ScheduleTiming, after processed: Date? = nil, now: Date) throws -> Date {
+    static func start(_ next: (Date) -> Date?, after processed: Date? = nil, now: Date) throws -> Date {
         // After the clock went back, the next slot can be one that already ran. A slot further ahead than
         // a day comes from a clock that was wrong, and must not hold the schedule up until then.
         let ran = processed.flatMap { $0 < now.addingTimeInterval(86_400) ? $0 : nil }
-        guard let first = timing.next(after: max(now, ran ?? now)) else { throw HomeError.invalid("Choose a time in the future.") }
+        guard let first = next(max(now, ran ?? now)) else { throw HomeError.invalid("Choose a time in the future.") }
         return first
     }
 
     func addSchedule(_ timing: ScheduleTiming, for digest: UUID, of person: UUID, now: Date = Date()) throws {
-        let first = try Self.start(timing, now: now)
+        let first = try Self.start(timing.next, now: now)
         try db.locked {
             try db.transaction {
                 _ = try self.digest(digest, of: person)
@@ -160,7 +160,7 @@ extension HomeStore {
                 guard let schedule = try savedSchedules(of: person).first(where: { $0.id == id }) else { throw Self.gone }
                 if active {
                     guard schedule.state != .active else { return }
-                    try restart(id, from: try Self.start(schedule.timing, after: schedule.processed, now: now))
+                    try restart(id, from: try Self.start(schedule.timing.next, after: schedule.processed, now: now))
                 } else {
                     try db.execute("UPDATE schedule SET state = 'stopped' WHERE id = ? AND state IN ('active', 'paused')", [.text(id.uuidString)])
                 }

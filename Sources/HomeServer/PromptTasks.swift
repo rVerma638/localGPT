@@ -11,13 +11,18 @@ struct PromptTask: Equatable {
     /// The provider's name when the task was made, for the list.
     let provider: String
     let files: [UUID]
-    let timing: ScheduleTiming
+    let timing: Recurrence
     let first: Date
     let processed: Date?
     let state: DigestSchedule.State
 
     func next(now: Date) -> Date? {
-        state == .active ? timing.pending(first: first, after: processed, now: now, grace: HomeStore.grace) : nil
+        guard state == .active else { return nil }
+        switch timing.standing(first: first, processed: processed, now: now) {
+        case .due(let date), .waiting(let date): return date
+        case .missed: return timing.next(after: now)
+        case .over: return nil
+        }
     }
 }
 
@@ -50,7 +55,7 @@ extension HomeStore {
         return PromptTask(id: try row.uuid(0), name: row.text(1), prompt: row.text(2),
                           choice: ModelChoice(provider: try row.uuid(3), model: row.text(5)), provider: row.text(4),
                           files: try JSONDecoder().decode([UUID].self, from: row.data(6)),
-                          timing: try JSONDecoder().decode(ScheduleTiming.self, from: row.data(7)),
+                          timing: try JSONDecoder().decode(Recurrence.self, from: row.data(7)),
                           first: date(row.int(8)), processed: row.int(9) == 1 ? date(row.int(10)) : nil, state: state)
     }
 
@@ -61,9 +66,9 @@ extension HomeStore {
         try db.rows("SELECT \(Self.taskColumns) FROM task WHERE account_id = ? ORDER BY rowid", [.text(person.uuidString)], read: Self.task)
     }
 
-    func addTask(_ name: String, prompt: String, provider: Provider, model: String, files: [UUID], timing: ScheduleTiming,
+    func addTask(_ name: String, prompt: String, provider: Provider, model: String, files: [UUID], timing: Recurrence,
                  for person: UUID, now: Date = Date()) throws {
-        let first = try Self.start(timing, now: now)
+        let first = try Self.start(timing.next, now: now)
         try db.locked {
             try db.transaction {
                 guard try active(person).role.canChat else { throw HomeError.childChat }
@@ -85,7 +90,7 @@ extension HomeStore {
                 if active {
                     guard task.state != .active else { return }
                     try db.execute("UPDATE task SET state = 'active', processed = NULL, first = ? WHERE id = ?",
-                                   [.int(Self.seconds(try Self.start(task.timing, after: task.processed, now: now))), .text(id.uuidString)])
+                                   [.int(Self.seconds(try Self.start(task.timing.next, after: task.processed, now: now))), .text(id.uuidString)])
                 } else {
                     try db.execute("UPDATE task SET state = 'stopped' WHERE id = ? AND state IN ('active', 'paused')", [.text(id.uuidString)])
                 }
@@ -112,7 +117,8 @@ extension HomeStore {
         }
     }
 
-    /// Tasks with a slot that is due, and who they belong to. A single run that passed while Home was off is marked.
+    /// Tasks with a slot that is due, and who they belong to. Slots that are too long ago get one entry together, so a
+    /// person can see that they were missed.
     func dueTasks(now: Date) throws -> [(task: PromptTask, person: UUID, due: Date)] {
         try db.locked {
             let waiting = try db.rows("""
@@ -120,11 +126,13 @@ extension HomeStore {
                 AND account_id IN (SELECT id FROM account WHERE status = 'active' AND role != 'child')
             """) { (try Self.task($0), try $0.uuid(12)) }
             return try waiting.compactMap { task, person in
-                guard let due = task.next(now: now) else {
-                    _ = try move(task, to: .missed)
-                    return nil
+                switch task.timing.standing(first: task.first, processed: task.processed, now: now) {
+                case .due(let due): return (task, person, due)
+                case .waiting: return nil
+                case .over: _ = try move(task, to: .missed)
+                case .missed(let slot, let count): try miss(task, for: person, slot, count: count, now: now)
                 }
-                return due <= now ? (task, person, due) : nil
+                return nil
             }
         }
     }
@@ -140,19 +148,34 @@ extension HomeStore {
         return db.changes == 1
     }
 
+    /// Call it inside `locked`.
+    private func miss(_ task: PromptTask, for person: UUID, _ slot: Date, count: Int, now: Date) throws {
+        try db.transaction {
+            guard try move(task, to: task.timing.repeats ? .active : .missed, processed: slot) else { return }
+            let which = count == 1 ? "This run was" : count < Recurrence.countLimit ? "\(count) runs up to this one were" : "Many runs up to this one were"
+            _ = try insertRun(of: task, for: person, due: slot, now: now,
+                              problem: which + " missed. Home was off or asleep, or your access was off. Nothing was sent.")
+        }
+    }
+
+    /// Call it inside a transaction.
+    private func insertRun(of task: PromptTask, for person: UUID, due: Date, now: Date, problem: String) throws -> Int {
+        try db.execute("INSERT INTO task_run(account_id, task_id, name, due, started, chat, problem) VALUES (?, ?, ?, ?, ?, '', ?)",
+                       [.text(person.uuidString), .text(task.id.uuidString), .text(task.name), .int(Self.seconds(due)), .int(Self.seconds(now)), .text(problem)])
+        let run = try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]
+        try db.execute("""
+        DELETE FROM task_run WHERE account_id = ? AND id NOT IN (SELECT id FROM task_run WHERE account_id = ? ORDER BY id DESC LIMIT \(Self.taskRunCount))
+        """, [.text(person.uuidString), .text(person.uuidString)])
+        return run
+    }
+
     /// Uses up the slot. Returns nil when it is no longer there to use. Only the one who gets a number may send.
     func claim(_ task: PromptTask, for person: UUID, due: Date, now: Date) throws -> Int? {
         try db.locked {
             try db.transaction {
                 guard let account = try? active(person), account.role.canChat,
                       try move(task, to: task.timing.repeats ? .active : .done, processed: due) else { return nil }
-                try db.execute("INSERT INTO task_run(account_id, task_id, name, due, started, chat, problem) VALUES (?, ?, ?, ?, ?, '', '')",
-                               [.text(person.uuidString), .text(task.id.uuidString), .text(task.name), .int(Self.seconds(due)), .int(Self.seconds(now))])
-                let run = try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]
-                try db.execute("""
-                DELETE FROM task_run WHERE account_id = ? AND id NOT IN (SELECT id FROM task_run WHERE account_id = ? ORDER BY id DESC LIMIT \(Self.taskRunCount))
-                """, [.text(person.uuidString), .text(person.uuidString)])
-                return run
+                return try insertRun(of: task, for: person, due: due, now: now, problem: "")
             }
         }
     }
