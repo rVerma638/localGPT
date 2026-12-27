@@ -40,13 +40,13 @@ A new address of the server refuses children until someone lists it in `ChildTes
 | Internet | Off. Home gives no model a web search today. Models that search by themselves are refused too | #51 |
 | Hours, messages and minutes a day | From the preset for the age | #54 |
 | More time, pause now | A child can ask. A parent can pause at any time | #54 |
-| Topics | Violence and scary news are answered with care, the others are for a parent. Presets by age follow | #118 |
+| Topics | From the preset for the age. Without one, violence and scary news are answered with care, and the others are for a parent | #118 |
 | Alerts | On. A parent sees that a chat looks worrying | #118 |
-| How the AI talks | Easy words, as for a young child | #118 |
+| How the AI talks | From the preset for the age. Without one, easy words | #118 |
 
 ## The birthday
 
-A parent enters it. A year is enough. When the month or day is missing, Home takes the youngest age that is possible. It picks the starting preset. When a child reaches the next one, Home suggests it to the parents and changes nothing by itself. The birthday stays in this home's encrypted file and in its backups. It isn't sent to a provider, shown to the child or written to the activity log.
+A parent enters it. A year is enough. When the month or day is missing, Home takes the youngest age that is possible. It picks the starting preset. The five are in [ADR 044](decisions.md). When a child reaches the next one, Home suggests it to the parents and changes nothing by itself. The birthday stays in this home's encrypted file and in its backups. It isn't sent to a provider, shown to the child or written to the activity log.
 
 ## Questions about restricted topics
 

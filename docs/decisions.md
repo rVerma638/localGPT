@@ -2,6 +2,27 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 044 · Starting presets by age
+
+**27 December 2026 · [#118](https://github.com/rVerma638/localGPT/issues/118), on a branch.** Adds to ADR 040 to 043. Child accounts stay turned off in every app. The values are working choices, and no expert has looked at them.
+
+| Preset | Ages | Hours | Questions and minutes a day | For a parent | Answered like anything else | Words |
+|---|---|---|---|---|---|---|
+| `little` | up to 6 | 7:00 to 19:00 | 20 and 30 | all topics | none | simple |
+| `young` | 7 to 9 | 7:00 to 20:00 | 30 and 60 | all but violence and scary news | none | simple |
+| `older` | 10 to 12 | 7:00 to 21:00 | 60 and 90 | sex and dating, dangerous ideas, strangers | none | older |
+| `teen` | 13 to 15 | 6:00 to 22:00 | 100 and 120 | sex and dating | bodies, scary news | teen |
+| `almostAdult` | 16 and older | 6:00 to 23:00 | no limits | none | bodies, scary news, violence | teen |
+
+Every other topic is answered with care.
+
+- **A way to fill in the rules, not a mode.** Each value can be changed afterwards. Models, internet, alerts, deleting chats and a pause are never touched.
+- **Entering the birthday picks the first one,** as long as no parent has changed these values. Without a birthday a child starts like `young`.
+- **At the next age, Home only suggests.** A parent applies it or turns it down, and is asked again at the age after.
+- **The child sees neither the preset nor the birthday,** and neither is sent to a provider.
+
+`PATCH /api/admin/people/:id/rules` also takes `preset`, and `keptFrom` with the name of a suggestion to turn down. Other values in the same request win over the preset's. The answer adds `presets: [{name, ages, values}]` and `suggested`.
+
 ## ADR 043 · Checking a child's question
 
 **27 December 2026 · [#118](https://github.com/rVerma638/localGPT/issues/118), on a branch.** Adds to ADR 040 to 042. Child accounts stay turned off in every app.

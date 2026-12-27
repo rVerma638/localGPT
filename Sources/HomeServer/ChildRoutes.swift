@@ -15,6 +15,14 @@ extension HomeServer {
         let time: ChildStanding
         /// What each topic is called.
         let topicTitles: [String: String]
+        struct Preset: Encodable {
+            let name: ChildPreset
+            let ages: String
+            let values: ChildPreset.Values
+        }
+        let presets: [Preset]
+        /// Fits the child's age better than the one in use. A parent applies it or turns it down.
+        let suggested: ChildPreset?
     }
 
     /// A child in the list that parents look at, so a wish for more time is found.
@@ -82,7 +90,8 @@ extension HomeServer {
         return try Self.json(RulesView(id: child.id, name: child.name, rules: rules, defaults: ChildRules(),
                                        age: rules.born?.age(on: Date()),
                                        providers: try store.providers().map(forChildren), time: try store.standing(of: id),
-                                       topicTitles: Dictionary(uniqueKeysWithValues: ChildTopic.allCases.map { ($0.rawValue, $0.title) })))
+                                       topicTitles: Dictionary(uniqueKeysWithValues: ChildTopic.allCases.map { ($0.rawValue, $0.title) }),
+                                       presets: ChildPreset.allCases.map { .init(name: $0, ages: $0.ages, values: $0.values) }, suggested: rules.suggestion(now: Date())))
     }
 
     private func ownRules(_ account: Account) throws -> Response {
@@ -132,6 +141,10 @@ extension HomeServer {
             let topics: [String: TopicLevel]?
             let voice: ChildVoice?
             let alerts: Bool?
+            /// Fills in its values first, so others in the same request win.
+            let preset: ChildPreset?
+            /// Turns down a suggestion.
+            let keptFrom: ChildPreset?
         }
         router.patch("/api/admin/people/:id/rules") { request, context in
             let form = try await self.adminForm(Change.self, request)
@@ -144,7 +157,9 @@ extension HomeServer {
             guard form.topics?.keys.allSatisfy({ ChildTopic(rawValue: $0) != nil }) != false else { throw HomeError.invalid("Home doesn’t know one of these topics. Reload the page.") }
             guard form.daily?.isPossible != false else { throw HomeError.invalid("Enter a limit for the day of 0 or more, or none.") }
             try self.store.changeRules(of: id, by: parent.id) { rules in
-                if form.born != nil { rules.born = born }
+                if form.born != nil { rules.setBorn(born, now: Date()) }
+                if let preset = form.preset { rules.apply(preset) }
+                if let keptFrom = form.keptFrom { rules.keptFrom = keptFrom }
                 if let deletesChats = form.deletesChats { rules.deletesChats = deletesChats }
                 if let internet = form.internet { rules.internet = internet }
                 if let hours = form.hours { rules.hours = hours }
