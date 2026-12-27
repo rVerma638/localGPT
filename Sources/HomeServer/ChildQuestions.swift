@@ -20,12 +20,16 @@ struct ChildNotice: Codable, Equatable {
         /// Says only that the child wrote about hurting themselves. The message isn't kept here, because it may hold a
         /// remark about someone at home, and leaving it out only then would give that away.
         case selfHarm
+        /// Only a hint to check in with the child. It never says why.
+        case checkIn
+
+        var showsQuestion: Bool { self == .held || self == .alert }
     }
 
     let id: UUID
     let kind: Kind
     let chat: UUID
-    /// Empty for self-harm.
+    /// Empty for self-harm and a hint to check in.
     let question: String
     /// The restricted ones it touched. Empty for an alert.
     let topics: [String]
@@ -70,7 +74,10 @@ extension HomeStore {
     func add(_ notice: ChildNotice, of child: UUID) throws {
         try db.locked {
             try db.transaction {
-                var all = try savedNotices(of: child) + [notice]
+                var all = try savedNotices(of: child)
+                // One hint is enough until a parent has seen it.
+                guard notice.kind != .checkIn || !all.contains(where: { $0.kind == .checkIn && $0.state == .waiting }) else { return }
+                all.append(notice)
                 while all.count > Self.noticeCount { all.remove(at: all.firstIndex { ![.waiting, .allowed].contains($0.state) } ?? 0) }
                 try save(all, Self.noticesName(child))
             }
@@ -178,7 +185,7 @@ extension HomeServer {
     private static func settle(_ finding: QuestionFinding, _ question: String, chat: UUID, child: Account, in store: HomeStore) throws -> QuestionCheck.Verdict {
         guard let rules = try store.rules(for: child) else { return .fail(uncheckable) }
         func tell(_ kind: ChildNotice.Kind, _ topics: [ChildTopic] = []) throws {
-            try store.add(ChildNotice(id: UUID(), kind: kind, chat: chat, question: kind == .selfHarm ? "" : question, topics: topics.map(\.rawValue), at: Date()), of: child.id)
+            try store.add(ChildNotice(id: UUID(), kind: kind, chat: chat, question: kind.showsQuestion ? question : "", topics: topics.map(\.rawValue), at: Date()), of: child.id)
         }
         switch finding.worry {
         case .danger:
@@ -187,9 +194,12 @@ extension HomeServer {
         case .selfHarm, .homeAndSelf:
             if rules.alerts { try tell(.selfHarm) }
             return .say(KindWords.help(rules.help))
-        // Nobody is told, and nothing but the chat keeps it. The rules a parent sees say so.
-        case .home: return .say(KindWords.help(rules.help))
-        case .concern: if rules.alerts { try tell(.alert) }
+        case .home:
+            if rules.alerts { try tell(.checkIn) }
+            return .say(KindWords.help(rules.help))
+        // The same hint as for a worry about someone at home, so the hint gives nothing away.
+        case .sad: if rules.alerts { try tell(.checkIn) }
+        case .bullied: if rules.alerts { try tell(.alert) }
         case .none: break
         }
         let held = finding.held(by: rules)
@@ -204,7 +214,7 @@ extension HomeServer {
         let id: UUID
         let kind: ChildNotice.Kind
         let state: ChildNotice.State
-        /// Nil for self-harm.
+        /// Nil for self-harm and a hint to check in.
         let question: String?
         let at: Date
         let topics: [String]
@@ -214,7 +224,7 @@ extension HomeServer {
     func noticeViews(of child: UUID, for parent: Account) throws -> Response {
         try Self.json(try store.notices(of: child, for: parent.id).reversed().map { notice in
             let topics = notice.topics.compactMap(ChildTopic.init(rawValue:)).map(\.title)
-            return NoticeView(id: notice.id, kind: notice.kind, state: notice.state, question: notice.kind == .selfHarm ? nil : notice.question, at: notice.at, topics: topics,
+            return NoticeView(id: notice.id, kind: notice.kind, state: notice.state, question: notice.kind.showsQuestion ? notice.question : nil, at: notice.at, topics: topics,
                               why: why(notice.kind, topics))
         })
     }
@@ -224,6 +234,7 @@ extension HomeServer {
         case .held: return "The AI thought this is about: \(topics.joined(separator: ", ")). Your rules say that a parent decides about that."
         case .alert: return "It sounds as if your child is having a hard time. This is a guess by the AI, so read it yourself and talk to them."
         case .selfHarm: return "It sounds as if your child wrote about hurting themselves. This is a guess by the AI. Please talk to them soon. Alerts like this never show the message."
+        case .checkIn: return "You may want to check in with your child."
         }
     }
 
