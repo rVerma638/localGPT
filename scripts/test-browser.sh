@@ -15,6 +15,6 @@ if [[ -z "${HOME_TEST_SERVER:-}" ]]; then
     HOME_TEST_SERVER="$(swift build --show-bin-path)/HomeTestServer"
 fi
 export HOME_TEST_SERVER BROWSER="${BROWSER:-chromium}"
-echo "Browser tests in $BROWSER"
+echo "Browser tests in $BROWSER at $(git log -1 --format='%H %s' 2> /dev/null || echo "an unknown commit")"
 cd Tests/Browser
 node --test --test-concurrency=2 --test-reporter=spec "$@"
