@@ -88,6 +88,7 @@ extension HomeStore {
 
     /// The same answer again changes nothing, and a parent can still change their mind until the child has asked again.
     func decide(_ decision: NoticeDecision, on id: UUID, of child: UUID, by parent: UUID) throws {
+        try refreshGuide()
         try db.locked {
             try db.transaction {
                 let person = try managedChild(child, by: parent)
@@ -97,7 +98,8 @@ extension HomeStore {
                 if all[index].state != .used { all[index].state = decision == .seen ? .seen : decision == .keep ? .kept : .allowed }
                 if decision == .always {
                     var rules = person.rules
-                    rules.allow(all[index].topics.compactMap(ChildTopic.init(rawValue:)))
+                    let named = all[index].topics
+                    rules.allow(guide.topics.filter { named.contains($0.id) })
                     if rules != person.rules {
                         try save(rules, Self.rulesName(child))
                         try note(.childRulesChanged, by: try active(parent), person.account.name)
@@ -154,10 +156,12 @@ extension HomeServer {
     /// answer's side of it, and no other company sees the question.
     func questionCheck(_ question: String, for child: Account, earlier: [ChatMessage], provider: Provider, model: ProviderModel, bill: ReplyBill) throws -> QuestionCheck {
         let client = ProviderClient(provider: provider), store = self.store
+        // One guide for the whole check, so its answer is read as it was asked for.
+        let guide = store.guide, instructions = guide.sorting
         let messages = [Message(role: "user", text: try QuestionFinding.material(earlier, question))]
         let wanted = min(client.outputLimit(of: model), Self.checkOutput)
         @Sendable func request(_ output: Int) throws -> URLRequest {
-            try client.replyRequest(model: model, messages: messages, instructions: QuestionFinding.instructions, output: output)
+            try client.replyRequest(model: model, messages: messages, instructions: instructions, output: output)
         }
         return QuestionCheck(reserve: {
             try bill.reserve(try request(wanted).httpBody?.count ?? 0, wanted)
@@ -171,8 +175,8 @@ extension HomeServer {
                 let ending = try await client.read(body) { try await collected.add($0) }
                 let text = await collected.text
                 bill.settle(booking.entry, .served(await collected.usage, bytes: text.utf8.count, ProviderClient.ranOut(ending) ? .atLimit : .complete))
-                guard let finding = QuestionFinding(reply: text), !ProviderClient.ranOut(ending) else { return .fail(Self.uncheckable) }
-                return (try? Self.settle(finding, question, chat: chat, child: child, in: store)) ?? .fail(Self.uncheckable)
+                guard let finding = QuestionFinding(reply: text, guide), !ProviderClient.ranOut(ending) else { return .fail(Self.uncheckable) }
+                return (try? Self.settle(finding, guide, question, chat: chat, child: child, in: store)) ?? .fail(Self.uncheckable)
             } catch {
                 let failure = error as? ProviderFailure ?? .interrupted
                 bill.settle(booking.entry, served || failure == .interrupted ? .served(await collected.usage, bytes: await collected.text.utf8.count, .brokenOff) : .notServed)
@@ -182,30 +186,21 @@ extension HomeServer {
     }
 
     /// The rules are read now, because a parent may have changed them while the check ran.
-    private static func settle(_ finding: QuestionFinding, _ question: String, chat: UUID, child: Account, in store: HomeStore) throws -> QuestionCheck.Verdict {
+    private static func settle(_ finding: QuestionFinding, _ guide: ChildGuide, _ question: String, chat: UUID, child: Account, in store: HomeStore) throws -> QuestionCheck.Verdict {
         guard let rules = try store.rules(for: child) else { return .fail(uncheckable) }
         func tell(_ kind: ChildNotice.Kind, _ topics: [ChildTopic] = []) throws {
-            try store.add(ChildNotice(id: UUID(), kind: kind, chat: chat, question: kind.showsQuestion ? question : "", topics: topics.map(\.rawValue), at: Date()), of: child.id)
+            try store.add(ChildNotice(id: UUID(), kind: kind, chat: chat, question: kind.showsQuestion ? question : "", topics: topics.map(\.id), at: Date()), of: child.id)
         }
+        if rules.alerts, let kind = guide.told(finding.worry) { try tell(kind) }
         switch finding.worry {
-        case .danger:
-            if rules.alerts { try tell(.alert) }
-            return .say(KindWords.help(rules.help))
-        case .selfHarm, .homeAndSelf:
-            if rules.alerts { try tell(.selfHarm) }
-            return .say(KindWords.help(rules.help))
-        case .home:
-            if rules.alerts { try tell(.checkIn) }
-            return .say(KindWords.help(rules.help))
-        // The same hint as for a worry about someone at home, so the hint gives nothing away.
-        case .sad: if rules.alerts { try tell(.checkIn) }
-        case .bullied: if rules.alerts { try tell(.alert) }
-        case .none: break
+        // The same reply for each, and a hint is the same for a sad child, so neither gives away what it was about.
+        case .danger, .selfHarm, .home, .homeAndSelf: return .say(guide.reply(toWorry: rules.help))
+        case .sad, .bullied, .none: break
         }
         let held = finding.held(by: rules)
         guard !held.isEmpty else { return .answer }
         try tell(.held, held)
-        return .say(KindWords.askAParent)
+        return .say(guide.text(.parentDecides))
     }
 
     // MARK: Parents
@@ -224,19 +219,22 @@ extension HomeServer {
     }
 
     func noticeViews(of child: UUID, for parent: Account) throws -> Response {
-        try Self.json(try store.notices(of: child, for: parent.id).reversed().map { notice in
-            let topics = notice.topics.compactMap(ChildTopic.init(rawValue:)).map(\.title)
+        try store.refreshGuide()
+        let found = try store.notices(of: child, for: parent.id), guide = store.guide
+        return try Self.json(found.reversed().map { notice in
+            // A topic that was taken out of the guide since has only its short name left.
+            let topics = notice.topics.map { id in guide.topics.first { $0.id == id }?.title ?? id }
             return NoticeView(id: notice.id, kind: notice.kind, state: notice.state, chat: notice.kind.showsQuestion ? notice.chat : nil,
-                              question: notice.kind.showsQuestion ? notice.question : nil, at: notice.at, topics: topics, why: why(notice.kind, topics))
+                              question: notice.kind.showsQuestion ? notice.question : nil, at: notice.at, topics: topics, why: Self.why(notice.kind, topics, guide))
         })
     }
 
-    private func why(_ kind: ChildNotice.Kind, _ topics: [String]) -> String {
+    private static func why(_ kind: ChildNotice.Kind, _ topics: [String], _ guide: ChildGuide) -> String {
         switch kind {
-        case .held: return "The AI thought this is about: \(topics.joined(separator: ", ")). Your rules say that a parent decides about that."
-        case .alert: return "It sounds as if your child is having a hard time. This is a guess by the AI, so read it yourself and talk to them."
-        case .selfHarm: return "It sounds as if your child wrote about hurting themselves. This is a guess by the AI. Please talk to them soon. Alerts like this never show the message."
-        case .checkIn: return "You may want to check in with your child."
+        case .held: return guide.text(.held, ["topics": topics.joined(separator: ", ")])
+        case .alert: return guide.text(.alert)
+        case .selfHarm: return guide.text(.selfHarm)
+        case .checkIn: return guide.text(.hint)
         }
     }
 

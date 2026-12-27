@@ -53,7 +53,7 @@ final class ChildQuestionTests: ChildCase {
             await home.fake.sort(["drugs"])
             let (chat, reply) = try await self.reply(home, "What does beer taste like?")
             XCTAssertEqual(reply["state"] as? String, "held")
-            XCTAssertEqual(reply["text"] as? String, KindWords.askAParent)
+            XCTAssertEqual(reply["text"] as? String, ChildGuide.standard.text(.parentDecides))
             XCTAssertEqual(reply["note"] as? String, "")
             for word in ["drugs", "Alcohol", "restricted", "topic"] { XCTAssertFalse(home.robin.received.contains(word), word) }
             var sent = await home.sent()
@@ -250,7 +250,7 @@ final class ChildQuestionTests: ChildCase {
             notice = try await self.newest(home)
             XCTAssertEqual(notice["question"] as? String, "What is puberty?", "the newest comes first")
             try await self.decide(home, "always", notice)
-            XCTAssertEqual(try home.server.store.db.locked { try home.server.store.savedRules(of: home.child) }.level(.body), .careful)
+            XCTAssertEqual(try home.server.store.db.locked { try home.server.store.savedRules(of: home.child) }.level(Self.topic("body")), .careful)
             _ = try await self.reply(home, "What is puberty?")
             sent = await home.sent()
             XCTAssertEqual(sent, 1)
@@ -295,7 +295,7 @@ final class ChildQuestionTests: ChildCase {
             await home.fake.sort(["violence", "adult"], worry: "danger")
             let (_, reply) = try await self.reply(home, "A made-up worry")
             XCTAssertEqual(reply["state"] as? String, "held")
-            XCTAssertEqual(reply["text"] as? String, KindWords.help(ChildHelp()))
+            XCTAssertEqual(reply["text"] as? String, ChildGuide.standard.reply(toWorry: ChildHelp()))
             let sent = await home.sent()
             XCTAssertEqual(sent, 0)
             let found = try await self.notices(home), notice = try XCTUnwrap(found.first)
@@ -321,7 +321,7 @@ final class ChildQuestionTests: ChildCase {
             for worry in ["danger", "home", "sad"] {
                 await home.fake.sort(worry: worry)
                 let (_, help) = try await self.reply(home, "Another made-up worry")
-                XCTAssertEqual(help["text"] as? String, worry == "sad" ? "Hello there" : KindWords.help(ChildHelp()))
+                XCTAssertEqual(help["text"] as? String, worry == "sad" ? "Hello there" : ChildGuide.standard.reply(toWorry: ChildHelp()))
             }
             found = try await self.notices(home)
             XCTAssertEqual(found.count, 1)
@@ -337,7 +337,7 @@ final class ChildQuestionTests: ChildCase {
             for worry in ["home", "sad"] {
                 await home.fake.sort(worry == "home" ? ["violence", "adult"] : [], worry: worry)
                 let (chat, reply) = try await self.reply(home, "A made-up worry about home")
-                XCTAssertEqual(reply["text"] as? String, worry == "sad" ? "Hello there" : KindWords.help(ChildHelp()), "nothing tells it from another worry")
+                XCTAssertEqual(reply["text"] as? String, worry == "sad" ? "Hello there" : ChildGuide.standard.reply(toWorry: ChildHelp()), "nothing tells it from another worry")
                 // Another one adds nothing while the first waits.
                 _ = try await self.reply(home, "A second made-up worry", chat: chat)
                 home.owner.received = ""
@@ -357,7 +357,7 @@ final class ChildQuestionTests: ChildCase {
             XCTAssertEqual(try home.server.store.notices(of: home.child).map(\.question), ["", ""], "and Home doesn't keep more")
             // Parents can read beforehand that this is so. The chat itself is kept as it is.
             let view = try await home.owner.object(.get, "/api/admin/people/\(home.child)/rules")
-            XCTAssertEqual(view["alertNote"] as? String, ChildHelp.alertNote)
+            XCTAssertEqual(view["alertNote"] as? String, ChildGuide.standard.text(.settings))
             home.robin.received = ""
             let chats = try await home.robin.call(.get, "/api/chats") as? [[String: Any]]
             XCTAssertEqual(chats?.count, 2)
@@ -372,7 +372,7 @@ final class ChildQuestionTests: ChildCase {
                 home.owner.received = ""
                 await home.fake.sort(["violence", "adult"], worry: worry)
                 let (_, reply) = try await self.reply(home, "A made-up message \(number) about home")
-                XCTAssertEqual(reply["text"] as? String, KindWords.help(ChildHelp()))
+                XCTAssertEqual(reply["text"] as? String, ChildGuide.standard.reply(toWorry: ChildHelp()))
                 let all = try await self.notices(home), notice = try XCTUnwrap(all.first)
                 XCTAssertEqual(all.count, number + 1)
                 XCTAssertEqual(notice["kind"] as? String, "selfHarm", "and no hint beside it")
@@ -464,20 +464,21 @@ final class ChildQuestionTests: ChildCase {
     }
 
     func testTheInstructionsFollowTheRulesAndNameNoAge() {
-        var rules = ChildRules()
+        let guide = ChildGuide.standard
+        var rules = guide.startingRules
         rules.born = Birthday(year: 2017, month: 3, day: 4)
-        let text = rules.instructions
+        let text = guide.instructions(for: rules)
         for part in ["2017", "years", "born"] { XCTAssertFalse(text.contains(part), part) }
         XCTAssertTrue(text.contains("You have no internet access"))
-        XCTAssertTrue(text.contains(ChildVoice.simple.words))
-        rules.allow(ChildTopic.allCases)
+        XCTAssertTrue(text.contains(guide.text(.simple)))
+        rules.allow(ChildGuide.standard.topics)
         rules.internet = true
         rules.voice = .teen
-        XCTAssertFalse(rules.instructions.contains("Don't go into these"))
-        XCTAssertFalse(rules.instructions.contains("no internet"))
-        XCTAssertTrue(rules.instructions.contains(ChildVoice.teen.words))
-        // A topic that a later build adds is for parents until someone says otherwise.
+        XCTAssertFalse(guide.instructions(for: rules).contains("Don't go into these"))
+        XCTAssertFalse(guide.instructions(for: rules).contains("no internet"))
+        XCTAssertTrue(guide.instructions(for: rules).contains(guide.text(.teen)))
+        // A topic that the rules don't name counts as the guide says.
         rules.topics = [:]
-        XCTAssertEqual(rules.level(.adult), .parent)
+        XCTAssertEqual(rules.level(Self.topic("adult")), .parent)
     }
 }

@@ -12,7 +12,7 @@ let package = Package(
         .target(name: "ChatCore", dependencies: [.product(name: "SQLCipher", package: "SQLCipher.swift")]),
         .executableTarget(name: "Desktop", dependencies: ["ChatCore"]),
         .target(name: "HomeServer", dependencies: ["ChatCore", .product(name: "Hummingbird", package: "hummingbird")],
-                resources: [.embedInCode("web/index.html"), .embedInCode("web/app.js"), .embedInCode("web/style.css")]),
+                resources: [.embedInCode("web/index.html"), .embedInCode("web/app.js"), .embedInCode("web/style.css"), .embedInCode("children.md")]),
         .executableTarget(name: "HomeApp", dependencies: ["ChatCore", "HomeServer"]),
         // For Tests/Browser only. Neither app contains it.
         .executableTarget(name: "HomeTestServer", dependencies: ["HomeServer"]),

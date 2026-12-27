@@ -16,17 +16,19 @@ extension HomeServer {
         /// What each topic is called.
         let topicTitles: [String: String]
         struct Preset: Encodable {
-            let name: ChildPreset
+            let name: String
             let ages: String
             let values: ChildPreset.Values
         }
         let presets: [Preset]
         /// Fits the child's age better than the one in use. A parent applies it or turns it down.
-        let suggested: ChildPreset?
+        let suggested: String?
         /// Helplines to pick from.
         let helplines: [ChildHelp.Line]
         /// When Home sends no alert, for the page to show beside the alerts.
         let alertNote: String
+        /// What is wrong in the file with the words for children. Home then uses the last good version.
+        let guideProblem: String?
     }
 
     /// A child in the list that parents look at, so a wish for more time is found.
@@ -96,20 +98,20 @@ extension HomeServer {
     }
 
     private func rulesView(_ id: UUID, for parent: Account) throws -> Response {
-        let (child, rules) = try store.child(id, for: parent.id)
-        return try Self.json(RulesView(id: child.id, name: child.name, rules: rules, defaults: ChildRules(),
+        let (child, rules) = try store.child(id, for: parent.id), guide = store.guide
+        return try Self.json(RulesView(id: child.id, name: child.name, rules: guide.completed(rules), defaults: guide.completed(guide.startingRules),
                                        age: rules.born?.age(on: Date()),
                                        providers: try store.providers().map(forChildren), time: try store.standing(of: id),
-                                       topicTitles: Dictionary(uniqueKeysWithValues: ChildTopic.allCases.map { ($0.rawValue, $0.title) }),
-                                       presets: ChildPreset.allCases.map { .init(name: $0, ages: $0.ages, values: $0.values) }, suggested: rules.suggestion(now: Date()),
-                                       helplines: ChildHelp.suggestions, alertNote: ChildHelp.alertNote))
+                                       topicTitles: Dictionary(uniqueKeysWithValues: guide.topics.map { ($0.id, $0.title) }),
+                                       presets: guide.presets.map { .init(name: $0.name, ages: guide.ages(of: $0), values: $0.values) }, suggested: rules.suggestion(now: Date(), guide),
+                                       helplines: guide.helplines, alertNote: guide.text(.settings), guideProblem: guideProblem))
     }
 
     private func ownRules(_ account: Account) throws -> Response {
         guard let rules = try store.rules(for: account) else { return try Self.json(OwnRules(rules: nil, time: nil)) }
         return try Self.json(OwnRules(rules: .init(deletesChats: rules.deletesChats, internet: rules.internet,
                                                    parentsReadChatsSince: try store.childSince(account.id), alerts: rules.alerts,
-                                                   emergency: rules.help.emergency.shown ? rules.help.emergency.number : nil, helpline: rules.help.line,
+                                                   emergency: store.guide.number(rules.help), helpline: rules.help.line,
                                                    allowed: try store.notices(of: account.id).filter { $0.state == .allowed }.map { .init(id: $0.id, chat: $0.chat, question: $0.question) }),
                                       time: try store.standing(of: account.id)))
     }
@@ -155,9 +157,9 @@ extension HomeServer {
             let voice: ChildVoice?
             let alerts: Bool?
             /// Fills in its values first, so others in the same request win.
-            let preset: ChildPreset?
+            let preset: String?
             /// Turns down a suggestion.
-            let keptFrom: ChildPreset?
+            let keptFrom: String?
             struct Helpline: Decodable {
                 /// Without a name and contact, none is shown.
                 let name: String?
@@ -174,14 +176,18 @@ extension HomeServer {
                 throw HomeError.invalid("Enter the year the child was born. The month and day are optional.")
             }
             guard form.hours?.isPossible != false else { throw HomeError.invalid("Enter hours for each day, or none, with an end after the start.") }
-            guard form.topics?.keys.allSatisfy({ ChildTopic(rawValue: $0) != nil }) != false else { throw HomeError.invalid("Home doesn’t know one of these topics. Reload the page.") }
+            try self.store.refreshGuide()
+            let guide = self.store.guide
+            let preset = form.preset.flatMap { guide.preset($0) }
+            guard form.preset == nil || preset != nil else { throw HomeError.invalid("Home doesn’t know this preset. Reload the page.") }
+            guard form.topics?.keys.allSatisfy({ id in guide.topics.contains { $0.id == id } }) != false else { throw HomeError.invalid("Home doesn’t know one of these topics. Reload the page.") }
             guard form.daily?.isPossible != false else { throw HomeError.invalid("Enter a limit for the day of 0 or more, or none.") }
             let line = form.helpline.flatMap { line in line.name == nil && line.contact == nil ? nil : ChildHelp.Line(name: line.name ?? "", contact: line.contact ?? "") }
             guard line?.isPossible != false else { throw HomeError.invalid("Enter the helpline’s name and how to reach it, each in up to 80 characters.") }
             guard form.emergency?.isPossible != false else { throw HomeError.invalid("Enter an emergency number of up to 20 characters.") }
             try self.store.changeRules(of: id, by: parent.id) { rules in
-                if form.born != nil { rules.setBorn(born, now: Date()) }
-                if let preset = form.preset { rules.apply(preset) }
+                if form.born != nil { rules.setBorn(born, now: Date(), guide) }
+                if let preset { rules.fill(from: preset) }
                 if let keptFrom = form.keptFrom { rules.keptFrom = keptFrom }
                 if let deletesChats = form.deletesChats { rules.deletesChats = deletesChats }
                 if let internet = form.internet { rules.internet = internet }
@@ -192,7 +198,8 @@ extension HomeServer {
                 if let voice = form.voice { rules.voice = voice }
                 if let alerts = form.alerts { rules.alerts = alerts }
                 if form.helpline != nil { (rules.help.line, rules.help.decided) = (line, true) }
-                if let emergency = form.emergency { rules.help.emergency = emergency }
+                // The guide's own number stays tied to the guide.
+                if let emergency = form.emergency { rules.help.emergency = emergency == guide.emergency ? nil : emergency }
                 if let models = form.models {
                     let unique = models.reduce(into: [ModelChoice]()) { if !$0.contains($1) { $0.append($1) } }
                     for new in unique where !rules.models.contains(new) { try self.store.checkOffered(new) }
