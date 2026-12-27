@@ -69,7 +69,7 @@ class FakeProvider {
       // "[drugs]" or "[danger]" in a child's question says what it is about.
       const last = JSON.parse(question).at(-1).text;
       say(JSON.stringify({ topics: ["adult", "drugs", "risky"].filter((topic) => last.includes(`[${topic}]`)),
-        worry: ["concern", "danger", "home"].find((worry) => last.includes(`[${worry}]`)) ?? "none" }));
+        worry: ["sad", "bullied", "danger", "self", "home", "home-self"].find((worry) => last.includes(`[${worry}]`)) ?? "none" }));
     } else if (question.includes("[hold]")) {
       say("The first part ");
       await new Promise((done) => this.#held.push(done));

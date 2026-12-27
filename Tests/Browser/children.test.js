@@ -23,7 +23,7 @@ workflow("A child reads that parents can read the chats, and what else they see"
   await child.button("More about that").click();
   await page.getByRole("heading", { level: 1, name: "Your rules" }).waitFor();
   await child.text("Your parents can read your chats.").waitFor();
-  await child.text("they can get a note about it.").waitFor();
+  await child.text("they can get a note to check in with you.").waitFor();
   await child.text("You can’t delete chats.").waitFor();
   await child.text("The AI can’t look things up on the internet.").waitFor();
   // What it says follows the rules, also while it is open.

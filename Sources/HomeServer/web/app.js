@@ -994,7 +994,7 @@ function childRules({ rules, time }, problem, take) {
     h("ul", { className: "lines" },
       h("li", {}, "They see how much you ask, and when you sign in."),
       h("li", {}, "When Home keeps a question for a parent, it shows them that question, so they can talk with you about it."),
-      h("li", {}, rules.alerts ? "If a question sounds as if you are very sad, scared or in danger, they can get a note about it."
+      h("li", {}, rules.alerts ? "If a question sounds as if you are very sad, scared or in danger, they can get a note to check in with you. It doesn’t always say why."
         : "They get no note when a question sounds as if you are very sad, scared or in danger.")),
     h("p", {}, "If you don’t want your parents to read something, don’t write it here."),
     rules.emergency && h("p", {}, "If someone is in danger right now, call ", withNumbers(rules.emergency), "."),
