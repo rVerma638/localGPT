@@ -21,6 +21,8 @@ struct ChatSummary: Codable, Equatable {
     var archived = false
     /// The person's own name for a group of chats. Empty when it is in none.
     var folder = ""
+    /// Home wrote its replies from a script. No provider or model took part.
+    var demo = false
 }
 
 struct ChatMessage: Codable, Equatable {
@@ -99,8 +101,11 @@ final class ChatStore: Sendable {
                 }
             }
             // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
-            try db.execute("UPDATE message SET state = 'failed', note = ? WHERE state = 'pending'",
-                           [.text("The server stopped before this reply finished. The provider may still charge for it.")])
+            try db.execute("""
+            UPDATE message SET state = 'failed',
+                note = CASE WHEN chat_id IN (SELECT id FROM chat WHERE provider_id = ?) THEN ? ELSE ? END WHERE state = 'pending'
+            """, [.text(Demo.id.uuidString), .text(Demo.interrupted),
+                           .text("The server stopped before this reply finished. The provider may still charge for it.")])
         }
     }
 
@@ -110,7 +115,7 @@ final class ChatStore: Sendable {
         ChatSummary(id: try row.uuid(0), title: row.text(1), providerID: try row.uuid(2), providerName: row.text(3),
                     model: row.text(4), updated: Date(timeIntervalSince1970: TimeInterval(row.int(5))),
                     files: try JSONDecoder().decode([UUID].self, from: row.data(6)),
-                    pinned: row.int(7) == 1, archived: row.int(8) == 1, folder: row.text(9))
+                    pinned: row.int(7) == 1, archived: row.int(8) == 1, folder: row.text(9), demo: try row.uuid(2) == Demo.id)
     }
 
     func chats() throws -> [ChatSummary] { try db.locked { try allChats() } }
@@ -154,13 +159,13 @@ final class ChatStore: Sendable {
         }
     }
 
-    func create(provider: Provider, model: String, prompt: String, files: [UUID] = []) throws -> ChatSummary {
+    func create(provider: UUID, named name: String, model: String, prompt: String, files: [UUID] = []) throws -> ChatSummary {
         let title = String(prompt.prefix(64)).replacingOccurrences(of: "\n", with: " ")
-        let chat = ChatSummary(id: UUID(), title: title, providerID: provider.id, providerName: provider.name,
-                               model: model, updated: Date(), files: files)
+        let chat = ChatSummary(id: UUID(), title: title, providerID: provider, providerName: name,
+                               model: model, updated: Date(), files: files, demo: provider == Demo.id)
         try db.locked {
             try db.execute("INSERT INTO chat(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, '')",
-                           [.text(chat.id.uuidString), .text(title), .text(provider.id.uuidString), .text(provider.name),
+                           [.text(chat.id.uuidString), .text(title), .text(provider.uuidString), .text(name),
                             .text(model), .int(Int(chat.updated.timeIntervalSince1970)),
                             .text(try Self.text(files))])
         }

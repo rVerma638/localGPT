@@ -156,7 +156,10 @@ extension HomeStore {
                 guard let schedule = try savedSchedules(of: person).first(where: { $0.id == id }) else { throw Self.gone }
                 if active {
                     guard schedule.state != .active else { return }
-                    try restart(id, from: try Self.first(schedule.timing, now: now))
+                    // After the clock went back, the next slot can be one that already ran. A slot further ahead than
+                    // a day comes from a clock that was wrong, and must not hold the schedule up until then.
+                    let ran = schedule.processed.flatMap { $0 < now.addingTimeInterval(86_400) ? $0 : nil }
+                    try restart(id, from: try Self.first(schedule.timing, now: max(now, ran ?? now)))
                 } else {
                     try db.execute("UPDATE schedule SET state = 'stopped' WHERE id = ? AND state IN ('active', 'paused')", [.text(id.uuidString)])
                 }
@@ -187,8 +190,8 @@ extension HomeStore {
         try db.locked { try db.execute("DELETE FROM run WHERE id = ? AND account_id = ?", [.int(id), .text(person.uuidString)]) }
     }
 
-    /// Looks through the texts as they are now.
-    private func read(_ digest: Digest, for person: UUID) throws -> (citations: [KnowledgeMatch], problem: String) {
+    /// Looks through the texts as they are now. `reading` is called once the first has been read.
+    private func read(_ digest: Digest, for person: UUID, reading: () throws -> Void = {}) throws -> (citations: [KnowledgeMatch], problem: String) {
         let libraries = [try library(of: person), try library(of: nil)]
         var notes: [KnowledgeSource] = []
         for id in digest.files {
@@ -197,6 +200,13 @@ extension HomeStore {
             }).first else { return ([], "A file this digest covers was removed. Edit the digest to leave it out.") }
             notes.append(KnowledgeSource(id: id, kind: .note, title: entry.title,
                                          text: String(decoding: try library.original(of: id), as: UTF8.self), fingerprint: entry.fingerprint))
+            if notes.count == 1 { try reading() }
+        }
+        // Reading takes time, and a text can be removed meanwhile. Then there is no result to save, and the next round
+        // says what is missing.
+        let left = try libraries.flatMap { try $0.entries() }
+        guard notes.allSatisfy({ note in left.contains { $0.id == note.id && $0.fingerprint == note.fingerprint } }) else {
+            throw HomeError.busy("A file changed while it was being read. Try again.")
         }
         return (DigestContent.citations(from: notes, scope: Set(digest.files)), "")
     }
@@ -217,15 +227,27 @@ extension HomeStore {
         """, [.text(person.uuidString), .text(person.uuidString)])
     }
 
-    func runNow(_ id: UUID, for person: UUID, now: Date = Date()) throws {
+    func runNow(_ id: UUID, for person: UUID, now: Date = Date(), reading: () throws -> Void = {}) throws {
         let digest = try db.locked { try self.digest(id, of: person) }
-        let result = try read(digest, for: person)
-        try db.locked { try db.transaction { try save(digest, for: person, schedule: nil, due: now, now: now, result) } }
+        let result = try read(digest, for: person, reading: reading)
+        try db.locked {
+            try db.transaction {
+                try checkStillAllowed(digest, for: person)
+                try save(digest, for: person, schedule: nil, due: now, now: now, result)
+            }
+        }
+    }
+
+    /// Reading takes time. Nothing is saved if the person's access ended or the digest was changed or removed
+    /// meanwhile. Call it inside the transaction that saves the result.
+    private func checkStillAllowed(_ digest: Digest, for person: UUID) throws {
+        guard try active(person).role.canChat else { throw HomeError.childChat }
+        guard try self.digest(digest.id, of: person) == digest else { throw HomeError.busy("The digest was changed while it ran. Run it again.") }
     }
 
     /// Runs what is due. The result and the schedule's place are saved in one step, so stopping the server at any
-    /// point leaves a run either finished once or still to do.
-    func runDue(now: Date = Date()) throws {
+    /// point leaves a run either finished once or still to do. `reading` lets tests act while a text is being read.
+    func runDue(now: Date = Date(), reading: () throws -> Void = {}) throws {
         let waiting = try db.locked {
             try db.rows("""
             SELECT \(Self.scheduleColumns), d.account_id FROM schedule s JOIN digest d ON d.id = s.digest_id
@@ -235,27 +257,36 @@ extension HomeStore {
         for (schedule, person) in waiting {
             guard let due = schedule.next(now: now) else {
                 // Only a single run can have nothing left. It passed while Home was off.
-                try db.locked { try db.execute("UPDATE schedule SET state = 'missed' WHERE id = ? AND state = 'active'", [.text(schedule.id.uuidString)]) }
+                try db.locked { try move(schedule, to: .missed) }
                 continue
             }
             // One person's trouble must not hold up the others. It is tried again on the next round.
-            if due <= now { try? run(schedule, for: person, due: due, now: now) }
+            if due <= now { try? run(schedule, for: person, due: due, now: now, reading) }
         }
     }
 
-    private func run(_ schedule: DigestSchedule, for person: UUID, due: Date, now: Date) throws {
+    /// Changes nothing if the schedule was stopped, started again or run since it was read. Call it inside `locked`.
+    @discardableResult
+    private func move(_ schedule: DigestSchedule, to state: DigestSchedule.State, processed: Date? = nil) throws -> Bool {
+        let last = (processed ?? schedule.processed).map { CipherDatabase.Value.int(Self.seconds($0)) }
+        try db.execute("""
+        UPDATE schedule SET processed = \(last == nil ? "NULL" : "?"), state = ?
+        WHERE id = ? AND state = 'active' AND first = ? AND coalesce(processed, -1) = ?
+        """, (last.map { [$0] } ?? []) + [.text(state.rawValue), .text(schedule.id.uuidString), .int(Self.seconds(schedule.first)),
+                                          .int(schedule.processed.map(Self.seconds) ?? -1)])
+        return db.changes == 1
+    }
+
+    private func run(_ schedule: DigestSchedule, for person: UUID, due: Date, now: Date, _ reading: () throws -> Void) throws {
         let digest = try db.locked { try self.digest(schedule.digest, of: person) }
-        let result = try read(digest, for: person)
+        let result = try read(digest, for: person, reading: reading)
         let state: DigestSchedule.State = !result.problem.isEmpty ? .failed : schedule.timing.repeats ? .active : .done
         try db.locked {
             try db.transaction {
                 // Nothing is saved if it was stopped or already run meanwhile.
-                try db.execute("UPDATE schedule SET processed = ?, state = ? WHERE id = ? AND state = 'active' AND first = ? AND coalesce(processed, -1) = ?",
-                               [.int(Self.seconds(due)), .text(state.rawValue), .text(schedule.id.uuidString), .int(Self.seconds(schedule.first)),
-                                .int(schedule.processed.map(Self.seconds) ?? -1)])
-                guard db.changes == 1 else { return }
-                // The digest was edited while its texts were read. The next round runs it as it is now.
-                guard try self.digest(schedule.digest, of: person) == digest else { throw HomeError.busy("The digest was changed.") }
+                guard try move(schedule, to: state, processed: due) else { return }
+                // Throwing leaves the slot to do. The next round runs an edited digest as it is now, and skips a person without access.
+                try checkStillAllowed(digest, for: person)
                 try save(digest, for: person, schedule: schedule.id, due: due, now: now, result)
             }
         }
