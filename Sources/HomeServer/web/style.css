@@ -187,6 +187,10 @@ summary { cursor: pointer; color: var(--tint); }
   .menu { display: inline-block; }
   .scroll { padding-inline: 16px; }
   .compose { padding-inline: 12px; }
+  /* The model gets a line of its own, so its name can be read, and room for a finger whatever the pointer is. */
+  .compose .row { flex-wrap: wrap; }
+  .compose .choices { display: contents; }
+  .compose select { flex: 1 0 100%; max-width: 100%; min-height: 44px; }
   header { padding-inline: 12px; }
   main { padding-left: env(safe-area-inset-left); }
   .panel { padding: 14px; }
