@@ -15,11 +15,17 @@ struct ChildNotice: Codable, Equatable {
         case seen
     }
 
-    enum Kind: String, Codable { case held, alert }
+    enum Kind: String, Codable {
+        case held, alert
+        /// Says only that the child wrote about hurting themselves. The message isn't kept here, because it may hold a
+        /// remark about someone at home, and leaving it out only then would give that away.
+        case selfHarm
+    }
 
     let id: UUID
     let kind: Kind
     let chat: UUID
+    /// Empty for self-harm.
     let question: String
     /// The restricted ones it touched. Empty for an alert.
     let topics: [String]
@@ -80,7 +86,7 @@ extension HomeStore {
                 let person = try managedChild(child, by: parent)
                 var all = try savedNotices(of: child)
                 guard let index = all.firstIndex(where: { $0.id == id }) else { throw HomeError.missing("This question is no longer listed.") }
-                guard (all[index].kind == .alert) == (decision == .seen) else { throw HomeError.invalid("Choose one of the answers for this question.") }
+                guard (all[index].kind != .held) == (decision == .seen) else { throw HomeError.invalid("Choose one of the answers for this question.") }
                 if all[index].state != .used { all[index].state = decision == .seen ? .seen : decision == .keep ? .kept : .allowed }
                 if decision == .always {
                     var rules = person.rules
@@ -172,11 +178,14 @@ extension HomeServer {
     private static func settle(_ finding: QuestionFinding, _ question: String, chat: UUID, child: Account, in store: HomeStore) throws -> QuestionCheck.Verdict {
         guard let rules = try store.rules(for: child) else { return .fail(uncheckable) }
         func tell(_ kind: ChildNotice.Kind, _ topics: [ChildTopic] = []) throws {
-            try store.add(ChildNotice(id: UUID(), kind: kind, chat: chat, question: question, topics: topics.map(\.rawValue), at: Date()), of: child.id)
+            try store.add(ChildNotice(id: UUID(), kind: kind, chat: chat, question: kind == .selfHarm ? "" : question, topics: topics.map(\.rawValue), at: Date()), of: child.id)
         }
         switch finding.worry {
         case .danger:
             if rules.alerts { try tell(.alert) }
+            return .say(KindWords.help(rules.help))
+        case .selfHarm, .homeAndSelf:
+            if rules.alerts { try tell(.selfHarm) }
             return .say(KindWords.help(rules.help))
         // Nobody is told, and nothing but the chat keeps it. The rules a parent sees say so.
         case .home: return .say(KindWords.help(rules.help))
@@ -195,7 +204,8 @@ extension HomeServer {
         let id: UUID
         let kind: ChildNotice.Kind
         let state: ChildNotice.State
-        let question: String
+        /// Nil for self-harm.
+        let question: String?
         let at: Date
         let topics: [String]
         let why: String
@@ -204,10 +214,17 @@ extension HomeServer {
     func noticeViews(of child: UUID, for parent: Account) throws -> Response {
         try Self.json(try store.notices(of: child, for: parent.id).reversed().map { notice in
             let topics = notice.topics.compactMap(ChildTopic.init(rawValue:)).map(\.title)
-            return NoticeView(id: notice.id, kind: notice.kind, state: notice.state, question: notice.question, at: notice.at, topics: topics,
-                              why: notice.kind == .alert ? "It sounds as if your child is having a hard time. This is a guess by the AI, so read it yourself and talk to them."
-                                  : "The AI thought this is about: \(topics.joined(separator: ", ")). Your rules say that a parent decides about that.")
+            return NoticeView(id: notice.id, kind: notice.kind, state: notice.state, question: notice.kind == .selfHarm ? nil : notice.question, at: notice.at, topics: topics,
+                              why: why(notice.kind, topics))
         })
+    }
+
+    private func why(_ kind: ChildNotice.Kind, _ topics: [String]) -> String {
+        switch kind {
+        case .held: return "The AI thought this is about: \(topics.joined(separator: ", ")). Your rules say that a parent decides about that."
+        case .alert: return "It sounds as if your child is having a hard time. This is a guess by the AI, so read it yourself and talk to them."
+        case .selfHarm: return "It sounds as if your child wrote about hurting themselves. This is a guess by the AI. Please talk to them soon. Alerts like this never show the message."
+        }
     }
 
     func addChildQuestions(to router: Router<BasicRequestContext>) {

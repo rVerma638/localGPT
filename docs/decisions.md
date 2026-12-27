@@ -14,7 +14,8 @@
 - **Parents** see the question, the topics and why. **Once** lets the child send exactly that question again in that chat, without another check. **Always** also makes its topics careful. **Keep** leaves it.
 - **Home is the family's, and the parents own it.** The owner decided that it isn't a child safety app. It doesn't judge what a child says, accuse anyone or report to anyone outside.
 - **A worry gets one kind, general reply** in Home's own words: talk to a grown-up you trust. It doesn't guess what happened or question the child, and it never says that the child is wrong or should keep it quiet. The AI isn't asked. Parents get an alert, and can turn alerts off. For a child who seems sad, afraid or bullied, the AI answers, and parents get an alert too.
-- **A worry about someone at home sends no alert to anyone,** also when the same message holds another worry, such as self-harm. The AI's guess can be wrong, and the alert could cause harm. The child gets the same reply. The guess isn't shown, saved or logged, and the question stays in the chat. `alertNote` says this to parents in the settings.
+- **A worry about someone at home sends no alert to anyone.** The AI's guess can be wrong, and the alert could cause harm. The child gets the same reply. The guess isn't shown, saved or logged, and the question stays in the chat. `alertNote` says this to parents in the settings.
+- **Self-harm alerts parents, also when the same message is about someone at home** (the owner's decision). Such an alert says only that, and never shows the message. That holds for every alert about self-harm, because leaving the message out only sometimes would give away that there was a remark about home.
 - **Helplines are off** until a parent picks one, from two suggestions or their own. `help.decided` stays false until a parent has answered, so the page asks when the account is set up. The line with the emergency number is a setting of its own, and starts on with 911.
 - **No child accounts before parents can read a child's chats** (#56), because a skipped alert is visible nowhere else. A test fails if an app offers them earlier.
 - **What Home can't promise.** Questions and checks go to an outside provider, which has its own rules. The answering AI may name a helpline by itself.
@@ -23,8 +24,8 @@
 
 | Address | Who | Body or answer |
 |---|---|---|
-| `GET /api/admin/people/:id/questions` | parents | `[{id, kind, state, question, at, topics, why}]`, the newest first. `kind` is `held` or `alert` |
-| `PUT /api/admin/people/:id/questions/:question` | parents | `{decision}`: `once`, `always` or `keep` for a held question, `seen` for an alert |
+| `GET /api/admin/people/:id/questions` | parents | `[{id, kind, state, question, at, topics, why}]`, the newest first. `kind` is `held`, `alert` or `selfHarm`, which has no `question` |
+| `PUT /api/admin/people/:id/questions/:question` | parents | `{decision}`: `once`, `always` or `keep` for a held question, `seen` for either alert |
 | `PATCH /api/admin/people/:id/rules` | parents | also `topics: {name: level}` with only those that change, `voice` (`simple`, `older`, `teen`), `alerts`, `helpline: {name, contact}` or `{}` for none, and `emergency: {shown, number}`. The answer adds `topicTitles`, `helplines` and `alertNote`, and `rules.help` is `{emergency, line, decided}` |
 | `GET /api/admin/children` | parents | also `waiting`, the number nobody has looked at |
 | `GET /api/rules` | the child | also `alerts`, `allowed: [{id, chat, question}]`, and `emergency` and `helpline` where parents want them shown |
