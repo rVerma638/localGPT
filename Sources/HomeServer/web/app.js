@@ -2026,7 +2026,7 @@ const openChild = (person) => openPage("people", person.name, async () => {
   const change = async (method, end, body, place) => takeRules(await api(method, path + end, body), place);
   const save = (values, place) => change("PATCH", "/rules", values, place);
   const drawNow = () => now.replaceChildren(...childNow(name, view, save, (minutes) => change("PUT", "/more-time", minutes === undefined ? {} : { minutes })));
-  const drawAsked = () => asked.replaceChildren(...childQuestions(name, questions, async (id, decision) => {
+  const drawAsked = () => asked.replaceChildren(...childQuestions(name, questions, (chat) => openChildChat(person, { id: chat }), async (id, decision) => {
     questions = await api("PUT", `${path}/questions/${id}`, { decision });
     drawAsked();
     lookAfterChildren();
@@ -2056,8 +2056,38 @@ const openChild = (person) => openPage("people", person.name, async () => {
     if (JSON.stringify(next[0].time) !== JSON.stringify(view.time)) { view = { ...view, time: next[0].time }; drawNow(); }
     if (JSON.stringify(next[1]) !== JSON.stringify(questions)) { questions = next[1]; drawAsked(); }
   };
-  return [h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people")), now, asked, rules];
+  return [h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people"), h("button", { type: "button", onclick: () => openChildChats(person) }, `Read ${name}’s chats`)), now, asked, rules];
 });
+
+/// Every chat of a child, for the parents to read. Nothing here changes one, and the child's own page says that they can.
+const openChildChats = (person) => openPage("people", `${person.name}’s chats`, async () => {
+  const path = `/admin/people/${person.id}/chats`, list = h("div", {});
+  const draw = ({ chats, older }) => list.replaceChildren(chats.length ? h("ul", { className: "files" }, chats.map((chat) => h("li", {},
+    h("button", { type: "button", className: "link", onclick: () => openChildChat(person, chat) }, chat.title), h("small", {}, [moment(chat.updated), chatModelName(chat), chat.archived && "Archived"].filter(Boolean).join(" · "))))) : h("p", {}, "No chats yet."),
+    older ? h("p", { className: "quiet" }, `${count(older, "chat")} from before this was a child’s account ${older === 1 ? "stays" : "stay"} private.`) : "");
+  await followPage(path, draw, list);
+  return [h("div", { className: "row" }, h("button", { type: "button", onclick: () => openChild(person) }, "Rules and questions")),
+    h("p", { className: "quiet" }, `You can read these and not change them. ${person.name}’s own page says that parents can read them. Deleted chats aren’t kept.`), list];
+});
+
+const openChildChat = (person, { id, title }) => openPage("people", title ?? `${person.name}’s chat`, async () => {
+  const list = h("div", { className: "section" });
+  await followPage(`/admin/people/${person.id}/chats/${id}`, ({ messages }) => list.replaceChildren(...messages.map(bubble)), list);
+  return [h("div", { className: "row" }, h("button", { type: "button", onclick: () => openChildChats(person) }, `All of ${person.name}’s chats`)),
+    h("p", { className: "quiet" }, `What ${person.name} wrote is on the right.`), list];
+});
+
+/// Draws what is at `path`, and again when it has changed, unless the keyboard is in it.
+async function followPage(path, draw, place) {
+  const mine = opening;
+  let shown = await api("GET", path);
+  draw(shown);
+  refreshPage = async (turn) => {
+    const next = await api("GET", path);
+    if (mine !== turn || turn !== opening || place.contains(document.activeElement) || JSON.stringify(next) === JSON.stringify(shown)) return;
+    draw(shown = next);
+  };
+}
 
 /// Today: how much was used, a wish for more time, and the pause.
 function childNow(name, { time, rules }, save, give) {
@@ -2075,7 +2105,7 @@ function childNow(name, { time, rules }, save, give) {
 }
 
 /// Questions that Home kept for a parent, and alerts. The ones nobody has looked at come first.
-function childQuestions(name, questions, decide) {
+function childQuestions(name, questions, read, decide) {
   const waiting = questions.filter(({ state }) => state === "waiting"), earlier = questions.filter(({ state }) => state !== "waiting");
   const row = (item) => {
     const problem = rowProblem();
@@ -2087,7 +2117,9 @@ function childQuestions(name, questions, decide) {
       h("div", { className: "row" }, item.kind !== "held" ? item.state === "waiting" && act("I’ve read it", "seen", "Marked as read.")
         : item.state !== "used" && [item.state !== "allowed" && act("Allow it once", "once", `${name} can ask it again now.`),
           item.state !== "allowed" && act(`Always allow: ${item.topics.join(", ")}`, "always", "Questions like this are answered with care from now on."),
-          item.state !== "kept" && act("Keep it for a talk", "keep", "It stays unanswered.")]));
+          item.state !== "kept" && act("Keep it for a talk", "keep", "It stays unanswered.")],
+        // The server names no chat where it left out the question.
+        item.chat && h("button", { type: "button", onclick: () => read(item.chat) }, "Read the chat")));
   };
   return [h("section", { className: "section" }, h("h2", {}, "Questions and alerts"),
     h("p", { className: "quiet" }, "You see them only here, when you open Home. It doesn’t send a message to your phone."),
