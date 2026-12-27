@@ -24,6 +24,7 @@ workflow("A child reads that parents can read the chats, and what else they see"
   await page.getByRole("heading", { level: 1, name: "Your rules" }).waitFor();
   await child.text("Your parents can read your chats.").waitFor();
   await child.text("they can get a note to check in with you.").waitFor();
+  assert.equal(await page.getByText("They can’t read the chats").count(), 0);
   await child.text("You can’t delete chats.").waitFor();
   await child.text("The AI can’t look things up on the internet.").waitFor();
   // What it says follows the rules, also while it is open.
@@ -205,6 +206,9 @@ workflow("Someone who becomes a child account is told at once", async (home) => 
   await kim.button("New chat").click();
   await kim.text("Ask a parent to choose a model for you.").waitFor();
   await kim.text("Your parents can read your chats.").waitFor();
+  // What an adult wrote stays private, and the page says so.
+  await kim.goTo("Your rules");
+  await kim.text(/^They can’t read the chats you started before this became a child’s account, on \w+ \d+, \d{4} at /).waitFor();
 }, { children: true });
 
 workflow("A child’s page fits a small phone", async (home) => {
