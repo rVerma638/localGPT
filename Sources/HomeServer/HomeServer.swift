@@ -119,6 +119,7 @@ public final class HomeServer: Sendable {
         addAccounts(to: router)
         addPeople(to: router)
         addChildren(to: router)
+        addChildQuestions(to: router)
         addLedger(to: router)
         addRates(to: router)
         addProviders(to: router)
@@ -548,6 +549,8 @@ public final class HomeServer: Sendable {
             let files: [UUID]?
             /// Starts the chat in this project. A chat stays where it started.
             let project: UUID?
+            /// A question that a parent allowed once. The text has to be the same.
+            let allowed: UUID?
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
@@ -581,18 +584,33 @@ public final class HomeServer: Sendable {
             let files = chat?.files ?? form.files ?? []
             guard account.role.canChat || files.isEmpty else { throw HomeError.childChat }
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
-            let instructions = ChatInstructions.forSend(text: ChatInstructions.joined(
+            var rules = try self.store.rules(for: account), check: QuestionCheck?
+            if rules != nil {
+                guard text.utf8.count <= Self.childQuestionLimit else { throw HomeError.invalid("This message is too long to send.") }
+                if let allowed = form.allowed {
+                    // Sent twice by the page. The first one used up the yes.
+                    if let first = try await self.replies.earlier(form.id.map { String($0.prefix(64)) }, person: account.id, store: chats) { return try Self.json(first) }
+                    try self.store.takeAllowed(allowed, of: account.id, chat: chat?.id, question: text)
+                    // A parent said yes, so the AI isn't told to hold back either.
+                    rules?.allow(ChildTopic.allCases)
+                } else {
+                    check = try self.questionCheck(text, for: account, earlier: try chat.map { try chats.messages(in: $0.id) } ?? [], provider: chosen, model: choice,
+                                                   bill: self.bill(request, account, provider: chosen, model: choice.id, checking: true))
+                }
+            }
+            let instructions = ChatInstructions.forSend(text: ([ChatInstructions.joined(
                 home: try self.store.instructions(),
-                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), at: Date(), in: zone)
+                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules?.instructions].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone)
             do {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project),
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    bill: self.bill(request, account, provider: chosen, model: choice.id, project: project),
+                    bill: self.bill(request, account, provider: chosen, model: choice.id, project: project), check: check,
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) }))
-            } catch let failure as ProviderFailure {
-                throw HomeError.invalid(failure.localizedDescription)
+            } catch {
+                if let allowed = form.allowed, account.role == .child { try? self.store.returnAllowed(allowed, of: account.id) }
+                throw (error as? ProviderFailure).map { HomeError.invalid($0.localizedDescription) } ?? error
             }
         }
         router.post("/api/chats/:id/stop") { request, context in

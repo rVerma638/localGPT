@@ -28,6 +28,8 @@ struct ChatSummary: Codable, Equatable {
 struct ChatMessage: Codable, Equatable {
     enum State: String, Codable {
         case done, pending, stopped, failed
+        /// Home spoke instead of the AI, which never got the question. Later questions don't carry it either.
+        case held
     }
 
     let id: Int

@@ -775,9 +775,9 @@ async function openChat(id, message) {
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations, usage: ending.usage }));
-    say(ending.state === "done" ? "The reply is finished." : ending.note);
+    say(["done", "held"].includes(ending.state) ? "The reply is finished." : ending.note);
     if (ending.unknown) showReload();
-    else if (ending.state !== "done") {
+    else if (!["done", "held"].includes(ending.state)) {
       const latest = await api("GET", "/chats/" + chat).catch(() => null);
       if (turn !== opening) return;
       showRetry(latest?.messages.at(-2)?.text, latest?.notFound);

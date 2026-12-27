@@ -13,6 +13,8 @@ extension HomeServer {
         let age: Int?
         let providers: [ProviderForChildren]
         let time: ChildStanding
+        /// What each topic is called.
+        let topicTitles: [String: String]
     }
 
     /// A child in the list that parents look at, so a wish for more time is found.
@@ -20,6 +22,8 @@ extension HomeServer {
         let id: UUID
         let name: String
         let time: ChildStanding
+        /// Questions and alerts that no parent has looked at.
+        let waiting: Int
     }
 
     /// A provider as a parent chooses it for children, with the note to read first.
@@ -54,6 +58,15 @@ extension HomeServer {
         struct Shown: Encodable {
             let deletesChats: Bool
             let internet: Bool
+            /// Whether parents are told when the child seems to need help. The page says so.
+            let alerts: Bool
+            /// Questions that a parent allowed since, to ask again with one click.
+            let allowed: [Allowed]
+        }
+        struct Allowed: Encodable {
+            let id: UUID
+            let chat: UUID
+            let question: String
         }
         /// Nil for anyone who isn't a child.
         let rules: Shown?
@@ -68,12 +81,14 @@ extension HomeServer {
         let (child, rules) = try store.child(id, for: parent.id)
         return try Self.json(RulesView(id: child.id, name: child.name, rules: rules, defaults: ChildRules(),
                                        age: rules.born?.age(on: Date()),
-                                       providers: try store.providers().map(forChildren), time: try store.standing(of: id)))
+                                       providers: try store.providers().map(forChildren), time: try store.standing(of: id),
+                                       topicTitles: Dictionary(uniqueKeysWithValues: ChildTopic.allCases.map { ($0.rawValue, $0.title) })))
     }
 
     private func ownRules(_ account: Account) throws -> Response {
         guard let rules = try store.rules(for: account) else { return try Self.json(OwnRules(rules: nil, time: nil)) }
-        return try Self.json(OwnRules(rules: .init(deletesChats: rules.deletesChats, internet: rules.internet),
+        return try Self.json(OwnRules(rules: .init(deletesChats: rules.deletesChats, internet: rules.internet, alerts: rules.alerts,
+                                                   allowed: try store.notices(of: account.id).filter { $0.state == .allowed }.map { .init(id: $0.id, chat: $0.chat, question: $0.question) }),
                                       time: try store.standing(of: account.id)))
     }
 
@@ -90,7 +105,8 @@ extension HomeServer {
         router.get("/api/admin/children") { request, _ in
             _ = try self.admin(request)
             let children = try self.store.people().filter { $0.role == .child }
-            return try Self.json(try children.map { ChildView(id: $0.id, name: $0.name, time: try self.store.standing(of: $0.id)) })
+            return try Self.json(try children.map { ChildView(id: $0.id, name: $0.name, time: try self.store.standing(of: $0.id),
+                                                                waiting: try self.store.notices(of: $0.id).filter { $0.state == .waiting }.count) })
         }
         router.get("/api/admin/people/:id/rules") { request, context in
             try self.rulesView(try Self.id(context), for: try self.admin(request))
@@ -112,6 +128,10 @@ extension HomeServer {
             let hours: ChildHours?
             let daily: ChildDaily?
             let paused: Bool?
+            /// Only the topics that change.
+            let topics: [String: TopicLevel]?
+            let voice: ChildVoice?
+            let alerts: Bool?
         }
         router.patch("/api/admin/people/:id/rules") { request, context in
             let form = try await self.adminForm(Change.self, request)
@@ -121,6 +141,7 @@ extension HomeServer {
                 throw HomeError.invalid("Enter the year the child was born. The month and day are optional.")
             }
             guard form.hours?.isPossible != false else { throw HomeError.invalid("Enter hours for each day, or none, with an end after the start.") }
+            guard form.topics?.keys.allSatisfy({ ChildTopic(rawValue: $0) != nil }) != false else { throw HomeError.invalid("Home doesn’t know one of these topics. Reload the page.") }
             guard form.daily?.isPossible != false else { throw HomeError.invalid("Enter a limit for the day of 0 or more, or none.") }
             try self.store.changeRules(of: id, by: parent.id) { rules in
                 if form.born != nil { rules.born = born }
@@ -129,6 +150,9 @@ extension HomeServer {
                 if let hours = form.hours { rules.hours = hours }
                 if let daily = form.daily { rules.daily = daily }
                 if let paused = form.paused { rules.paused = paused }
+                if let topics = form.topics { rules.topics.merge(topics) { $1 } }
+                if let voice = form.voice { rules.voice = voice }
+                if let alerts = form.alerts { rules.alerts = alerts }
                 if let models = form.models {
                     let unique = models.reduce(into: [ModelChoice]()) { if !$0.contains($1) { $0.append($1) } }
                     for new in unique where !rules.models.contains(new) { try self.store.checkOffered(new) }

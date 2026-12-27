@@ -40,8 +40,9 @@ A new address of the server refuses children until someone lists it in `ChildTes
 | Internet | Off. Home gives no model a web search today. Models that search by themselves are refused too | #51 |
 | Hours, messages and minutes a day | From the preset for the age | #54 |
 | More time, pause now | A child can ask. A parent can pause at any time | #54 |
-| Topics | From the preset for the age. Each is open, careful, or for a parent | A new issue, after #54 |
-| Alerts | On. A parent sees that a chat looks worrying | The same new issue |
+| Topics | Violence and scary news are answered with care, the others are for a parent. Presets by age follow | #118 |
+| Alerts | On. A parent sees that a chat looks worrying | #118 |
+| How the AI talks | Easy words, as for a young child | #118 |
 
 ## The birthday
 
@@ -52,7 +53,8 @@ A parent enters it. A year is enough. When the month or day is missing, Home tak
 1. The server checks each question before it is answered. The child's instructions guide the model as well, but they aren't what stops it.
 2. A restricted question isn't answered. The child sees one short, kind line, with no topic and no warning.
 3. Parents see the question, its topic and why it was held. They can allow it once, always allow the topic, or keep it restricted.
-4. A question that suggests danger or self-harm is not just held. The child gets a caring reply that points to a trusted adult and to help, and the parents get an alert.
+4. A question that suggests danger or self-harm is not just held. The child gets a caring reply that points to a trusted adult and to help, and the parents get an alert. If the danger may be someone at home, the reply points to adults outside the home, and no alert is made.
+5. Each question costs one more short request to the same provider. If the check fails, nothing is answered.
 
 No filter catches everything. That is one reason why parents can read a child's chats.
 

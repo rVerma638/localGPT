@@ -52,6 +52,11 @@ struct ChildRules: Codable, Equatable {
     var daily = ChildDaily(messages: 30, minutes: 60)
     /// Holds everything until a parent takes it back.
     var paused = false
+    /// What to do with a question about each `ChildTopic`, by its name.
+    var topics = ChildRules.standardTopics
+    var voice = ChildVoice.simple
+    /// Whether parents are told when the child seems to need help.
+    var alerts = true
 
     init() {}
 
@@ -65,11 +70,14 @@ struct ChildRules: Codable, Equatable {
         hours = try saved.decodeIfPresent(ChildHours.self, forKey: .hours) ?? standard.hours
         daily = try saved.decodeIfPresent(ChildDaily.self, forKey: .daily) ?? standard.daily
         paused = try saved.decodeIfPresent(Bool.self, forKey: .paused) ?? standard.paused
+        topics = try saved.decodeIfPresent([String: TopicLevel].self, forKey: .topics) ?? standard.topics
+        voice = try saved.decodeIfPresent(ChildVoice.self, forKey: .voice) ?? standard.voice
+        alerts = try saved.decodeIfPresent(Bool.self, forKey: .alerts) ?? standard.alerts
     }
 }
 
 extension HomeStore {
-    private static func rulesName(_ child: UUID) -> String { "child/" + child.uuidString }
+    static func rulesName(_ child: UUID) -> String { "child/" + child.uuidString }
 
     /// Call it inside `locked`.
     func savedRules(of child: UUID) throws -> ChildRules {

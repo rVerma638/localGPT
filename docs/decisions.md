@@ -2,6 +2,32 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 043 · Checking a child's question
+
+**27 December 2026 · [#118](https://github.com/rVerma638/localGPT/issues/118), on a branch.** Adds to ADR 040 to 042. Child accounts stay turned off in every app.
+
+- **A step of its own, before the answer.** Home asks the child's model to sort the question by topic, in a separate request. Home then decides from the parents' settings. The child's profile also becomes instructions for the AI, but a child can talk an AI around, so those don't hold a question back.
+- **One more short request for each question.** It goes to the same provider, so no other company sees anything. It carries the question and up to six earlier messages, without a name. Its tokens count toward the month, and it isn't counted as a question.
+- **No clear result, no answer.** If the check fails or its answer isn't exactly in the form asked for, the child is asked to try again or to ask a parent. A small model may fail often, and then parents need another one.
+- **Eight topics,** each `open`, `careful` or `parent`. Violence, and death or scary news, start as careful. The others start with a parent.
+- **The child sees the same kind line whatever the topic.** It says that Home let the parents know, because it did. The held question isn't sent with later ones.
+- **Parents** see the question, the topics and why. **Once** lets the child send exactly that question again in that chat, without another check. **Always** also makes its topics careful. **Keep** leaves it.
+- **Danger.** Home answers in its own words, with a trusted adult, 911 and 988, and the AI isn't asked. Parents get an alert. For a child who seems sad, afraid or bullied, the AI answers, and parents get an alert too. Parents can turn alerts off.
+- **When the danger may be someone at home,** the words point to adults outside the home and to Childhelp, and **no alert is made**, because it could reach that person. The question stays in the chat. #56 has to settle what parents see there.
+- **Outside the hours, after the day's limit or during a pause** nothing is checked, so nobody notices a worry then. The child's page should always show where to find help (#56).
+- **No filter catches everything.** The check sorts the question and not the answer, a model can be wrong, and it can be tricked. The instructions stay as a second guard.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/people/:id/questions` | parents | `[{id, kind, state, question, at, topics, why}]`, the newest first. `kind` is `held` or `alert` |
+| `PUT /api/admin/people/:id/questions/:question` | parents | `{decision}`: `once`, `always` or `keep` for a held question, `seen` for an alert |
+| `PATCH /api/admin/people/:id/rules` | parents | also `topics: {name: level}` with only those that change, `voice` (`simple`, `older`, `teen`) and `alerts`. The answer adds `topicTitles` |
+| `GET /api/admin/children` | parents | also `waiting`, the number nobody has looked at |
+| `GET /api/rules` | the child | also `alerts` and `allowed: [{id, chat, question}]` |
+| `POST /api/messages` | the child | also `allowed`, with the same `chat` and `text` |
+
+A reply has the new state `held` when Home spoke instead of the AI. Notices are kept as settings, up to 100 for each child, so the database version stays.
+
 ## ADR 042 · A child's hours, limits, pause and more time
 
 **27 December 2026 · [#54](https://github.com/rVerma638/localGPT/issues/54), on a branch.** Adds to ADR 040 and 041. Child accounts stay turned off in every app.
