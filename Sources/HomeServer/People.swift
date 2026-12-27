@@ -175,6 +175,7 @@ extension HomeStore {
                 // An admin may not turn a member into an admin, and only the owner reaches an admin at all.
                 guard try active(actor).role == .owner, PeopleRules.grants(try active(actor), role) else { throw HomeError.notYours }
                 try note(.roleChanged, by: try active(actor), person.name, role.rawValue)
+                if role == .child, person.role != .child { try startChildChats(of: id) }
                 try db.execute("UPDATE account SET role = ? WHERE id = ?", [.text(role.rawValue), .text(id.uuidString)])
                 try endStrayLinks()
             }

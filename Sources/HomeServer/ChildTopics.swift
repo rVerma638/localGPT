@@ -200,7 +200,7 @@ struct ChildHelp: Codable, Equatable {
         Line(name: "Childhelp", contact: "call or text 1-800-422-4453")
     ]
 
-    static let alertNote = "Home may suggest checking in with your child, and it doesn’t say why. An alert about your child hurting themselves doesn’t show the message either. An AI sorts the messages, and it can be wrong."
+    static let alertNote = "Home may suggest checking in with your child, and it doesn’t say why. An alert about your child hurting themselves doesn’t show the message either. An AI sorts the messages, and it can be wrong. You can always read your child’s chats."
 
     private static func isShort(_ text: String, _ most: Int) -> Bool {
         !text.trimmingCharacters(in: .whitespaces).isEmpty && text.count <= most && !text.contains(where: \.isNewline)
