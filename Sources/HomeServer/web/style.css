@@ -46,6 +46,8 @@ button.plain { border-color: transparent; background: none; }
 button.danger { color: var(--bad); }
 h1:focus { outline: none; }
 :focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+/* Lists that scroll cut off what is drawn outside them. */
+nav .list :focus-visible, .models :focus-visible { outline-offset: -2px; }
 input:not([type=checkbox]), select, textarea { width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 /* Safari on a Mac draws a menu at its own height, whatever its min-height says, so the arrow here is ours. */
 select { appearance: none; -webkit-appearance: none; padding-right: 34px; text-overflow: ellipsis; cursor: pointer;
