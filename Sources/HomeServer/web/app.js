@@ -528,10 +528,12 @@ async function lookAgain() {
   try {
     const { id, role } = state.account, turn = opening;
     await checkAccount();
-    if (state.account?.id === id) await readNews();
+    if (state.account?.id !== id) return;
+    // Also when another page was opened meanwhile. The next look only sees that nothing changed since this one.
+    if (state.account.role !== role) offerPages();
+    await readNews();
     if (turn !== opening || state.account?.id !== id) return;
     if (state.account.role === role) { await refreshPage?.(turn); return; }
-    offerPages();
     const page = frame.querySelector(".foot [aria-current=page]")?.id;
     if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
     else if (page && document.getElementById(page).hidden) openChat(null);

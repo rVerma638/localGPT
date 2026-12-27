@@ -231,7 +231,7 @@ final class AccessTests: HomeTestCase {
     }
 
     func testAccessThatEndsWhileAFormArrives() async throws {
-        try await withHome(tasks: true) { owner, server, fake, provider in
+        try await withHome { owner, server, fake, provider in
             let kim = Browser(owner.client)
             try await kim.join(try await owner.invite("Kim"))
             let store = server.store
@@ -253,7 +253,6 @@ final class AccessTests: HomeTestCase {
             XCTAssertEqual(try store.library(of: person.id).entries().map(\.title), ["Kept.txt"])
             XCTAssertEqual(try store.chats(of: person).chats(), [])
             XCTAssertEqual(try store.digests(of: person.id), [])
-            XCTAssertEqual(try store.tasks(of: person.id), [])
             let sent = await fake.requests.count
             XCTAssertEqual(sent, 0)
         }

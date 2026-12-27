@@ -182,7 +182,7 @@ struct HomeWorkspace: View {
                             if let note {
                                 heading(note.title, subtitle: "Imported note")
                                 if let line {
-                                    let lines = note.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                                    let lines = note.lines
                                     if lines.indices.contains(line - 1) {
                                         section("Line \(line)") {
                                             Text(verbatim: String(lines[line - 1])).padding().background(Tone.mint)
