@@ -31,7 +31,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), helpline: null, children: [] });
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), helpline: null, children: [], guide: null });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -138,7 +138,7 @@ async function download(path, options = {}) {
   return file;
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), helpline: null, children: [] };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), helpline: null, children: [], guide: null };
 
 // Setup and sign-in
 
@@ -280,7 +280,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), helpline: null, children: [] });
+  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), helpline: null, children: [], guide: null });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -1889,8 +1889,88 @@ const openPeople = () => openPage("people", "People", async () => {
   };
   return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. "
     + (view.canInviteChildren ? "The owner and admins are the parents of a child’s account and set its rules." : "No page here shows another person’s chats.")),
-    list, inviteSection(view, take)];
+    list, inviteSection(view, take),
+    view.canInviteChildren && h("section", { className: "section" }, h("h2", {}, "How Home talks with children"),
+      h("p", {}, "Home’s replies to a child, the notes to you, the topics and the rules for each age are one text, for every child in this home."),
+      h("div", { className: "row" }, h("button", { type: "button", onclick: openGuide }, "Read or change the text")))];
 });
+
+/// The words and choices for every child, as one text. What someone typed and didn't save waits here until they sign out.
+const openGuide = () => openPage("people", "How Home talks with children", async () => {
+  const mine = opening, problem = rowProblem(), notice = h("div", {}), about = h("p", { className: "quiet" });
+  let view = await api("GET", "/admin/children/guide");
+  const input = h("textarea", { rows: 24, required: true, oninput: () => note() });
+  const save = h("button", { type: "submit", className: "main" }, "Save");
+  const undo = askTwice("Undo my changes", "Lose what you typed?", () => { state.guide = null; take(view); input.focus(); });
+  const standard = askTwice("Use the app’s text", "Replace all of it here?", () => { input.value = view.standard; note(); tell("Nothing is saved yet. Read it, then save."); });
+  const newer = askTwice("Show the newer text", "Lose what you typed?", async (button) => run(button, problem, async () => { const next = await api("GET", "/admin/children/guide"); state.guide = null; take(next); }));
+  /// Keeps what differs from the text in use, together with the version that it began from.
+  function note() {
+    state.guide = input.value === view.text ? null : { text: input.value, fingerprint: view.fingerprint };
+    undo.hidden = !state.guide;
+    standard.hidden = input.value === view.standard;
+    about.textContent = state.guide ? "You have changes that aren’t saved." : view.text === view.standard ? "This is the text that came with the app." : "This home has its own text.";
+  }
+  function take(next) {
+    view = next;
+    input.value = view.text;
+    newer.hidden = true;
+    const wrong = view.problem;
+    notice.replaceChildren(wrong ? h("p", { className: "warning" }, h("strong", {}, `The file has a mistake in line ${wrong.line}. `), wrong.message + " Home goes on with the last good text, which is below. ",
+      wrong.text && h("button", { type: "button", className: "link", onclick: () => { input.value = wrong.text; note(); toLine(input, wrong.line); } }, "Correct the file’s text")) : "");
+    note();
+  }
+  const kept = state.guide;
+  take(view);
+  if (kept) {
+    input.value = kept.text;
+    note();
+    // Someone else's change since then isn't saved over without a look.
+    state.guide = kept;
+    if (kept.fingerprint !== view.fingerprint) { view = { ...view, fingerprint: kept.fingerprint }; newer.hidden = false; }
+  }
+  refreshPage = async (turn) => {
+    const next = await api("GET", "/admin/children/guide");
+    if (mine === turn && turn === opening && !state.guide && !save.disabled && next.fingerprint !== view.fingerprint) take(next);
+  };
+  return [h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people")),
+    h("p", {}, "Home uses a change from the next question on, for every child. What you set on a child’s own page still counts for that child."),
+    h("p", { className: "quiet" }, "Leave out names and family matters. The instructions and the lists of topics and worries go to the AI provider with a child’s questions."), notice,
+    h("form", { onsubmit: (event) => {
+      event.preventDefault();
+      run(save, problem, async () => {
+        try {
+          const next = await api("PUT", "/admin/children/guide", { text: input.value, fingerprint: view.fingerprint });
+          state.guide = null;
+          take(next);
+        } catch (error) {
+          newer.hidden = error.status !== 409;
+          const line = error.status === 400 && error.message.match(/^Line (\d+):/);
+          if (line) toLine(input, Number(line[1]));
+          throw error;
+        }
+      }, "Saved. It counts from the next question.");
+    } }, h("label", {}, "Text", input), about, problem, h("div", { className: "row" }, save, undo, newer, standard)),
+    h("p", { className: "quiet" }, "The same text is in a file on the home Mac, where you can also change it: ", h("code", {}, view.file))];
+});
+
+/// Selects a line of a text field and brings it into view. A copy of the field measures how far down it is, because long
+/// lines wrap.
+function toLine(input, line) {
+  const lines = input.value.split("\n"), start = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+  const copy = input.cloneNode();
+  copy.rows = 1;
+  copy.value = input.value.slice(0, start);
+  copy.setAttribute("aria-hidden", "true");
+  copy.style.cssText = `position: absolute; visibility: hidden; height: 0; min-height: 0; width: ${input.offsetWidth}px`;
+  input.after(copy);
+  const down = copy.scrollHeight;
+  copy.remove();
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(start, start + (lines[line - 1]?.length ?? 0));
+  input.scrollTop = down - input.clientHeight / 2;
+  input.scrollIntoView({ block: "nearest" });
+}
 
 const day = (date) => new Date(date).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
 
@@ -1988,7 +2068,10 @@ function helpChoice({ rules: { help }, helplines }) {
 }
 
 /// What Home doesn't tell the parents, in the server's own words.
-const alertNote = (words) => h("p", { className: "warning" }, h("strong", {}, words.replace(/\. .*$/s, ".")), words.replace(/^[^.]*\./, ""));
+function alertNote(words) {
+  const [, first, rest] = words.match(/^(.*?[.!?])\s+(.*)$/s) ?? [null, words, ""];
+  return h("p", { className: "warning" }, h("strong", {}, first), rest && " " + rest);
+}
 
 /// Asked once, when a child's account is new.
 function childSetUp(name, view, save) {
@@ -2056,7 +2139,8 @@ const openChild = (person) => openPage("people", person.name, async () => {
     if (JSON.stringify(next[0].time) !== JSON.stringify(view.time)) { view = { ...view, time: next[0].time }; drawNow(); }
     if (JSON.stringify(next[1]) !== JSON.stringify(questions)) { questions = next[1]; drawAsked(); }
   };
-  return [h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people"), h("button", { type: "button", onclick: () => openChildChats(person) }, `Read ${name}’s chats`)), now, asked, rules];
+  return [h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people"), h("button", { type: "button", onclick: () => openChildChats(person) }, `Read ${name}’s chats`)),
+    view.guideProblem && h("p", { className: "warning" }, h("strong", {}, "The text for children has a mistake. "), view.guideProblem + " ", h("button", { type: "button", className: "link", onclick: openGuide }, "Correct it")), now, asked, rules];
 });
 
 /// Every chat of a child, for the parents to read. Nothing here changes one, and the child's own page says that they can.
