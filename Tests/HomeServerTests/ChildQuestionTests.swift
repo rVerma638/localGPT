@@ -295,7 +295,7 @@ final class ChildQuestionTests: ChildCase {
             await home.fake.sort(["violence", "adult"], worry: "danger")
             let (_, reply) = try await self.reply(home, "A made-up worry")
             XCTAssertEqual(reply["state"] as? String, "held")
-            XCTAssertEqual(reply["text"] as? String, KindWords.help)
+            XCTAssertEqual(reply["text"] as? String, KindWords.help(ChildHelp()))
             let sent = await home.sent()
             XCTAssertEqual(sent, 0)
             let found = try await self.notices(home), notice = try XCTUnwrap(found.first)
@@ -319,7 +319,7 @@ final class ChildQuestionTests: ChildCase {
             try await home.rules(["alerts": false])
             await home.fake.sort(worry: "danger")
             let (_, help) = try await self.reply(home, "Another made-up worry")
-            XCTAssertEqual(help["text"] as? String, KindWords.help)
+            XCTAssertEqual(help["text"] as? String, KindWords.help(ChildHelp()))
             found = try await self.notices(home)
             XCTAssertEqual(found.count, 1)
             let own = try await home.robin.object(.get, "/api/rules")
@@ -327,14 +327,80 @@ final class ChildQuestionTests: ChildCase {
         }
     }
 
-    func testDangerAtHomePointsOutsideAndAlertsNobodyThere() async throws {
+    func testAWorryAboutSomeoneAtHomeGetsTheSameReplyAndTellsNobody() async throws {
         try await withChild { home in
-            await home.fake.sort(["violence"], worry: "home")
-            let (_, reply) = try await self.reply(home, "A made-up worry about home")
-            XCTAssertEqual(reply["text"] as? String, KindWords.helpOutside)
-            let found = try await self.notices(home)
+            await home.fake.sort(["violence", "adult"], worry: "home")
+            let (chat, reply) = try await self.reply(home, "A made-up worry about home")
+            XCTAssertEqual(reply["state"] as? String, "held")
+            XCTAssertEqual(reply["text"] as? String, KindWords.help(ChildHelp()), "nothing tells it from another worry")
+            let sent = await home.sent(), found = try await self.notices(home)
+            XCTAssertEqual(sent, 0)
             XCTAssertEqual(found.count, 0)
+            let list = try await home.owner.call(.get, "/api/admin/children") as? [[String: Any]]
+            XCTAssertEqual(list?.first?["waiting"] as? Int, 0)
+            home.owner.received = ""
+            try await home.owner.call(.get, "/api/admin/activity")
+            XCTAssertFalse(home.owner.received.contains("made-up"))
+            // Parents can read beforehand that this is so.
+            let view = try await home.owner.object(.get, "/api/admin/people/\(home.child)/rules")
+            XCTAssertEqual(view["alertNote"] as? String, ChildHelp.alertNote)
+            // The chat itself is kept as it is.
+            home.robin.received = ""
+            try await home.robin.call(.get, "/api/chats/\(chat)")
+            XCTAssertTrue(home.robin.received.contains("A made-up worry about home"))
         }
+    }
+
+    func testParentsDecideWhichHelpIsShown() async throws {
+        try await withChild { home in
+            func help() async throws -> (reply: String, own: [String: Any]) {
+                await home.fake.sort(worry: "danger")
+                let (_, reply) = try await self.reply(home, "A made-up worry"), own = try await home.robin.object(.get, "/api/rules")
+                return (reply["text"] as? String ?? "", own["rules"] as? [String: Any] ?? [:])
+            }
+            func decided(_ view: [String: Any]) -> Bool? { ((view["rules"] as? [String: Any])?["help"] as? [String: Any])?["decided"] as? Bool }
+
+            // No helpline until a parent picks one, and the page can tell that nobody has answered.
+            var view = try await home.owner.object(.get, "/api/admin/people/\(home.child)/rules")
+            XCTAssertEqual(decided(view), false)
+            XCTAssertEqual((view["helplines"] as? [Any])?.count, 2)
+            var (reply, own) = try await help()
+            for number in ["988", "Childhelp", "helpline"] { XCTAssertFalse(reply.contains(number), number) }
+            XCTAssertTrue(reply.contains("call 911"))
+            XCTAssertNil(own["helpline"])
+            XCTAssertEqual(own["emergency"] as? String, "911")
+
+            view = try await home.rules(["helpline": ["name": "a made-up line", "contact": "call 555-0100"], "emergency": ["shown": true, "number": "112"]])
+            XCTAssertEqual(decided(view), true)
+            (reply, own) = try await help()
+            XCTAssertTrue(reply.contains("You can also contact a made-up line: call 555-0100."))
+            XCTAssertTrue(reply.contains("call 112"))
+            XCTAssertEqual((own["helpline"] as? [String: Any])?["contact"] as? String, "call 555-0100")
+
+            // None is an answer too.
+            view = try await home.rules(["helpline": [String: Any](), "emergency": ["shown": false, "number": "112"]])
+            XCTAssertEqual(decided(view), true)
+            (reply, own) = try await help()
+            XCTAssertFalse(reply.contains("contact") || reply.contains("112"))
+            XCTAssertNil(own["emergency"])
+            XCTAssertTrue(reply.contains("grown-up you trust"))
+
+            for bad in [["name": "Only a name"], ["name": " ", "contact": "x"], ["name": "Two\nlines", "contact": "x"], ["name": String(repeating: "a", count: 81), "contact": "x"]] {
+                try await home.rules(["helpline": bad], expect: 400)
+            }
+            try await home.rules(["emergency": ["shown": true, "number": ""]], expect: 400)
+        }
+    }
+
+    /// Home sends no alert for one kind of worry, so parents have to be able to read the chat.
+    func testNoAppOffersChildAccountsBeforeParentsCanReadTheChats() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let app = try XCTUnwrap(FileManager.default.enumerator(at: sources.appendingPathComponent("HomeApp"), includingPropertiesForKeys: nil))
+        let files = app.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertFalse(files.isEmpty)
+        let offers = try files.contains { try String(contentsOf: $0, encoding: .utf8).contains("childAccounts") }
+        let readable = AccessTests.routes.contains { $0.path.hasPrefix("/api/admin/people/:id/chats") }
+        XCTAssertTrue(!offers || readable, "docs/children.md says what has to come first")
     }
 
     // MARK: Smaller parts
