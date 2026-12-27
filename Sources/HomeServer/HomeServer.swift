@@ -410,6 +410,13 @@ public final class HomeServer: Sendable {
         let available: Bool
     }
 
+    private struct DemoChoice: Encodable {
+        let provider = Demo.id
+        let model = Demo.model
+        let name = Demo.name
+        let about = Demo.about
+    }
+
     private struct ChatView: Encodable {
         let chat: ChatSummary
         let messages: [ChatMessage]
@@ -447,10 +454,16 @@ public final class HomeServer: Sendable {
             }
             return try Self.json(choices)
         }
+        // Kept out of the models, so a page can't pick it when no model is left. Only a person's own choice starts it.
+        router.get("/api/demo") { request, _ in
+            guard try self.account(request).role.canChat else { throw HomeError.childChat }
+            return try Self.json(DemoChoice())
+        }
         router.put("/api/models/preferred") { request, _ in
             let form = try await Self.body(ModelChoice.self, request)
             let account = try self.account(request)
             guard account.role.canChat else { throw HomeError.childChat }
+            guard form.provider != Demo.id else { throw HomeError.invalid("The demo is chosen for one chat at a time.") }
             guard try self.usable(form.provider, form.model) != nil else {
                 throw HomeError.missing("This model is no longer available. Choose another one.")
             }
@@ -465,7 +478,7 @@ public final class HomeServer: Sendable {
             let chat = try chats.chat(try Self.id(context))
             let model = try self.usable(chat.providerID, chat.model)?.1
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
-                                          available: model != nil, notFound: model?.trial == .notFound,
+                                          available: chat.demo || model != nil, notFound: model?.trial == .notFound,
                                           files: try self.files(chat.files, for: try self.account(request))))
         }
         router.delete("/api/chats/:id") { request, context in
@@ -497,6 +510,15 @@ public final class HomeServer: Sendable {
             let chat = try form.chat.map(chats.chat)
             guard let provider = chat?.providerID ?? form.provider, let model = chat?.model ?? form.model else {
                 throw HomeError.invalid("Choose a model first.")
+            }
+            if provider == Demo.id {
+                guard model == Demo.model else { throw HomeError.invalid("Choose a model first.") }
+                guard form.files?.isEmpty != false else { throw HomeError.invalid("The demo can’t read files. Choose a model to ask about them.") }
+                return try Self.json(try await self.replies.startDemo(
+                    form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
+                    checkAccess: {
+                        guard try self.account(request).role.canChat else { throw HomeError.childChat }
+                    }))
             }
             guard let (chosen, choice) = try self.usable(provider, model) else {
                 throw HomeError.missing("This model is no longer available. Start a new chat with another one.")

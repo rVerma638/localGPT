@@ -2,6 +2,17 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 023 · The offline demo in Home
+
+**26 December 2026 · [#20](https://github.com/rVerma638/localGPT/issues/20), on a branch, pending checks on the owner's Mac.**
+
+- **Not a provider.** The demo has no address, key or settings, and its replies are written by code that can't make a request. Anyone who can chat can use it without a key, a connection or a model that is turned on.
+- **Chosen, never chosen for someone.** It stays out of the list of models, which the page picks from, and can't be kept as a preferred model. A missing model or a failed provider gives the same error as before.
+- **Labelled in the data.** Each reply says in its text and in the note below it that it is a demo and not an AI answer, so an old page, a copy or an export says so too. The chat's model reads as Offline demo.
+- **Otherwise a chat.** It arrives in pieces and can be stopped, reopened, continued and backed up like any other. It keeps to the demo, as every chat keeps its model.
+- **Not counted.** It uses no tokens, so it adds nothing to usage and works when a limit is reached.
+- **Not covered.** Questions about files. A page has to offer the demo before people can start one.
+
 ## ADR 021 · Provider status and model tests
 
 A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
