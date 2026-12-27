@@ -1260,93 +1260,6 @@ const runWords = { done: ["Completed", "good"], running: ["In progress", ""], sk
 const modelTrouble = { off: "Its model is turned off", removed: "Its model was removed", unknown: "Its model hasn’t answered here with the current key", unavailable: "Its model didn’t work last time", unsupported: "Its model doesn’t work here" };
 const approvalTrouble = { missing: "You haven’t approved it", expired: "Your approval has ended", changed: "It or one of its files changed after you approved it" };
 
-/// Questions that Home asks by itself, and what became of each run. Without any, and while Home can't ask, there is nothing to show.
-async function questionParts() {
-  let view = await api("GET", "/tasks"), changes = 0;
-  const tasks = h("div", {}), runs = h("div", {});
-  const from = ({ model, provider, files, missing }) => [`${friendly(model)} · ${provider}`, ...files, missing > 0 && `${count(missing, "file")} removed`].filter(Boolean).join(", ");
-  const list = (items, empty) => items.length ? h("ul", { className: "files" }, items) : h("p", { className: "quiet" }, empty);
-  const take = (next) => { changes++; view = next; draw(); };
-  // The question being reviewed, as it was when the review was opened. Only that is ever approved.
-  let review = null;
-  const startReview = (task, note) => { review = { task, note }; draw(); tasks.querySelector(".review h3").focus(); };
-  const endReview = (id) => { review = null; draw(); tasks.querySelector(`[data-row="${id}"] [data-review]`)?.focus(); };
-  // The time of a single run comes back in seconds, as it was sent.
-  const taskRow = (task) => {
-    const problem = rowProblem(), stopped = ["paused", "stopped", "failed"].includes(task.state);
-    const state = task.upcoming.length ? "Next: " + moment(task.upcoming[0], task.timing.zone) : task.state === "failed" ? "Stopped. The last run below says why" : stateName[task.state];
-    const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/tasks/" + task.id, { active })), active ? "Question started." : "Question stopped.");
-    return h("li", { "data-row": task.id }, h("div", { className: "head" },
-      h("div", {}, h("strong", {}, task.name), h("small", {}, `${rhythm({ ...task.timing, at: task.timing.at * 1000 })}. ${state}`), h("small", {}, from(task.source))),
-      h("div", { className: "row" }, task.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"),
-        stopped && view.available && !(task.state === "failed" && task.timing.frequency === "once") && h("button", { type: "button", onclick: set(true) }, "Start again"),
-        view.available && !over(task) && task.scope && review?.task.id !== task.id && h("button", { type: "button", "data-review": "", "aria-label": (task.approval === "given" ? "Review the approval of " : "Review and approve ") + task.name, onclick: () => startReview(task) },
-          task.approval === "given" ? "Review" : "Review and approve"),
-        sureButton("Remove", "Remove this question?", problem, async () => take(await api("DELETE", "/tasks/" + task.id)), "Question removed. Its answers are still in your chats."))),
-    task.state === "active" && modelTrouble[task.standing] && h("p", { className: "bad" }, `${modelTrouble[task.standing]}, so the next run won’t be sent.`),
-    task.state === "active" && approvalTrouble[task.approval] && h("p", { className: "bad" }, `${approvalTrouble[task.approval]}, so its runs are skipped.`),
-    !over(task) && !task.scope && h("p", { className: "bad" }, "A file it asks about was removed, so it can’t be approved. Make a new question instead."),
-    task.approval === "given" && h("div", { className: "row" }, h("p", { className: "quiet" }, `You approved it until ${moment(task.approvedUntil)}.`),
-      sureButton("Take back the approval", "Take it back?", problem, async () => take(await api("DELETE", `/tasks/${task.id}/approval`)), "Approval taken back. Nothing more is sent for it.")),
-    review?.task.id === task.id && approvalPanel(review, from, {
-      approve: async (days) => {
-        const { task: seen } = review;
-        try {
-          const next = await api("POST", `/tasks/${seen.id}/approval`, { scope: seen.scope, days });
-          review = null;
-          take(next);
-          tasks.querySelector(`[data-row="${seen.id}"] [data-review]`)?.focus();
-          tell("Question approved.");
-        } catch (error) {
-          if (error.status !== 409) throw error;
-          // It isn't what was reviewed any more. What it is now is shown, and only another press approves that.
-          const next = await api("GET", "/tasks"), now = next.tasks.find((other) => other.id === seen.id);
-          review = null;
-          take(next);
-          if (!now?.scope || now.scope === seen.scope || !next.available) throw error;
-          startReview(now, "It or one of its files changed while you were reviewing it, so nothing was approved. This is how it is now.");
-        }
-      }, close: () => endReview(task.id) }),
-    h("details", {}, h("summary", { "aria-label": "What it asks: " + task.name }, "What it asks"), h("p", { className: "asked" }, task.prompt)), problem);
-  };
-  /// It won't run again whatever anyone approves.
-  const over = (task) => ["done", "missed"].includes(task.state) || task.state === "failed" && task.timing.frequency === "once";
-  const runRow = (item) => {
-    const [word, className] = runWords[item.status];
-    return h("li", {}, h("div", { className: "head" },
-      h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word),
-        h("small", {}, "For " + moment(item.due)), item.source && h("small", {}, from(item.source))),
-      item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${moment(item.due)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
-    item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem));
-  };
-  let shown = {};
-  const draw = () => {
-    // As above, a part that didn't change stays as it is.
-    for (const [part, data, make] of [
-      [tasks, view.tasks, () => list(view.tasks.map(taskRow), "No questions are scheduled.")], [runs, view.runs, () => list(view.runs.map(runRow), "No question has run yet.")]]) {
-      const now = JSON.stringify([data, view.available, part === tasks && review]);
-      if (shown[part === runs] === now) continue;
-      shown[part === runs] = now;
-      part.replaceChildren(make());
-    }
-  };
-  draw();
-  const refresh = async () => {
-    const before = changes, next = await api("GET", "/tasks").catch(() => null);
-    if (next && before === changes && !(tasks.contains(document.activeElement) && document.activeElement.classList.contains("danger"))) {
-      // A review stays as it was opened. If the question changed meanwhile, the server refuses the approval.
-      view = review ? { ...next, tasks: view.tasks } : next;
-      draw();
-    }
-  };
-  const none = !view.available && !view.tasks.length && !view.runs.length;
-  return { refresh: none ? async () => {} : refresh, parts: none ? [] : [
-    h("section", { className: "section" }, h("h2", {}, "Scheduled questions"),
-      h("p", { className: "quiet" }, view.available ? "Home sends these to the provider by itself, also while no page is open, so they count toward your use. Only you see yours."
-        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks),
-    h("section", { className: "section" }, h("h2", {}, "Question history"), runs)] };
-}
-
 const missedWords = { skip: "It’s skipped.", withinHour: "It runs if it’s less than an hour late.", latest: "The latest one runs when Home is back." };
 
 /// Everything one approval covers, as it is saved. `from` names the model and the files.
@@ -1374,6 +1287,92 @@ function approvalPanel({ task, note }, from, { approve, close }) {
     line("Code for this exact version", h("code", {}, task.scope.slice(0, 12)), h("small", {}, "It changes when anything above or the text of a file does, and then the approval ends."))),
   h("p", { className: "quiet" }, "Home will send this to the provider by itself, also while no page is open, and the provider may charge for it. This home’s shared instructions go along and aren’t part of the approval."),
   days, until, problem, h("div", { className: "row" }, go, h("button", { type: "button", onclick: close }, "Cancel")));
+}
+
+/// Questions that Home asks by itself, and what became of each run. Without any, and while Home can't ask, there is nothing to show.
+async function questionParts() {
+  let view = await api("GET", "/tasks"), changes = 0;
+  const tasks = h("div", {}), runs = h("div", {});
+  const from = ({ model, provider, files, missing }) => [`${friendly(model)} · ${provider}`, ...files, missing > 0 && `${count(missing, "file")} removed`].filter(Boolean).join(", ");
+  const list = (items, empty) => items.length ? h("ul", { className: "files" }, items) : h("p", { className: "quiet" }, empty);
+  const take = (next) => { changes++; view = next; if (review) review.list = next.tasks; draw(); };
+  // The question being reviewed, as it was when the review was opened. Only that is ever approved.
+  let review = null;
+  const setReview = (next) => { review = next; shown[false] = null; };
+  const startReview = (task, note) => { setReview({ task, note, list: view.tasks }); draw(); tasks.querySelector(".review h3").focus(); };
+  const endReview = (id) => { setReview(null); draw(); tasks.querySelector(`[data-row="${id}"] [data-review]`)?.focus(); };
+  // The time of a single run comes back in seconds, as it was sent.
+  const taskRow = (task) => {
+    const problem = rowProblem(), stopped = ["paused", "stopped", "failed"].includes(task.state);
+    const state = task.upcoming.length ? "Next: " + moment(task.upcoming[0], task.timing.zone) : task.state === "failed" ? "Stopped. The last run below says why" : stateName[task.state];
+    const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/tasks/" + task.id, { active })), active ? "Question started." : "Question stopped.");
+    return h("li", { "data-row": task.id }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, task.name), h("small", {}, `${rhythm({ ...task.timing, at: task.timing.at * 1000 })}. ${state}`), h("small", {}, from(task.source))),
+      h("div", { className: "row" }, task.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"),
+        stopped && view.available && !(task.state === "failed" && task.timing.frequency === "once") && h("button", { type: "button", onclick: set(true) }, "Start again"),
+        view.available && !over(task) && task.scope && review?.task.id !== task.id && h("button", { type: "button", "data-review": "", "aria-label": (task.approval === "given" ? "Review the approval of " : "Review and approve ") + task.name, onclick: () => startReview(task) },
+          task.approval === "given" ? "Review" : "Review and approve"),
+        sureButton("Remove", "Remove this question?", problem, async () => take(await api("DELETE", "/tasks/" + task.id)), "Question removed. Its answers are still in your chats."))),
+    task.state === "active" && modelTrouble[task.standing] && h("p", { className: "bad" }, `${modelTrouble[task.standing]}, so the next run won’t be sent.`),
+    task.state === "active" && approvalTrouble[task.approval] && h("p", { className: "bad" }, `${approvalTrouble[task.approval]}, so its runs are skipped.`),
+    !over(task) && !task.scope && h("p", { className: "bad" }, "A file it asks about was removed, so it can’t be approved. Make a new question instead."),
+    task.approval === "given" && h("div", { className: "row" }, h("p", { className: "quiet" }, `You approved it until ${moment(task.approvedUntil)}.`),
+      sureButton("Take back the approval", "Take it back?", problem, async () => take(await api("DELETE", `/tasks/${task.id}/approval`)), "Approval taken back. Nothing more is sent for it.")),
+    review?.task.id === task.id && approvalPanel(review, from, {
+      approve: async (days) => {
+        const { task: seen } = review;
+        try {
+          const next = await api("POST", `/tasks/${seen.id}/approval`, { scope: seen.scope, days });
+          setReview(null);
+          take(next);
+          tasks.querySelector(`[data-row="${seen.id}"] [data-review]`)?.focus();
+          tell("Question approved.");
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          // It isn't what was reviewed any more. What it is now is shown, and only another press approves that.
+          const next = await api("GET", "/tasks"), now = next.tasks.find((other) => other.id === seen.id);
+          setReview(null);
+          take(next);
+          if (!now?.scope || now.scope === seen.scope || !next.available) throw error;
+          startReview(now, "It or one of its files changed while you were reviewing it, so nothing was approved. This is how it is now.");
+        }
+      }, close: () => endReview(task.id) }),
+    h("details", {}, h("summary", { "aria-label": "What it asks: " + task.name }, "What it asks"), h("p", { className: "asked" }, task.prompt)), problem);
+  };
+  /// It won't run again whatever anyone approves.
+  const over = (task) => ["done", "missed"].includes(task.state) || task.state === "failed" && task.timing.frequency === "once";
+  const runRow = (item) => {
+    const [word, className] = runWords[item.status];
+    return h("li", {}, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word),
+        h("small", {}, "For " + moment(item.due)), item.source && h("small", {}, from(item.source))),
+      item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${moment(item.due)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
+    item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem));
+  };
+  let shown = {};
+  const draw = () => {
+    // The list stays as it was when a review was opened, so what is typed there isn't lost. If the question changed meanwhile, the server refuses the approval.
+    if (review) view = { ...view, tasks: review.list };
+    // As above, a part that didn't change stays as it is.
+    for (const [part, data, make] of [
+      [tasks, view.tasks, () => list(view.tasks.map(taskRow), "No questions are scheduled.")], [runs, view.runs, () => list(view.runs.map(runRow), "No question has run yet.")]]) {
+      const now = JSON.stringify([data, view.available]);
+      if (shown[part === runs] === now) continue;
+      shown[part === runs] = now;
+      part.replaceChildren(make());
+    }
+  };
+  draw();
+  const refresh = async () => {
+    const before = changes, next = await api("GET", "/tasks").catch(() => null);
+    if (next && before === changes && !(tasks.contains(document.activeElement) && document.activeElement.classList.contains("danger"))) { view = next; draw(); }
+  };
+  const none = !view.available && !view.tasks.length && !view.runs.length;
+  return { refresh: none ? async () => {} : refresh, parts: none ? [] : [
+    h("section", { className: "section" }, h("h2", {}, "Scheduled questions"),
+      h("p", { className: "quiet" }, view.available ? "Home sends these to the provider by itself, also while no page is open, so they count toward your use. Only you see yours."
+        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks),
+    h("section", { className: "section" }, h("h2", {}, "Question history"), runs)] };
 }
 
 function rowProblem() { return h("p", { className: "bad", role: "alert", hidden: true }); }
