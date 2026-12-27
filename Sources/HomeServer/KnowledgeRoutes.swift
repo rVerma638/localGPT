@@ -160,7 +160,7 @@ extension HomeServer {
     }
 
     /// The project named in an address. A wrong one is an error, so nobody adds to their own files by mistake.
-    private static func project(_ request: Request) throws -> UUID? {
+    static func project(_ request: Request) throws -> UUID? {
         guard let text = request.uri.queryParameters.get("project") else { return nil }
         guard let id = UUID(uuidString: text) else { throw HomeStore.noProject }
         return id

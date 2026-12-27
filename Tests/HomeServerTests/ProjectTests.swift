@@ -64,6 +64,8 @@ final class ProjectTests: HomeTestCase {
                 outsider.received = ""
                 try await outsider.call(.patch, "/api/projects/\(garden)", ["name": "Taken"], expect: 404)
                 try await outsider.call(.delete, "/api/projects/\(garden)", expect: 404)
+                try await outsider.call(.put, "/api/projects/\(garden)/settings", ["instructions": "Mine"], expect: 404)
+                try await outsider.call(.get, "/api/models?project=\(garden)", expect: 404)
                 try await outsider.call(.post, "/api/projects/\(garden)/members", ["name": "Robin"], expect: 404)
                 try await outsider.call(.put, "/api/projects/\(garden)/members/\(kimID)", ["manager": false], expect: 404)
                 try await outsider.call(.delete, "/api/projects/\(garden)/members/\(kimID)", expect: 404)
@@ -125,6 +127,83 @@ final class ProjectTests: HomeTestCase {
             XCTAssertEqual([there, plain], [0, 0])
             try await owner.call(.get, "/api/files?project=garden", expect: 404)
             try await owner.call(.post, "/api/facts", ["title": "A", "text": "B", "shared": true, "project": garden], expect: 400)
+        }
+    }
+
+    // MARK: Instructions and model
+
+    func testInstructionsStayInTheirProject() async throws {
+        try await withHome { owner, server, fake, provider in
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            let garden = try await self.project(owner, "Garden"), attic = try await self.project(owner, "Attic")
+            try await owner.call(.post, "/api/projects/\(garden)/members", ["name": "Kim"])
+            try await owner.call(.put, "/api/admin/instructions", ["text": "Be brief."])
+            try await owner.call(.put, "/api/projects/\(garden)/settings", ["instructions": "  Name plants in Latin. "])
+            try await owner.call(.put, "/api/projects/\(attic)/settings", ["instructions": "Talk about boxes."])
+            try await kim.call(.put, "/api/projects/\(garden)/settings", ["instructions": "Mine"], expect: 403)
+            try await owner.call(.put, "/api/projects/\(garden)/settings", ["instructions": String(repeating: "a", count: 4097)], expect: 400)
+
+            /// What the provider was told in a chat, by person and project.
+            func told(_ browser: Browser, _ project: String?, chat: String? = nil) async throws -> (chat: String, text: String) {
+                var form: [String: Any] = chat.map { ["chat": $0, "text": "Hi"] } ?? ["provider": provider, "model": "small", "text": "Hi"]
+                form["project"] = project
+                let id = try await browser.object(.post, "/api/messages", form)["id"] as? String ?? ""
+                _ = try await browser.finishedReply(in: id)
+                return (id, await fake.requests.last ?? "")
+            }
+            let first = try await told(kim, garden)
+            let home = try XCTUnwrap(first.text.range(of: "Be brief.")), own = try XCTUnwrap(first.text.range(of: "Name plants in Latin."))
+            XCTAssertLessThan(home.lowerBound, own.lowerBound)
+            XCTAssertFalse(first.text.contains("boxes"))
+            let second = try await told(owner, attic).text, plain = try await told(owner, nil).text
+            XCTAssertTrue(second.contains("boxes") && !second.contains("Latin"))
+            XCTAssertTrue(plain.contains("Be brief.") && !plain.contains("Latin") && !plain.contains("boxes") && !plain.contains("this project"))
+            // Naming another project in a later message changes nothing, and a correction counts from the next one.
+            try await owner.call(.put, "/api/projects/\(garden)/settings", ["instructions": "Name plants in Greek."])
+            let later = try await told(kim, attic, chat: first.chat).text
+            XCTAssertTrue(later.contains("Greek") && !later.contains("Latin") && !later.contains("boxes"))
+            // Once the project is gone, so are its instructions.
+            try await owner.call(.delete, "/api/projects/\(garden)")
+            let after = try await told(kim, nil, chat: first.chat).text
+            XCTAssertFalse(after.contains("Greek"))
+            XCTAssertNil(try server.store.db.locked { try server.store.setting("project/" + garden.uppercased()) })
+        }
+    }
+
+    func testAProjectSuggestsAModelAndNeverPicksOne() async throws {
+        try await withHome { owner, server, fake, provider in
+            try await owner.call(.put, "/api/admin/providers/\(provider)/models", ["model": "large", "enabled": true])
+            try await owner.call(.put, "/api/models/preferred", ["provider": provider, "model": "small"], expect: 204)
+            let garden = try await self.project(owner, "Garden"), attic = try await self.project(owner, "Attic")
+            let settings = "/api/projects/\(garden)/settings", large: [String: Any] = ["provider": provider, "model": "large"]
+            try await owner.call(.put, settings, ["instructions": "", "model": large])
+            /// The preselected model, with a mark when it can't be used.
+            func offered(_ place: String) async throws -> [String] {
+                let list = try await owner.call(.get, "/api/models" + place) as? [[String: Any]] ?? []
+                return list.filter { $0["preferred"] as? Bool == true }.map { "\($0["model"] ?? "")" + ($0["available"] as? Bool == true ? "" : " off") }
+            }
+            var seen = [try await offered(""), try await offered("?project=\(garden)"), try await offered("?project=\(attic)")]
+            XCTAssertEqual(seen, [["small"], ["large"], ["small"]])
+            // Another model can be chosen, and a question without one is refused.
+            let chat = try await self.ask(owner, provider, "Hi", in: garden)
+            _ = try await owner.finishedReply(in: chat)
+            try await owner.call(.post, "/api/messages", ["text": "Hi", "project": garden], expect: 400)
+            // Turned off, it is shown as off and nothing takes its place.
+            try await owner.call(.put, "/api/admin/providers/\(provider)/models", ["model": "large", "enabled": false])
+            seen = [try await offered(""), try await offered("?project=\(garden)")]
+            XCTAssertEqual(seen, [["small"], ["large off"]])
+            let before = await fake.requests.count
+            try await owner.call(.post, "/api/messages", large.merging(["text": "Hi", "project": garden]) { $1 }, expect: 404)
+            let after = await fake.requests.count
+            XCTAssertEqual(before, after)
+            // The instructions can still be changed. Choosing it anew can't be done.
+            try await owner.call(.put, settings, ["instructions": "Be kind.", "model": large])
+            try await owner.call(.put, "/api/projects/\(attic)/settings", ["instructions": "", "model": large], expect: 404)
+            try await owner.call(.put, "/api/projects/\(attic)/settings", ["instructions": "", "model": ["provider": Demo.id.uuidString, "model": Demo.model]], expect: 400)
+            try await owner.call(.put, settings, ["instructions": "Be kind."])
+            let own = try await offered("?project=\(garden)")
+            XCTAssertEqual(own, ["small"])
         }
     }
 

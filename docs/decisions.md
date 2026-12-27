@@ -2,6 +2,18 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 034 · Instructions and models for projects
+
+**26 December 2026 · [#29](https://github.com/rVerma638/localGPT/issues/29), on a branch.** Adds to ADR 033.
+
+- **Instructions add up, and the home's win.** The home's come first, then the project's, with a line saying that the home's count where the two disagree. That line guides the model and can't force it, so nothing that protects someone may depend on it. People have no instructions of their own yet.
+- **Only in their project.** They are read each time a question is sent, from the project that the chat belongs to. A change counts from the next question. Ordinary chats, other projects and scheduled questions never get them, and they go when the project is deleted.
+- **Managers write them and every member can read them,** so nobody is steered by words they can't see.
+- **A project can suggest a model.** A new chat there offers it first. Without one, the person's own last choice comes first.
+- **A suggestion is never a choice.** Every new chat still has to name its model. If the suggested one is turned off or removed, it is shown as such, and the person's own doesn't quietly take its place.
+
+`PUT /api/projects/:id/settings` with `{instructions, model?: {provider, model}}` replaces both, for managers. Projects now also have `settings` with the same fields. `GET /api/models?project=<id>` marks the model to offer first with `preferred`, and `available` is false when it can't be used. They are kept as a setting, so the database version stays.
+
 ## ADR 033 · Projects
 
 **26 December 2026 · [#28](https://github.com/rVerma638/localGPT/issues/28), on a branch.** Projects are shared places for a few people of the home, with files and facts of their own. The pages come with [#30](https://github.com/rVerma638/localGPT/issues/30).

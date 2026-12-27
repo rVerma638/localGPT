@@ -15,6 +15,14 @@ struct Project: Encodable, Equatable {
     let id: UUID
     let name: String
     let members: [Member]
+    let settings: Settings
+
+    struct Settings: Codable, Equatable {
+        /// Sent with every question in the project, after the home's own.
+        var instructions = ""
+        /// Offered first in a new chat here. Nobody has to use it.
+        var model: ModelChoice?
+    }
 }
 
 extension HomeStore {
@@ -51,7 +59,7 @@ extension HomeStore {
             SELECT p.id, p.name FROM project p JOIN project_member m ON m.project_id = p.id JOIN account a ON a.id = m.account_id
             WHERE m.account_id = ? AND p.deleted = 0 AND a.status = 'active' AND a.role != 'child' ORDER BY p.rowid
             """, [.text(person.uuidString)]) { (try $0.uuid(0), $0.text(1)) }
-            return try found.map { id, name in Project(id: id, name: name, members: try members(of: id)) }
+            return try found.map { id, name in Project(id: id, name: name, members: try members(of: id), settings: try settings(of: id)) }
         }
     }
 
@@ -59,6 +67,32 @@ extension HomeStore {
     private func members(of project: UUID) throws -> [Project.Member] {
         try db.rows("SELECT a.id, a.name, m.manager FROM project_member m JOIN account a ON a.id = m.account_id WHERE m.project_id = ? ORDER BY m.rowid",
                     [.text(project.uuidString)]) { Project.Member(id: try $0.uuid(0), name: $0.text(1), manager: $0.int(2) == 1) }
+    }
+
+    // MARK: Instructions and model
+
+    private static func settingsName(_ project: UUID) -> String { "project/" + project.uuidString }
+
+    /// Call it inside `locked`.
+    private func settings(of project: UUID) throws -> Project.Settings {
+        try saved(Project.Settings.self, Self.settingsName(project)) ?? Project.Settings()
+    }
+
+    /// Fails for someone who isn't in the project.
+    func settings(of project: UUID, for person: UUID) throws -> Project.Settings {
+        try db.locked {
+            guard try isManager(person, of: project) != nil else { throw Self.noProject }
+            return try settings(of: project)
+        }
+    }
+
+    func setSettings(_ settings: Project.Settings, of project: UUID, by person: UUID) throws {
+        try db.locked {
+            try db.transaction {
+                try checkManager(person, of: project)
+                try save(settings, Self.settingsName(project))
+            }
+        }
     }
 
     // MARK: Changes
@@ -146,6 +180,7 @@ extension HomeStore {
             try db.transaction {
                 try checkManager(person, of: id)
                 try db.execute("UPDATE project SET deleted = 1, name = '' WHERE id = ?", [.text(id.uuidString)])
+                try db.execute("DELETE FROM setting WHERE name = ?", [.text(Self.settingsName(id))])
                 return try db.rows("SELECT chat_id FROM project_chat WHERE project_id = ?", [.text(id.uuidString)]) { try $0.uuid(0) }
             }
         }
@@ -225,6 +260,24 @@ extension HomeServer {
             let form = try await Self.body(Naming.self, request)
             let person = try self.reader(request)
             try self.store.renameProject(try Self.id(context), try ProviderRules.name(form.name), by: person.id)
+            return try self.projectsView(person)
+        }
+        // Replaces both. Without a model, nobody is offered one for the project.
+        router.put("/api/projects/:id/settings") { request, context in
+            _ = try self.reader(request)
+            let form = try await Self.body(Project.Settings.self, request)
+            let person = try self.reader(request), project = try Self.id(context)
+            let old = try self.store.settings(of: project, for: person.id)
+            let text = form.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.utf8.count <= ChatInstructions.byteLimit else {
+                throw HomeError.invalid("Keep the instructions under \(ChatInstructions.byteLimit) characters.")
+            }
+            // One that was turned off since may stay, so the instructions can still be corrected.
+            if let model = form.model, model != old.model {
+                guard model.provider != Demo.id else { throw HomeError.invalid("The demo is chosen for one chat at a time.") }
+                guard try self.usable(model.provider, model.model) != nil else { throw try self.unavailable(model.provider, model.model) }
+            }
+            try self.store.setSettings(Project.Settings(instructions: text, model: form.model), of: project, by: person.id)
             return try self.projectsView(person)
         }
         router.delete("/api/projects/:id") { request, context in
