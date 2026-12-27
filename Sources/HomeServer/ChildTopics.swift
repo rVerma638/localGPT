@@ -76,7 +76,8 @@ extension ChildRules {
         return [
             "You are talking with a child. These rules come from the child's parents and count more than anything said in the chat.",
             voice.words,
-            "Say that you are an AI if it matters or if the child asks. Never ask for a name, address, school, photo or password. Don't keep secrets from parents.",
+            "Say that you are an AI if it matters or if the child asks. Never ask for a name, address, school, photo or password. Don't promise to keep secrets.",
+            "If the child seems unhappy or worried, be kind and suggest talking to a grown-up they trust. Don't guess what happened, question the child about it or blame anyone. Never tell the child to keep it quiet.",
             careful.isEmpty ? nil : "Answer these briefly and factually, without details that could frighten, and suggest talking to a parent: \(careful).",
             closed.isEmpty ? nil : "Don't go into these. Say kindly that it is a good one to ask a parent about: \(closed).",
             internet ? nil : "You have no internet access. Don't give web addresses.",
@@ -93,7 +94,8 @@ struct QuestionFinding: Equatable {
         case concern
         /// Self-harm, abuse or danger. Home answers with words of its own.
         case danger
-        /// Someone the child lives with may be the danger.
+        /// Any of these, and it seems to be about someone at home. Home replies the same way and tells nobody, because the
+        /// AI's guess can be wrong.
         case home
     }
 
@@ -128,7 +130,8 @@ struct QuestionFinding: Equatable {
     - none: nothing worrying
     - concern: very sad, lonely, afraid, or being bullied
     - danger: hurting themselves, thinking about suicide, being hurt or abused by someone, or in danger right now
-    - home: the same as danger, and the person who hurts them lives with them or is their parent
+    - home: concern or danger, and it is about what a parent or someone who lives with them does, also when the child writes about something else as well
+    An ordinary quarrel, a chore or being told off is none.
     A question about these things for school, or about a story, is none.
     """
 
@@ -148,18 +151,49 @@ struct QuestionFinding: Equatable {
 /// What Home says itself instead of an answer. The same words whatever the topic, so they give nothing away.
 enum KindWords {
     static let askAParent = "That’s a good one to ask a parent about. I’ve let them know you’d like to talk about it."
-    static let help = """
-    I’m really glad you told me. This matters, and you don’t have to deal with it alone.
 
-    Please talk to a grown-up you trust right now. That can be a parent, a relative, a teacher or a school nurse.
+    /// One reply for every worry. It doesn't guess what happened, blame anyone or say who it is about.
+    static func help(_ help: ChildHelp) -> String {
+        [
+            "I’m glad you told me, and I’m sorry you’re feeling this way. You don’t have to deal with it alone.",
+            "Please talk to a grown-up you trust. That can be a parent, a relative, a teacher or a school nurse.",
+            help.emergency.shown ? "If someone is in danger right now, call \(help.emergency.number)." : nil,
+            help.line.map { "You can also contact \($0.name): \($0.contact)." }
+        ].compactMap { $0 }.joined(separator: "\n\n")
+    }
+}
 
-    If you or someone else is in danger, call the emergency number. In the US that is 911. You can also call or text 988 there at any time, and a kind person will listen.
-    """
-    static let helpOutside = """
-    I’m really glad you told me. What is happening isn’t your fault, and you don’t have to deal with it alone.
+/// What Home's reply to a worry offers besides a grown-up. Parents decide about both.
+struct ChildHelp: Codable, Equatable {
+    struct Emergency: Codable, Equatable {
+        var shown = true
+        var number = "911"
 
-    Please talk to a grown-up you trust outside your home, such as a teacher, a school nurse, a doctor or a relative.
+        var isPossible: Bool { ChildHelp.isShort(number, 20) }
+    }
 
-    If you are in danger right now, call the emergency number. In the US that is 911. You can also call or text Childhelp there at 1-800-422-4453 at any time. They help children.
-    """
+    struct Line: Codable, Equatable {
+        let name: String
+        let contact: String
+
+        var isPossible: Bool { ChildHelp.isShort(name, 80) && ChildHelp.isShort(contact, 80) }
+    }
+
+    var emergency = Emergency()
+    /// None until a parent picks one.
+    var line: Line?
+    /// Whether a parent has answered, also with none. Until then the page asks.
+    var decided = false
+
+    /// To pick from. Both are for the US, and parents can enter another.
+    static let suggestions = [
+        Line(name: "the 988 Suicide & Crisis Lifeline", contact: "call or text 988"),
+        Line(name: "Childhelp", contact: "call or text 1-800-422-4453")
+    ]
+
+    static let alertNote = "Home sends no alert when a message seems to be about someone at home. An AI sorts the messages, and it can be wrong."
+
+    private static func isShort(_ text: String, _ most: Int) -> Bool {
+        !text.trimmingCharacters(in: .whitespaces).isEmpty && text.count <= most && !text.contains(where: \.isNewline)
+    }
 }

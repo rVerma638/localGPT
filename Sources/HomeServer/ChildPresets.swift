@@ -50,7 +50,7 @@ enum ChildPreset: String, Codable, CaseIterable {
 }
 
 extension ChildRules {
-    /// Models, internet, alerts, deleting chats and a pause are left alone. No age settles those.
+    /// Models, internet, alerts, help, deleting chats and a pause are left alone. No age settles those.
     mutating func apply(_ preset: ChildPreset) {
         let values = preset.values
         hours.days = Array(repeating: values.window, count: 7)
