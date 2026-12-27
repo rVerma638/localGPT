@@ -57,7 +57,7 @@ struct ProviderModel: Encodable, Equatable {
 /// Accounts, sign-ins, providers and settings in one encrypted file. Chats are kept in a separate
 /// file for each person, encrypted with a key of its own.
 final class HomeStore: @unchecked Sendable {
-    private static let version = 9
+    private static let version = 12
     static let sessionLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     let folder: URL
@@ -196,6 +196,47 @@ final class HomeStore: @unchecked Sendable {
                         input TEXT NOT NULL, output TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider_id, model)
                     );
                     PRAGMA user_version = 9;
+                    """)
+                }
+            }
+            if current < 10 {
+                try db.transaction {
+                    try db.execute("""
+                    CREATE TABLE task(
+                        id TEXT PRIMARY KEY NOT NULL, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL, prompt TEXT NOT NULL, provider_id TEXT NOT NULL, provider TEXT NOT NULL,
+                        model TEXT NOT NULL, files TEXT NOT NULL, timing TEXT NOT NULL, first INTEGER NOT NULL, processed INTEGER,
+                        state TEXT NOT NULL CHECK(state IN ('active', 'paused', 'stopped', 'done', 'missed', 'failed'))
+                    );
+                    CREATE TABLE task_run(
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                        task_id TEXT REFERENCES task(id) ON DELETE SET NULL, name TEXT NOT NULL,
+                        due INTEGER NOT NULL, started INTEGER NOT NULL, chat TEXT NOT NULL, problem TEXT NOT NULL, UNIQUE(task_id, due)
+                    );
+                    CREATE INDEX task_run_person ON task_run(account_id, id);
+                    PRAGMA user_version = 10;
+                    """)
+                }
+            }
+            if current < 11 {
+                try db.transaction {
+                    // A task from before has nothing it may use, so it can't run.
+                    try db.execute("""
+                    ALTER TABLE usage ADD COLUMN task_id TEXT NOT NULL DEFAULT '';
+                    ALTER TABLE task ADD COLUMN budget TEXT NOT NULL DEFAULT '{"tokens":0}';
+                    CREATE INDEX usage_task ON usage(account_id, task_id, at);
+                    PRAGMA user_version = 11;
+                    """)
+                }
+            }
+            if current < 12 {
+                try db.transaction {
+                    try db.execute("""
+                    CREATE TABLE approval(
+                        task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                        scope TEXT NOT NULL, given INTEGER NOT NULL, expires INTEGER NOT NULL
+                    );
+                    PRAGMA user_version = 12;
                     """)
                 }
             }

@@ -14,10 +14,7 @@ struct Rate: Codable, Equatable {
 
     /// Zero is a real price, such as for a model on this Mac. A missing one is an error, not zero.
     static func checked(currency: String, input: String, output: String, source: String) throws -> Rate {
-        let currency = currency.trimmingCharacters(in: .whitespaces).uppercased()
-        guard currency.utf8.count == 3, currency.utf8.allSatisfy({ (65...90).contains($0) }) else {
-            throw HomeError.invalid("Enter the currency’s three letters, such as USD.")
-        }
+        let currency = try self.currency(currency)
         let source = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...300).contains(source.count), !source.contains(where: \.isNewline) else {
             throw HomeError.invalid("Say where the price comes from, in up to 300 characters.")
@@ -26,20 +23,34 @@ struct Rate: Codable, Equatable {
         return Rate(currency: currency, input: try price(input), output: try price(output), source: source)
     }
 
-    private static func price(_ text: String) throws -> String {
-        let text = text.trimmingCharacters(in: .whitespaces)
-        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
-        guard (1...2).contains(parts.count), (1...6).contains(parts[0].count), parts.count == 1 || (1...6).contains(parts[1].count),
-              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }) else {
-            throw HomeError.invalid("Enter each price per million tokens as a number with a point, such as 0.15.")
+    static func currency(_ text: String) throws -> String {
+        let text = text.trimmingCharacters(in: .whitespaces).uppercased()
+        guard text.utf8.count == 3, text.utf8.allSatisfy({ (65...90).contains($0) }) else {
+            throw HomeError.invalid("Enter the currency’s three letters, such as USD.")
         }
         return text
     }
 
-    /// The price of one kind of token.
-    static func cost(_ tokens: Int, at price: String) -> Decimal {
-        Decimal(tokens) * (Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) ?? 0) / 1_000_000
+    private static func price(_ text: String) throws -> String {
+        guard let price = number(text) else {
+            throw HomeError.invalid("Enter each price per million tokens as a number with a point, such as 0.15.")
+        }
+        return price
     }
+
+    /// Nil unless it is a plain amount of money, zero or more.
+    static func number(_ text: String) -> String? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), (1...6).contains(parts[0].count), parts.count == 1 || (1...6).contains(parts[1].count),
+              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+        return text
+    }
+
+    static func decimal(_ number: String) -> Decimal { Decimal(string: number, locale: Locale(identifier: "en_US_POSIX")) ?? 0 }
+
+    /// The price of one kind of token.
+    static func cost(_ tokens: Int, at price: String) -> Decimal { Decimal(tokens) * decimal(price) / 1_000_000 }
 }
 
 /// An estimate from tokens and typed-in prices. The provider's bill is what counts.
@@ -49,6 +60,11 @@ struct Cost: Encodable, Equatable {
     let amount: String
     /// With the longest that unfinished replies could have been. The same as `amount` when there are none.
     let atMost: String
+
+    init(_ usage: Usage, at rate: Rate) {
+        let found = Self.amounts(usage, at: rate)
+        self.init(currency: rate.currency, amount: found.amount, atMost: found.atMost)
+    }
 
     init(currency: String, amount: Decimal, atMost: Decimal) {
         (self.currency, self.amount, self.atMost) = (currency, "\(amount)", "\(atMost)")
@@ -65,7 +81,7 @@ struct Cost: Encodable, Equatable {
         return sums.sorted { $0.key < $1.key }.map { Cost(currency: $0.key, amount: $0.value.amount, atMost: $0.value.atMost) }
     }
 
-    private static func amounts(_ usage: Usage, at rate: Rate) -> (amount: Decimal, atMost: Decimal) {
+    static func amounts(_ usage: Usage, at rate: Rate) -> (amount: Decimal, atMost: Decimal) {
         let amount = Rate.cost(usage.input, at: rate.input) + Rate.cost(usage.output, at: rate.output)
         return (amount, amount + Rate.cost(usage.held, at: rate.output))
     }
