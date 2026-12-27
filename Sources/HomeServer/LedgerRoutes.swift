@@ -10,6 +10,10 @@ extension HomeServer {
         /// Tokens per month. Missing when there is no limit.
         let limit: Int?
         let models: [ModelUsage]
+        /// Estimates, one for each currency. Empty when no price was entered.
+        let costs: [Cost]
+        /// Messages to models without a price. The estimates leave them out.
+        let unpriced: Int
         let canLimit: Bool
     }
 
@@ -28,6 +32,7 @@ extension HomeServer {
             let found = try store.usage(of: person.id)
             let manages = PeopleRules.manages(actor, Account(id: person.id, name: person.name, role: person.role))
             return PersonUsage(id: person.id, name: person.name, used: found.used, limit: found.limit, models: found.models,
+                               costs: Cost.totals(found.models), unpriced: found.models.filter { $0.rate == nil }.reduce(0) { $0 + $1.usage.messages },
                                canLimit: manages || (person.id == actor.id && actor.role == .owner))
         }
         return try Self.json(UsageView(month: HomeStore.month(of: Date()), people: people))
@@ -63,10 +68,10 @@ extension HomeServer {
     /// Access is checked again as the message is booked, because it can end while a form is still arriving.
     func bill(_ request: Request, _ account: Account, provider: Provider, model: String) -> ReplyBill {
         let store = self.store
-        return ReplyBill(reserve: { bytes in
+        return ReplyBill(reserve: { bytes, output in
             guard let now = Self.session(request).flatMap({ try? store.account(session: $0) }) else { throw HomeError.signIn }
             guard now.role.canChat else { throw HomeError.childChat }
-            return try store.reserve(for: account.id, provider: provider, model: model, bytes: bytes)
+            return try store.reserve(for: account.id, provider: provider, model: model, bytes: bytes, output: output)
         }, settle: { entry, outcome in
             // If this can't be saved, the estimate stays, so usage is never lost.
             try? store.settle(entry, outcome)

@@ -76,7 +76,7 @@ localGPT Home is a separate app for a household. It runs a small server on this 
 
 ### Limits and backup
 
-- **Usage and activity.** Admins see how much each person has used this month and who changed what, but not what anyone wrote. Set a monthly limit there. A message that would go over it isn't sent.
+- **Usage and activity.** Admins see how much each person has used this month and who changed what, but not what anyone wrote. Set a monthly limit there. A message that could go over it isn't sent, and near the limit replies can be shorter. A reply you stop counts at its full possible length, because the provider may charge for it.
 - **Backup.** The owner makes a backup code, prints it, and downloads a backup file. Keep them apart, and off this Mac. Backups are made only when you ask.
 - **Files and facts.** Add PDF and text files or short facts, for yourself or, as an admin, for everyone. In a new chat choose **Ask files**. Replies cite passages you can open.
 - **Digests.** Pick up to four text files, and Home lists their open checklist items or first lines, with links to each line. Run one by hand, or once, daily or weekly. The browser can be closed, but Home must be on. A run missed by over an hour is skipped. Nothing is sent to a provider.
