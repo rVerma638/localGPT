@@ -462,22 +462,27 @@ function moveChat(chat, change, back) {
   (name.hidden ? choice : name.lastChild).focus();
 }
 
-/// Finds chats by their name or what was said in them. While there are words in the box, results replace the list.
+/// Finds chats by their name or what was said in them. While there are words in the box or a filter is on, results
+/// replace the list.
 function chatSearch() {
   const found = h("div", { className: "list found", hidden: true });
   let turn = 0, timer;
   const look = async () => {
-    const mine = ++turn, text = input.value.trim();
-    found.hidden = !text;
-    list.hidden = Boolean(text);
-    if (!text) { found.replaceChildren(); return; }
+    const mine = ++turn, text = input.value.trim(), filter = chosen(), on = Object.keys(filter).length > 0;
+    const active = [model, from, to].filter((part) => part.value).length;
+    filters.firstChild.textContent = active ? `Filters (${active} on)` : "Filters";
+    clear.hidden = !active;
+    found.hidden = !(text || on);
+    list.hidden = !found.hidden;
+    if (found.hidden) { found.replaceChildren(); return; }
     let content;
     try {
-      const matches = await api("POST", "/chats/search", { text });
+      if (from.value && to.value && from.value > to.value) throw new Error("The first day is after the last one.");
+      const matches = await api("POST", "/chats/search", { text, filter });
       content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat")), ...matches.map((match) => h("button", { type: "button", title: match.title,
         onclick: () => { openMenu(false); openChat(match.chat, match.message); } },
       h("span", {}, match.title), h("small", {}, [match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
-        : [h("p", { className: "quiet", role: "status" }, "No chats have these words.")];
+        : [h("p", { className: "quiet", role: "status" }, !on ? "No chats have these words." : text ? "No chats have these words with these filters." : "No chats match these filters.")];
     } catch (error) { content = [h("p", { className: "bad" }, error.message)]; }
     if (mine === turn) found.replaceChildren(...content);
   };
@@ -491,7 +496,26 @@ function chatSearch() {
       clearTimeout(timer);
       look();
     } });
-  return [input, found];
+  /// The day in the person's own time zone. Adding a day also works when the clocks change.
+  const start = (value, days = 0) => { const [year, month, day] = value.split("-").map(Number); return new Date(year, month - 1, day + days).getTime() / 1000; };
+  const chosen = () => ({ ...model.value ? JSON.parse(model.value) : {}, ...from.value && { after: start(from.value) }, ...to.value && { before: start(to.value, 1) } });
+  const model = h("select", { onchange: () => look() }, h("option", { value: "" }, "Any model"));
+  const from = h("input", { type: "date", onchange: () => look() }), to = h("input", { type: "date", onchange: () => look() });
+  const clear = h("button", { type: "button", hidden: true, onclick: () => {
+    model.value = from.value = to.value = "";
+    look();
+    model.focus();
+  } }, "Clear filters");
+  /// The models of this person's own chats, also those that can no longer be chosen.
+  const offer = () => {
+    const now = model.value, models = new Map(state.chats.map((chat) => [JSON.stringify({ provider: chat.providerID, model: chat.model }), `${chatModelName(chat)} · ${chat.providerName}`]));
+    if (now && !models.has(now)) models.set(now, model.selectedOptions[0].textContent);
+    model.replaceChildren(h("option", { value: "" }, "Any model"), ...[...models].sort((a, b) => a[1].localeCompare(b[1])).map(([value, name]) => h("option", { value }, name)));
+    model.value = now;
+  };
+  const filters = h("details", { className: "filters", ontoggle: () => { if (filters.open) offer(); } }, h("summary", {}, "Filters"),
+    h("div", {}, h("label", {}, "Model", model), h("label", {}, "Written from", from), h("label", {}, "Written until", to), clear));
+  return [input, filters, found];
 }
 
 /// Brings an open page up to date after someone else changed a role or turned off access.

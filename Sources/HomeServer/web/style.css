@@ -84,6 +84,9 @@ nav .list { flex: 1 0 130px; height: 0; overflow-y: auto; display: grid; align-c
 nav .list button { display: block; width: 100%; text-align: left; border: 0; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 nav button[aria-current] { background: var(--mine); font-weight: 600; }
 nav > input[type=search] { min-height: 40px; }
+nav .filters > div { display: grid; gap: 8px; padding: 6px 8px 8px; }
+nav .filters summary { margin: 0; }
+nav .filters :is(select, input) { width: 100%; min-width: 0; background: var(--bg); }
 nav h3, nav summary { font-size: 13px; font-weight: 600; color: var(--quiet); margin: 10px 0 2px; padding: 4px 8px; }
 nav h3:first-child { margin-top: 0; }
 nav summary { min-height: 32px; cursor: pointer; border-radius: 8px; }
