@@ -66,11 +66,12 @@ extension HomeServer {
     }
 
     /// Access is checked again as the message is booked, because it can end while a form is still arriving.
-    func bill(_ request: Request, _ account: Account, provider: Provider, model: String) -> ReplyBill {
+    func bill(_ request: Request, _ account: Account, provider: Provider, model: String, project: UUID? = nil) -> ReplyBill {
         let store = self.store
         return ReplyBill(reserve: { bytes, output in
             guard let now = Self.session(request).flatMap({ try? store.account(session: $0) }) else { throw HomeError.signIn }
             guard now.role.canChat else { throw HomeError.childChat }
+            if let project { try store.checkMember(account.id, of: project) }
             return try store.reserve(for: account.id, provider: provider, model: model, bytes: bytes, output: output)
         }, settle: { entry, outcome in
             // If this can't be saved, the estimate stays, so usage is never lost.
