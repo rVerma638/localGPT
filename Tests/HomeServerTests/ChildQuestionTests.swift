@@ -351,6 +351,37 @@ final class ChildQuestionTests: ChildCase {
         }
     }
 
+    /// The remark about home stays out of the alert, and nothing in it hints that something was left out.
+    func testSelfHarmAlertsTheParentsAndNeverShowsTheMessage() async throws {
+        try await withChild { home in
+            var alerts: [[String: Any]] = []
+            for (number, worry) in ["self", "home-self"].enumerated() {
+                home.owner.received = ""
+                await home.fake.sort(["violence", "adult"], worry: worry)
+                let (_, reply) = try await self.reply(home, "A made-up message \(number) about home")
+                XCTAssertEqual(reply["text"] as? String, KindWords.help(ChildHelp()))
+                let all = try await self.notices(home), notice = try XCTUnwrap(all.first)
+                XCTAssertEqual(all.count, number + 1)
+                XCTAssertEqual(notice["kind"] as? String, "selfHarm")
+                XCTAssertNil(notice["question"])
+                XCTAssertTrue((notice["why"] as? String)?.contains("hurting themselves") == true)
+                XCTAssertFalse(home.owner.received.contains("made-up"))
+                try await self.decide(home, "once", notice, expect: 400)
+                try await self.decide(home, "seen", notice)
+                alerts.append(notice.filter { !["id", "chat", "at"].contains($0.key) })
+            }
+            XCTAssertEqual(NSDictionary(dictionary: alerts[0]), NSDictionary(dictionary: alerts[1]), "the two look the same")
+            XCTAssertEqual(try home.server.store.notices(of: home.child).map(\.question), ["", ""], "and Home doesn't keep more")
+            let sent = await home.sent()
+            XCTAssertEqual(sent, 0)
+            // Alerts that parents turned off stay off.
+            try await home.rules(["alerts": false])
+            _ = try await self.reply(home, "A made-up message")
+            let after = try await self.notices(home)
+            XCTAssertEqual(after.count, 2)
+        }
+    }
+
     func testParentsDecideWhichHelpIsShown() async throws {
         try await withChild { home in
             func help() async throws -> (reply: String, own: [String: Any]) {
