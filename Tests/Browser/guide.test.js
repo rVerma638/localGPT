@@ -119,8 +119,15 @@ workflow("The text for children fits a small phone, and is offered only with chi
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await box(owner).press("End");
   await page.keyboard.type("!");
+  // Tab leaves the box and writes nothing. Where it goes differs: Safari passes over buttons with plain Tab.
+  const text = await box(owner).inputValue(), inBox = () => box(owner).evaluate((node) => node === document.activeElement);
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Save");
+  assert.equal(await inBox(), false);
+  assert.equal(await box(owner).inputValue(), text);
+  // Save comes right after the box, which every browser shows on the way back.
+  await owner.button("Save").focus();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await inBox(), true);
 }, { children: true });
 
 workflow("Without child accounts, nobody is offered the text for children", async (home) => {
