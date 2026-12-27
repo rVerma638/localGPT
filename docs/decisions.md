@@ -15,6 +15,29 @@ A provider's list shows neither that a key works nor that a model can chat. Home
 
 Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
 
+## ADR 022 · Reading localGPT.app's data
+
+**26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.
+
+- **The caller names the folder and the key.** The reader never looks for the real folder, never asks the Keychain and never reads provider keys, which people enter again in Home.
+- **The original isn't touched.** Opening a database can write to it, so the library is opened from an encrypted copy in another folder, which is removed afterwards. The folder is compared before and after reading, and a change in between stops the reading.
+- **Versions.** Each version that added something renamed the field that holds the model, so earlier versions stop there. The reader knows all seven names. An unknown field, message kind, file version or library version means later data, and nothing is read.
+
+| In localGPT.app | Versions | Becomes in Home |
+|---|---|---|
+| Chats with OpenAI, NVIDIA or the demo | All | A person's chats, in the same order. The app kept no dates. Home must match the service and model to a provider. |
+| A question without an answer | All | Kept as unanswered and never sent |
+| Texts and facts in the history | `defaultModel` to `referenceModel` | Private files and facts |
+| Files and facts in library.v1.db | `libraryModel` | Private files and facts, with their original bytes |
+| Weekly schedule | `scheduleModel` | A digest and a paused schedule |
+| Digests, schedules, earlier schedules | From `actionModel` | Digests and paused schedules |
+| Results | From `scheduleModel` | Results in Activity, as places in the texts |
+| Shared instructions | From `instructionsModel` | For the owner to accept, because they apply to everyone |
+| Provider keys, unfinished replies | All | Not moved. A waiting reply is reported, so the app can save it first. |
+
+- **What is missing is counted, not named.** Messages about gone files or unreadable results hold only numbers, so they can be shown and logged.
+- **Not covered.** The preview (#45), the import (#48) and handing over schedules (#52).
+
 ## ADR 020 · Everyday chat in Home
 
 **25 December 2026 · On a branch stacked on step 6, pending checks on the owner's Mac.**
