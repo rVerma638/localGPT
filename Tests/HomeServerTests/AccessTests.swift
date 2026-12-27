@@ -54,6 +54,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .post, "/api/digests/:id/schedules", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
         Route(.signedIn, .patch, "/api/schedules/:id", ["active": false]), Route(.signedIn, .delete, "/api/schedules/:id"),
         Route(.signedIn, .delete, "/api/runs/:run"),
+        Route(.signedIn, .get, "/api/demo"),
 
         Route(.admin, .get, "/api/admin/people"), Route(.admin, .post, "/api/admin/people", ["name": "Pat", "role": "member"]),
         Route(.admin, .patch, "/api/admin/people/:id", ["access": false]), Route(.admin, .post, "/api/admin/people/:id/link"),
@@ -63,6 +64,8 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .patch, "/api/admin/providers/:id", ["name": "Renamed"]), Route(.admin, .delete, "/api/admin/providers/:id"),
         Route(.admin, .post, "/api/admin/providers/:id/refresh"), Route(.admin, .post, "/api/admin/providers/:id/test", ["model": "small"]),
         Route(.admin, .put, "/api/admin/providers/:id/models", ["model": "large", "enabled": true]),
+        Route(.admin, .get, "/api/admin/rates"),
+        Route(.admin, .put, "/api/admin/providers/:id/rates", ["model": "small", "rate": ["currency": "USD", "input": "1", "output": "2", "source": "made up"]]),
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
