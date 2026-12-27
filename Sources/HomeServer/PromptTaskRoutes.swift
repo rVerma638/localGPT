@@ -2,7 +2,7 @@ import ChatCore
 import Foundation
 import Hummingbird
 
-/// Questions that Home asks by itself. Off in every build until spending limits for tasks and approval are connected.
+/// Questions that Home asks by itself. Off in every build until someone decides to turn it on.
 extension HomeServer {
     private static let notYet = HomeError.busy("Scheduled questions aren’t available in this version of localGPT Home.")
 
@@ -20,6 +20,10 @@ extension HomeServer {
         /// This month's use, and what it cost where there is a price. Without one the cost is unknown, not zero.
         let used: Usage
         let cost: Cost?
+        let approval: TaskApproval.Standing
+        let approvedUntil: Date?
+        /// Send it back to approve exactly what this view shows. Nil when a file is gone.
+        let scope: String?
         let state: DigestSchedule.State
         /// The next few runs. Empty when it isn't on.
         let upcoming: [Date]
@@ -49,10 +53,12 @@ extension HomeServer {
         return try Self.json(TasksView(
             available: runsPromptTasks,
             tasks: try store.tasks(of: person.id).map { task in
+                let approval = try store.approval(of: task.id), scope = try? scope(of: task, for: person)
                 let spent = try store.spending(of: task, person: person.id, now: now)
                 return TaskView(id: task.id, name: task.name, prompt: task.prompt, providerID: task.choice.provider, provider: task.provider,
                          model: task.choice.model, standing: try standing(task.choice), files: task.files, timing: RecurrenceForm(task.timing),
                          budget: task.budget, used: spent.used, cost: spent.rate.map { Cost(spent.used, at: $0) },
+                         approval: TaskApproval.standing(approval, scope: scope, now: now), approvedUntil: approval?.expires, scope: scope,
                          state: task.state, upcoming: task.next(now: now).map { [$0] + task.timing.preview(after: $0, count: 4) } ?? [])
             },
             runs: try store.taskRuns(of: person.id).prefix(30).map { run in
@@ -80,13 +86,18 @@ extension HomeServer {
     }
 
     /// Sends what is due. A run becomes a new chat of its person, so it can be read, stopped and continued like any other.
-    func runDueTasks(now: Date = Date()) async throws {
+    /// The clock is read anew at every step, because the tasks before this one, or a backup, can hold it up for minutes.
+    /// It is read while the database is held, so it must not use it.
+    func runDueTasks(clock: @escaping @Sendable () -> Date = { Date() }) async throws {
         guard runsPromptTasks else { return }
-        for (task, person, due) in try store.dueTasks(now: now) {
+        for (task, person, due) in try store.dueTasks(now: clock()) {
+            let now = clock()
+            // Too late by now, or another run is due. The next look settles that.
+            guard task.timing.standing(first: task.first, processed: task.processed, now: now) == .due(due) else { continue }
             // One person's trouble must not hold up the others.
             guard let run = try? store.claim(task, for: person, due: due, now: now) else { continue }
             do {
-                let chat = try await send(task, for: person, now: now)
+                let chat = try await send(task, for: person, clock: clock)
                 try? store.taskSent(run, chat: chat)
             } catch {
                 // It failed before anything was sent.
@@ -95,24 +106,31 @@ extension HomeServer {
                 case ReplyCenter.full: try? store.release(run, of: task, due: due)
                 // The next month settles this one by itself.
                 case .monthlyLimit, .taskLimit: try? store.taskBlocked(run, of: task, problem, stops: false)
+                // The task stays on, so that a yes is all it takes.
+                case .unapproved: try? store.taskBlocked(run, of: task, problem, stops: false)
                 default: try? store.taskBlocked(run, of: task, problem, stops: true)
                 }
             }
         }
     }
 
-    private func send(_ task: PromptTask, for person: UUID, now: Date) async throws -> UUID {
+    private func send(_ task: PromptTask, for person: UUID, clock: @escaping @Sendable () -> Date) async throws -> UUID {
         let store = self.store
         let account = try store.db.locked { try store.active(person) }
         let (provider, model) = try proven(task.choice)
         let zone = TimeZone(identifier: task.timing.zoneID) ?? .current
-        let instructions = ChatInstructions.forSend(text: try store.instructions(), at: now, in: zone)
+        let instructions = ChatInstructions.forSend(text: try store.instructions(), at: clock(), in: zone)
         let bill = ReplyBill(reserve: { bytes, output in
-            // The last moment before sending, on the actor that also stops a person's replies.
+            // Right before sending, on the actor that also stops a person's replies.
             try store.checkStillWanted(task, for: person)
             _ = try self.proven(task.choice)
-            return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output, task: task, now: now)
-        }, settle: { try? store.settle($0, $1) })
+            try self.checkApproval(of: task.id, for: person, now: clock())
+            return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output, task: task, now: clock())
+        }, settle: { try? store.settle($0, $1) }, refusal: {
+            // Saving the chat can wait for a backup, and the approval can end meanwhile.
+            do { try self.checkApproval(of: task.id, for: person, now: clock()) } catch { return (error as? HomeError ?? .storage).localizedDescription }
+            return nil
+        })
         return try await replies.start(person: person, store: try store.chats(of: account), chat: nil, prompt: task.prompt,
                                        about: task.files.isEmpty ? nil : try question(about: task.files, for: account),
                                        client: ProviderClient(provider: provider), model: model, instructions: instructions, bill: bill,
@@ -175,6 +193,31 @@ extension HomeServer {
             try self.store.setTask(try Self.id(context), active: form.active, of: person.id)
             return try self.tasksView(person)
         }
+        struct Yes: Decodable {
+            /// As the page got it with the task, so nobody approves something they didn't see.
+            let scope: String
+            let days: Int
+        }
+        router.post("/api/tasks/:id/approval") { request, context in
+            _ = try self.reader(request)
+            let form = try await Self.body(Yes.self, request)
+            let person = try self.reader(request), id = try Self.id(context), now = Date()
+            let task = try self.store.db.locked { try self.store.ownTask(id, of: person.id) }
+            guard self.runsPromptTasks else { throw Self.notYet }
+            guard TaskApproval.days.contains(form.days) else { throw HomeError.invalid("Approve a task for 1 to 90 days.") }
+            guard try self.scope(of: task, for: person) == form.scope else {
+                throw HomeError.busy("This task or one of its files changed. Reload the page and review it again.")
+            }
+            try self.store.setApproval(TaskApproval(scope: form.scope, given: now, expires: now.addingTimeInterval(Double(form.days) * 86_400)), of: id, for: person.id)
+            return try self.tasksView(person)
+        }
+        // Works while tasks are off, because taking a yes back is always safe.
+        router.delete("/api/tasks/:id/approval") { request, context in
+            let person = try self.reader(request)
+            try self.store.setApproval(nil, of: try Self.id(context), for: person.id)
+            return try self.tasksView(person)
+        }
+
         router.delete("/api/tasks/:id") { request, context in
             let person = try self.reader(request)
             try self.store.deleteTask(try Self.id(context), of: person.id)
