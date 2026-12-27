@@ -13,7 +13,8 @@ for (const script of scripts) {
     let output = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => { output += data; });
     const code = await new Promise((done) => child.on("close", done));
+    // Printed on failure too, so the first failed check is easy to find.
+    for (const line of output.split("\n")) if (/^(note|result) /.test(line)) console.log(`${script}: ${line}`);
     assert.equal(code, 0, output);
-    for (const line of output.split("\n")) if (line.startsWith("note ")) console.log(`${script}: ${line}`);
   });
 }

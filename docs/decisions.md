@@ -8,7 +8,7 @@
 
 - **Off until the owner sets it.** The owner names a folder that exists, daily or weekly, and how many to keep, from 1 to 60. It needs a backup code first. Home never makes the folder, so a disk that isn't connected gives an error instead of a copy in the wrong place.
 - **Checked before it counts.** The file is written under a temporary name, then read back and prepared for a restore in full, with the same code a new Mac runs. Only then does it get its name, and only after that are the oldest removed. If any step fails, the file goes and the earlier ones stay.
-- **Home deletes only its own.** It keeps a list of what it made, and leaves a file alone when its size changed. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
+- **Home deletes only its own.** It keeps a list of what it made, with the SHA-256 of each. Before it removes one, it reads the whole file and compares. A file that is something else now is left alone and forgotten, and one that can't be read is left alone and tried again after the next backup. The settings and the file are checked once more at the moment of deleting. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
 - **A crash at any point** leaves the earlier backups whole. The next run tidies up.
 - **Failures are shown to the owner** in our own words and tried again after an hour. The activity log says that a backup was made, without its folder.
 - **Settings that change meanwhile win.** A new owner, a new code or other settings make a backup in progress worthless, so it is thrown away. Taking over ends automatic backups, because the earlier owner chose the folder. A restored home starts with them off, so two Macs never tidy the same folder.
@@ -57,6 +57,29 @@ A provider's list shows neither that a key works nor that a model can chat. Home
 - **An answer in another form** than a chat reply, such as an embedding, now counts as unsupported in a test. A connection that broke still shows nothing.
 
 Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
+
+## ADR 022 · Reading localGPT.app's data
+
+**26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.
+
+- **The caller names the folder and the key.** The reader never looks for the real folder, never asks the Keychain and never reads provider keys, which people enter again in Home.
+- **The original isn't touched.** Opening a database can write to it, so the library is opened from an encrypted copy in another folder, which is removed afterwards. The folder is compared before and after reading, and a change in between stops the reading.
+- **Versions.** Each version that added something renamed the field that holds the model, so earlier versions stop there. The reader knows all seven names. An unknown field, message kind, file version or library version means later data, and nothing is read.
+
+| In localGPT.app | Versions | Becomes in Home |
+|---|---|---|
+| Chats with OpenAI, NVIDIA or the demo | All | A person's chats, in the same order. The app kept no dates. Home must match the service and model to a provider. |
+| A question without an answer | All | Kept as unanswered and never sent |
+| Texts and facts in the history | `defaultModel` to `referenceModel` | Private files and facts |
+| Files and facts in library.v1.db | `libraryModel` | Private files and facts, with their original bytes |
+| Weekly schedule | `scheduleModel` | A digest and a paused schedule |
+| Digests, schedules, earlier schedules | From `actionModel` | Digests and paused schedules |
+| Results | From `scheduleModel` | Results in Activity, as places in the texts |
+| Shared instructions | From `instructionsModel` | For the owner to accept, because they apply to everyone |
+| Provider keys, unfinished replies | All | Not moved. A waiting reply is reported, so the app can save it first. |
+
+- **What is missing is counted, not named.** Messages about gone files or unreadable results hold only numbers, so they can be shown and logged.
+- **Not covered.** The preview (#45), the import (#48) and handing over schedules (#52).
 
 ## ADR 020 · Everyday chat in Home
 
