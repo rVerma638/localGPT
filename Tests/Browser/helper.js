@@ -96,7 +96,7 @@ class Server {
       const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => done(port)); });
     });
     this.origin = `http://127.0.0.1:${this.port}`;
-    const child = spawn(SERVER, [this.folder, String(this.port)], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(SERVER, [this.folder, String(this.port), ...this.extras ?? []], { stdio: ["ignore", "pipe", "pipe"] });
     this.child = child;
     this.ended = new Promise((done) => { child.on("exit", done); child.on("error", done); });
     let printed = "";
@@ -317,11 +317,13 @@ class Home {
 }
 
 /// Runs one independent workflow with a home of its own, and checks at the end that no browser saw an error or a key.
-function workflow(name, body, options = {}) {
+/// With `tasks`, the server also asks scheduled questions.
+function workflow(name, body, { tasks, ...options } = {}) {
   test(name, { timeout: 120_000, ...options }, async () => {
     const home = new Home();
     try {
       await home.provider.start();
+      home.server.extras = [tasks && "tasks"].filter(Boolean);
       await home.server.start();
       home.browser = await playwright[ENGINE].launch();
       try {
