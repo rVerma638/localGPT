@@ -46,8 +46,7 @@ public final class HomeServer: Sendable {
         return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
-         runsPromptTasks: Bool = false) throws {
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil, runsPromptTasks: Bool = false) throws {
         self.lock = lock
         self.desktop = desktop
         self.runsPromptTasks = runsPromptTasks
@@ -121,8 +120,8 @@ public final class HomeServer: Sendable {
         addRates(to: router)
         addProviders(to: router)
         addBackup(to: router)
-        addMigration(to: router)
         addBackupPlan(to: router)
+        addMigration(to: router)
         addChats(to: router)
         addChatActions(to: router)
         addTemplates(to: router)
