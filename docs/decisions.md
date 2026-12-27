@@ -2,6 +2,27 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 041 · Which models a child can ask
+
+**27 December 2026 · [#51](https://github.com/rVerma638/localGPT/issues/51), on a branch.** Adds to ADR 040. Child accounts stay turned off in every app.
+
+- **Three yeses.** A model answers a child only when a parent confirmed its provider for children, a parent picked that model for this child, and it is on in this home. Nothing takes its place when one is missing.
+- **A warning, not a block.** Before confirming, a parent reads a short note about what the provider's terms say on children, with a link and the day it was checked. For a provider that Home doesn't know, the note says that. The page sends back the note's fingerprint, so a changed note asks for another yes. So does another key, which can belong to an account with other terms.
+- **The confirmation is the home's, the pick is the child's.** All children share the provider's account, and each has models of their own.
+- **Checked where a message is booked,** in one step with the limits, and once more right before it is sent. Every way of asking goes through there. Scheduled questions are refused for children altogether.
+- **Internet.** Home gives no model a web search. Some models search by themselves, and those are refused until a parent turns internet on. Only their names give them away, so a parent who picks an unusual model should check. Home can't see what a model does at its provider.
+- **The child isn't told** which other models there are, or why one is closed.
+
+| Address | Body or answer |
+|---|---|
+| `GET` and `PATCH /api/admin/people/:id/rules` | also `models: [{provider, model}]`, all of them each time, and `internet`. The answer adds `providers: [{id, name, terms: {advice, says, link, checked}, fingerprint, confirmed: {by, at}, models: [{id, label, searchesWeb}]}]` |
+| `PUT /api/admin/providers/:id/children` | `{fingerprint}` confirms the note. 409 means that it changed |
+| `DELETE /api/admin/providers/:id/children` | stops the provider for all children. Their picks stay |
+
+`advice` is `against`, `withCare`, `unknown` or `atHome`. `GET /api/rules` adds `internet`. Both are kept as settings, so the database version stays.
+
+**Sources,** read on 24 December 2026. The notes on Google, OpenAI and Anthropic were compared on 27 December 2026 with recent copies of the pages, OpenAI's from 25 December, and nothing relevant had changed. NVIDIA's terms were not read again. Links are in the [plan](backlog.md). Read all four again before child accounts are turned on.
+
 ## ADR 040 · Children's accounts and their rules
 
 **27 December 2026 · [#49](https://github.com/rVerma638/localGPT/issues/49), on a branch.** Replaces the note about children in ADR 015. The rules themselves are in [children.md](children.md). Child accounts stay turned off in every app.
