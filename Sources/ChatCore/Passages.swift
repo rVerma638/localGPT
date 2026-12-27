@@ -48,13 +48,15 @@ enum PassageSplitter {
     static func split(_ sections: [TextSection], unit: Place.Unit) -> [PassageDraft] {
         var builder = Builder(unit: unit)
         for section in sections {
+            // Invisible hyphens only mark where a word may be divided. They would split it for the search.
+            let text = section.text.replacingOccurrences(of: "\u{AD}", with: "")
             switch unit {
             case .line:
-                builder.add(section.text, at: section.number, markdown: true)
+                builder.add(text, at: section.number, markdown: true)
             case .page:
                 // A citation should open one page, so a passage never spans two.
                 builder.flush()
-                for line in section.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+                for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
                     builder.add(String(line), at: section.number, markdown: false)
                 }
             }
@@ -105,9 +107,11 @@ enum PassageSplitter {
         }
 
         private static func headingTitle(_ line: String) -> String? {
+            // A file's first line can start with a byte order mark, and a page's first line with a form feed.
+            let line = line.drop { $0 == "\u{FEFF}" || $0 == "\u{0C}" }
             let level = line.prefix { $0 == "#" }.count
             guard (1...6).contains(level), line.dropFirst(level).first == " " else { return nil }
-            return String(line.dropFirst(level).trimmingCharacters(in: .whitespaces).prefix(200))
+            return String(line.dropFirst(level).trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
         }
 
         /// Breaks a line that exceeds the limits, such as minified JSON, at a space where possible.
