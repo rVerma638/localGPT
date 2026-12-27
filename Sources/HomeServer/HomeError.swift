@@ -24,7 +24,7 @@ enum HomeError: LocalizedError, Equatable {
         case .wait(let seconds): return "Too many attempts. Try again in \(seconds) seconds."
         case .accessOff: return "Your access is turned off. Ask the person who runs this home."
         case .childChat: return "Chat isn’t available for child accounts yet."
-        case .monthlyLimit: return "This message would go over your limit for the month, so it wasn’t sent. The person who runs this home can raise the limit."
+        case .monthlyLimit: return "This message could go over your limit for the month, so it wasn’t sent. Replies that are still arriving, or that stopped early, count at their full possible length. The person who runs this home can raise the limit."
         case .notAllowed: return "Only an admin can do this."
         case .notYours: return "Only the owner can do this."
         case .setupDone: return "This home already has an owner. Sign in instead."

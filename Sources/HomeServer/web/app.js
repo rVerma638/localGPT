@@ -526,9 +526,11 @@ async function lookAgain() {
   try {
     const { id, role } = state.account, turn = opening;
     await checkAccount();
-    if (turn !== opening || state.account?.id !== id) return;
+    if (state.account?.id !== id) return;
+    // Also when another page was opened meanwhile. The next look only sees that nothing changed since this one.
+    if (state.account.role !== role) offerPages();
+    if (turn !== opening) return;
     if (state.account.role === role) { await refreshPage?.(turn); return; }
-    offerPages();
     const page = frame.querySelector(".foot [aria-current=page]")?.id;
     if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
     else if (page && document.getElementById(page).hidden) openChat(null);
@@ -2065,6 +2067,8 @@ const sentences = {
   recoveryCodeMade: () => "made a recovery code", tookOver: () => "became the owner with the recovery code",
   providerAdded: (name) => `added ${name}`, providerRemoved: (name) => `removed ${name}`, providerRenamed: (name, old) => `renamed ${old} to ${name}`,
   keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
+  rateChanged: (model, provider) => `changed the price of ${friendly(model)} from ${provider}`,
+  rateRemoved: (model, provider) => `removed the price of ${friendly(model)} from ${provider}`,
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
