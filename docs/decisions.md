@@ -2,6 +2,20 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 026 · Scheduled questions
+
+**26 December 2026 · [#34](https://github.com/rVerma638/localGPT/issues/34), on a branch and turned off.** Adds to digests (ADR 019), which stay as they are and still send nothing.
+
+- **Off in every build.** A run can cost money while nobody watches. The app has no switch for it until spending limits for tasks ([#43](https://github.com/rVerma638/localGPT/issues/43)) and approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) are connected. Tests turn it on in code, against a made-up provider.
+- **Fixed when it is made.** A task keeps its words, files, provider and model. There is no editing. Another choice is another task.
+- **The model must have answered here,** when the task is made and again right before each run. If it is off, removed, untried with the current key or didn't work last time, the run is blocked, the task stops and says why. No other model is tried.
+- **A slot is used up before anything is sent.** A crash can lose a run, but never send it twice. A run that was being sent when Home stopped says that the provider may have received it.
+- **A run becomes a chat.** It goes through the same path as a message, so limits, usage, stopping and errors work the same, and only its person can read it.
+- **What stops a task and what doesn't.** Something a person has to settle stops it: the model, or a file that is gone. A monthly limit skips the run and leaves the task on. With three replies already in progress the run waits for up to an hour. Someone whose access is off has no runs, and no slot is used.
+- **Same times as digests,** with the same rules for sleep, restarts and clock changes. A restored home starts with tasks paused.
+
+home.v1.db moves to version 10, one way.
+
 ## ADR 025 · Automatic backups
 
 **26 December 2026 · [#57](https://github.com/rVerma638/localGPT/issues/57), on a branch, pending checks on the owner's Mac.** Adds to the backups in ADR 017, with the same file and the same code.
@@ -86,6 +100,8 @@ Status and choices are stored as settings, so the database version stays the sam
 **25 December 2026 · On a branch stacked on step 6, pending checks on the owner's Mac.**
 
 - **Chats can be renamed, pinned, archived and restored.** These live in each person's own encrypted chat file. An archived chat can be read and searched, and the server refuses new messages until it is restored.
+- **Folders are names on chats.** Each person sorts their own chats, and a folder lasts as long as a chat is in it. Removing one keeps its chats. Pinned chats are the favorites, and archived ones keep their folder for when they are restored. Chat files move to version 4 for this, one way. home.v1.db keeps its version, so a build from before this opens the home and refuses each person's chats without changing them.
+- **Prompt templates belong to one person.** They are kept in that person's chat file, which moves to version 5, one way. Using one only fills the message box. It reaches a provider when the person sends the message.
 - **Search reads the person's file directly.** It opens no one else's and keeps no index, so there is no second copy of the text. Revisit this if a large history makes it slow.
 - **Unsent text stays in the browser tab.** It is kept in session storage with the open chat's ID, marked with the person, so a reload brings both back. It is not encrypted. It goes when the session ends in that tab, and it is never sent to the server before Send. Another tab doesn't see it.
 - **Nothing is sent again by itself.** After a failed or stopped reply a person can send the question again, edit it or ask in a new chat. When the page can't tell whether the reply finished, it offers only to check.

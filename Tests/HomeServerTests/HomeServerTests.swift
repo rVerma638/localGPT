@@ -181,9 +181,9 @@ class HomeTestCase: XCTestCase {
     }
 
     /// Runs with an owner signed in, one provider added and its "small" model turned on.
-    func withHome(_ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
+    func withHome(tasks: Bool = false, _ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
         let fake = FakeProvider()
-        let server = try server()
+        let server = try HomeServer(folder: folder, key: key, runsPromptTasks: tasks)
         try await Application(router: fake.router()).test(.live) { provider in
             let address = "http://localhost:\(try XCTUnwrap(provider.port))/v1"
             try await server.application().test(.router) { client in

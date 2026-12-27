@@ -290,6 +290,7 @@ extension HomeStore {
                     try restored.db.execute("DELETE FROM session; DELETE FROM link;")
                     // The old Mac may still be running these. Each person starts their own again here.
                     try restored.db.execute("UPDATE schedule SET state = 'paused' WHERE state = 'active'")
+                    try restored.db.execute("UPDATE task SET state = 'paused' WHERE state = 'active'")
                     // It may still be making backups too, and neither may delete the other's.
                     try restored.db.execute("DELETE FROM setting WHERE name IN ('backupPlan', 'backupShelf')")
                     let owner = try restored.db.rows("SELECT id, name, role FROM account WHERE role = 'owner'", read: account)[0]
