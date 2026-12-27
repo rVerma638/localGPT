@@ -66,6 +66,8 @@ final class HomeStore: @unchecked Sendable {
     private let lock = NSLock()
     private var opened: [UUID: ChatStore] = [:]
     var libraries: [String: Library] = [:]
+    /// The words and choices for children.
+    let shelf = GuideShelf()
 
     init(folder: URL, key: Data) throws {
         guard key.count == 32 else { throw HomeError.storage }
@@ -76,6 +78,7 @@ final class HomeStore: @unchecked Sendable {
         db = try Self.open(folder.appendingPathComponent(Self.file), key: mainKey, purpose: "home")
         try migrate()
         try clearDeletedProjects()
+        try loadGuide()
     }
 
     static let file = "home.v1.db"
