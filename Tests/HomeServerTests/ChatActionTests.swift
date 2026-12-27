@@ -15,8 +15,15 @@ final class ChatActionTests: HomeTestCase {
         return id
     }
 
-    private func search(_ browser: Browser, _ text: String) async throws -> [[String: Any]] {
-        let found = try await browser.call(.post, "/api/chats/search", ["text": text]) as? [[String: Any]]
+    private func chats(_ browser: Browser) async throws -> [[String: Any]] {
+        let found = try await browser.call(.get, "/api/chats") as? [[String: Any]]
+        return try XCTUnwrap(found)
+    }
+
+    private func search(_ browser: Browser, _ text: String, _ filter: [String: Any]? = nil) async throws -> [[String: Any]] {
+        var form: [String: Any] = ["text": text]
+        form["filter"] = filter
+        let found = try await browser.call(.post, "/api/chats/search", form) as? [[String: Any]]
         return try XCTUnwrap(found)
     }
 
@@ -47,6 +54,69 @@ final class ChatActionTests: HomeTestCase {
         }
     }
 
+    func testFoldersHoldChatsAndNothingElse() async throws {
+        try await withHome { browser, _, fake, provider in
+            func folders() async throws -> [String: String] {
+                let chats = try await self.chats(browser)
+                return Dictionary(uniqueKeysWithValues: chats.map { ($0["id"] as? String ?? "", $0["folder"] as? String ?? "none") })
+            }
+            let picnic = try await self.ask(browser, provider, "Plan a picnic"), boiler = try await self.ask(browser, provider, "Reset the boiler")
+            var all = try await folders()
+            XCTAssertEqual(all, [picnic: "", boiler: ""])
+            try await browser.call(.patch, "/api/chats/\(picnic)", ["folder": "  Trips "])
+            // The same folder in other letters, however it is typed.
+            try await browser.call(.patch, "/api/chats/\(boiler)", ["folder": "TRIPS"])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "Trips", boiler: "Trips"])
+            for name in ["two\nlines", String(repeating: "a", count: 61)] {
+                try await browser.call(.patch, "/api/chats/\(picnic)", ["folder": name], expect: 400)
+                try await browser.call(.put, "/api/folders", ["from": "Trips", "to": name], expect: 400)
+            }
+
+            // Pinning, archiving and restoring leave the folder alone.
+            for change in [["pinned": true], ["archived": true], ["archived": false, "pinned": false]] {
+                let chat = try await browser.object(.patch, "/api/chats/\(picnic)", change)
+                XCTAssertEqual(chat["folder"] as? String, "Trips")
+            }
+            _ = try await self.ask(browser, provider, "More", in: picnic)
+            try await browser.call(.patch, "/api/chats/\(boiler)", ["folder": "House"])
+            try await browser.call(.put, "/api/folders", ["from": "Trips", "to": "trips"])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "trips", boiler: "House"])
+            try await browser.call(.put, "/api/folders", ["from": "trips", "to": "house"])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "House", boiler: "House"])
+
+            // Removing a folder keeps every chat and message.
+            try await browser.call(.put, "/api/folders", ["from": "House", "to": ""])
+            all = try await folders()
+            XCTAssertEqual(all, [picnic: "", boiler: ""])
+            let messages = try await browser.object(.get, "/api/chats/\(picnic)")["messages"] as? [Any]
+            XCTAssertEqual(messages?.count, 4)
+            for name in ["House", "Never", ""] { try await browser.call(.put, "/api/folders", ["from": name, "to": "Other"], expect: 404) }
+            let sent = await fake.requests.count
+            XCTAssertEqual(sent, 3)
+        }
+    }
+
+    /// The same folder name with two people is two folders.
+    func testFoldersOfOnePersonAreNoOneElses() async throws {
+        try await withHome { owner, _, _, provider in
+            let member = Browser(owner.client)
+            try await member.join(try await owner.invite("Kim"))
+            let mine = try await self.ask(owner, provider, "Mine"), theirs = try await self.ask(member, provider, "Theirs")
+            try await owner.call(.patch, "/api/chats/\(mine)", ["folder": "Secret"])
+            try await owner.call(.patch, "/api/chats/\(theirs)", ["folder": "Secret"], expect: 404)
+            try await member.call(.put, "/api/folders", ["from": "Secret", "to": "Seen"], expect: 404)
+            try await member.call(.patch, "/api/chats/\(theirs)", ["folder": "secret"])
+            let chats = try await self.chats(member)
+            XCTAssertEqual(chats.map { $0["folder"] as? String }, ["secret"], "not the owner's spelling, which would show that theirs exists")
+            try await owner.call(.put, "/api/folders", ["from": "Secret", "to": ""])
+            let kept = try await self.chats(member)
+            XCTAssertEqual(kept.map { $0["folder"] as? String }, ["secret"])
+        }
+    }
+
     func testSearchReadsTitlesAndMessages() async throws {
         try await withHome { browser, _, _, provider in
             let picnic = try await self.ask(browser, provider, "Where is the café by the lake?")
@@ -74,6 +144,45 @@ final class ChatActionTests: HomeTestCase {
             try await browser.call(.delete, "/api/chats/\(picnic)", expect: 204)
             found = try await self.search(browser, "lake")
             XCTAssertTrue(found.isEmpty)
+        }
+    }
+
+    func testFiltersNarrowASearch() async throws {
+        try await withHome { browser, server, _, provider in
+            let old = try await self.ask(browser, provider, "Reset the boiler"), new = try await self.ask(browser, provider, "Boiler noise")
+            // The first chat was written on one day, and continued much later.
+            _ = try await self.ask(browser, provider, "Still leaking", in: old)
+            let sam = try XCTUnwrap(try server.store.account(named: "Sam")?.account)
+            let chats = try server.store.chats(of: sam)
+            try chats.db.locked {
+                try chats.db.execute("UPDATE message SET created = 1000 WHERE id IN (SELECT id FROM message WHERE chat_id = ? ORDER BY id LIMIT 2)", [.text(old)])
+                try chats.db.execute("UPDATE message SET created = 5000 WHERE created > 5000")
+                try chats.db.execute("UPDATE chat SET model = 'other-model' WHERE id = ?", [.text(new)])
+            }
+            func found(_ text: String, _ filter: [String: Any]) async throws -> Set<String> {
+                Set(try await self.search(browser, text, filter).compactMap { $0["chat"] as? String })
+            }
+            let cases: [(String, [String: Any], Set<String>)] = [
+                ("", [:], []), ("boiler", [:], [old, new]),
+                ("", ["model": "other-model"], [new]), ("boiler", ["model": "other-model"], [new]), ("leaking", ["model": "other-model"], []),
+                ("", ["provider": provider], [old, new]), ("", ["provider": UUID().uuidString], []),
+                // Both ends of a range, and a chat that has messages on both sides of it.
+                ("", ["after": 1000, "before": 1001], [old]), ("", ["after": 1001, "before": 5000], []), ("", ["after": 5000], [old, new]), ("", ["before": 1000], []),
+                // The words must have been written then.
+                ("leaking", ["before": 2000], []), ("reset", ["before": 2000], [old]), ("leaking", ["after": 5000, "provider": provider], [old]),
+                ("' OR 1=1 --", ["model": "' OR 1=1 --"], [])
+            ]
+            for (text, filter, expected) in cases {
+                let chats = try await found(text, filter)
+                XCTAssertEqual(chats, expected, "\(text) \(filter)")
+            }
+            try await browser.call(.post, "/api/chats/search", ["text": "", "filter": ["provider": "not an ID"]], expect: 400)
+
+            // The filters find another person's chats no more than the words do.
+            let member = Browser(browser.client)
+            try await member.join(try await browser.invite("Kim"))
+            let theirs = try await self.search(member, "", ["provider": provider])
+            XCTAssertTrue(theirs.isEmpty)
         }
     }
 

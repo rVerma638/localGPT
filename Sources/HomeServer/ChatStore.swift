@@ -19,6 +19,8 @@ struct ChatSummary: Codable, Equatable {
     var pinned = false
     /// Out of the main list, and read-only until it is restored.
     var archived = false
+    /// The person's own name for a group of chats. Empty when it is in none.
+    var folder = ""
     /// Home wrote its replies from a script. No provider or model took part.
     var demo = false
 }
@@ -42,7 +44,7 @@ struct ChatMessage: Codable, Equatable {
 
 /// One person's chats, in a file no other account opens.
 final class ChatStore: Sendable {
-    private static let version = 3
+    private static let version = 5
     static let missing = HomeError.missing("This chat has been deleted.")
     static let isArchived = HomeError.busy("This chat is archived. Restore it to continue.")
 
@@ -86,6 +88,18 @@ final class ChatStore: Sendable {
                     try db.execute("PRAGMA user_version = 3")
                 }
             }
+            if current < 4 {
+                try db.transaction {
+                    try db.execute("ALTER TABLE chat ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
+                    try db.execute("PRAGMA user_version = 4")
+                }
+            }
+            if current < 5 {
+                try db.transaction {
+                    try db.execute("CREATE TABLE template(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL)")
+                    try db.execute("PRAGMA user_version = 5")
+                }
+            }
             // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
             try db.execute("""
             UPDATE message SET state = 'failed',
@@ -95,13 +109,13 @@ final class ChatStore: Sendable {
         }
     }
 
-    private static let columns = "id, title, provider_id, provider_name, model, updated, files, pinned, archived"
+    private static let columns = "id, title, provider_id, provider_name, model, updated, files, pinned, archived, folder"
 
     private static func summary(_ row: CipherDatabase.Row) throws -> ChatSummary {
         ChatSummary(id: try row.uuid(0), title: row.text(1), providerID: try row.uuid(2), providerName: row.text(3),
                     model: row.text(4), updated: Date(timeIntervalSince1970: TimeInterval(row.int(5))),
                     files: try JSONDecoder().decode([UUID].self, from: row.data(6)),
-                    pinned: row.int(7) == 1, archived: row.int(8) == 1, demo: try row.uuid(2) == Demo.id)
+                    pinned: row.int(7) == 1, archived: row.int(8) == 1, folder: row.text(9), demo: try row.uuid(2) == Demo.id)
     }
 
     func chats() throws -> [ChatSummary] { try db.locked { try allChats() } }
@@ -150,7 +164,7 @@ final class ChatStore: Sendable {
         let chat = ChatSummary(id: UUID(), title: title, providerID: provider, providerName: name,
                                model: model, updated: Date(), files: files, demo: provider == Demo.id)
         try db.locked {
-            try db.execute("INSERT INTO chat(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            try db.execute("INSERT INTO chat(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, '')",
                            [.text(chat.id.uuidString), .text(title), .text(provider.uuidString), .text(name),
                             .text(model), .int(Int(chat.updated.timeIntervalSince1970)),
                             .text(try Self.text(files))])

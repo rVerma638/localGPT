@@ -31,7 +31,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
+    Object.assign(state, { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -145,7 +145,7 @@ function saveFile(file, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() };
 
 // Setup and sign-in
 
@@ -284,7 +284,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set() });
+  Object.assign(state, { chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set() });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -380,11 +380,19 @@ function drawList(current) {
   }, chat.title);
   const group = (title, chats) => chats.length ? [h("h3", {}, title), ...chats.map(row)] : [];
   const active = state.chats.filter((chat) => !chat.archived), archived = state.chats.filter((chat) => chat.archived);
-  const pinned = active.filter((chat) => chat.pinned), others = active.filter((chat) => !chat.pinned);
-  const open = list.querySelector("details")?.open || archived.some((chat) => chat.id === current);
+  const pinned = active.filter((chat) => chat.pinned), others = active.filter((chat) => !chat.pinned && !chat.folder);
+  const folder = (name) => {
+    const chats = active.filter((chat) => !chat.pinned && chat.folder === name);
+    return h("details", { className: "folder", open: !state.shut.has(name) || chats.some((chat) => chat.id === current),
+      ontoggle: (event) => { if (event.target.open) state.shut.delete(name); else state.shut.add(name); } },
+    h("summary", {}, `${name} (${chats.length})`), chats.map(row),
+    h("button", { type: "button", className: "edit", "aria-label": `Rename or remove the folder ${name}`, onclick: () => editFolder(name) }, "Rename or remove"));
+  };
+  const folders = folderNames().map(folder);
+  const open = list.querySelector("details.archived")?.open || archived.some((chat) => chat.id === current);
   const place = list.scrollTop;
-  list.replaceChildren(...group("Pinned", pinned), ...pinned.length ? group("Chats", others) : others.map(row),
-    ...archived.length ? [h("details", { open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
+  list.replaceChildren(...group("Pinned", pinned), ...folders, ...pinned.length || folders.length ? group("Chats", others) : others.map(row),
+    ...archived.length ? [h("details", { className: "archived", open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
     ...state.chats.length ? [] : [h("p", { className: "quiet" }, "Your chats will appear here.")]);
   list.scrollTop = place;
   document.title = "localGPT Home";
@@ -398,22 +406,83 @@ function drawList(current) {
   offerPages();
 }
 
-/// Finds chats by their name or what was said in them. While there are words in the box, results replace the list.
+/// Folders exist as long as a chat is in them. An archived chat keeps its folder for when it is restored.
+const folderNames = () => [...new Set(state.chats.map((chat) => chat.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
+/// A small form over the page. `submit` gets its values, and the window closes once that worked. `after` puts the
+/// keyboard back, because what opened the window may have been drawn again.
+function ask(title, action, submit, done, after, ...content) {
+  const problem = h("p", { className: "bad", role: "alert", hidden: true });
+  const save = h("button", { type: "submit", className: "main" }, action);
+  const close = () => { dialog.close(); after(); };
+  const form = h("form", { onsubmit: async (event) => {
+    event.preventDefault();
+    let worked = false;
+    await run(save, problem, async () => { await submit(Object.fromEntries(new FormData(form))); worked = true; }, done);
+    if (worked && dialog.open) close();
+  } }, content.flat().filter(Boolean), problem, h("div", { className: "row" }, save, h("button", { type: "button", onclick: close }, "Cancel")));
+  const dialog = h("dialog", { className: "small", "aria-label": title, onclose: () => dialog.remove(),
+    oncancel: (event) => { event.preventDefault(); close(); } }, h("h2", {}, title), form);
+  root.append(dialog);
+  dialog.showModal();
+  return { dialog, problem, close };
+}
+
+/// Without a name a folder goes away, which has a button of its own.
+function folderName(text) {
+  if (!text.trim()) throw new Error("Enter a folder name.");
+  return text;
+}
+const folderField = (props) => field("Folder name", { name: "name", maxLength: 60, autocomplete: "off", ...props });
+
+function editFolder(name) {
+  const take = async (to) => {
+    state.chats = await api("PUT", "/folders", { from: name, to });
+    if (state.chat) state.chat = state.chats.find((chat) => chat.id === state.chat.id) ?? state.chat;
+    drawList(openNow());
+  };
+  const back = () => (list.querySelector(".folder > summary") ?? document.getElementById("new")).focus();
+  const problem = rowProblem();
+  const { dialog, close } = ask("Rename or remove a folder", "Save", (values) => take(folderName(values.name)), "Folder renamed.", back,
+    folderField({ value: name }), h("p", { className: "quiet" }, "With the name of another folder, the two become one."),
+    sureButton("Remove folder", "Remove it and keep the chats?", problem, async () => { await take(""); close(); }, "Folder removed. Its chats are still here."), problem);
+  dialog.querySelector("input").select();
+}
+
+function moveChat(chat, change, back) {
+  const names = folderNames(), last = names.length + 1;
+  const choice = h("select", { name: "choice" }, ["No folder", ...names, "New folder"].map((name, index) => h("option", { value: index }, name)));
+  choice.value = chat.folder ? names.indexOf(chat.folder) + 1 : names.length ? 0 : last;
+  const name = folderField();
+  const show = () => { name.hidden = Number(choice.value) !== last; name.lastChild.disabled = name.hidden; };
+  choice.addEventListener("change", show);
+  show();
+  ask("Move to a folder", "Move", (values) => change({ folder: Number(values.choice) === last ? folderName(values.name) : ["", ...names][values.choice] }), "Chat moved.", back,
+    h("label", {}, "Folder", choice), name);
+  (name.hidden ? choice : name.lastChild).focus();
+}
+
+/// Finds chats by their name or what was said in them. While there are words in the box or a filter is on, results
+/// replace the list.
 function chatSearch() {
   const found = h("div", { className: "list found", hidden: true });
   let turn = 0, timer;
   const look = async () => {
-    const mine = ++turn, text = input.value.trim();
-    found.hidden = !text;
-    list.hidden = Boolean(text);
-    if (!text) { found.replaceChildren(); return; }
+    const mine = ++turn, text = input.value.trim(), filter = chosen(), on = Object.keys(filter).length > 0;
+    const active = [model, from, to].filter((part) => part.value).length;
+    filters.firstChild.textContent = active ? `Filters (${active} on)` : "Filters";
+    clear.hidden = !active;
+    found.hidden = !(text || on);
+    list.hidden = !found.hidden;
+    if (found.hidden) { found.replaceChildren(); return; }
     let content;
     try {
-      const matches = await api("POST", "/chats/search", { text });
+      if (from.value && to.value && from.value > to.value) throw new Error("The first day is after the last one.");
+      const matches = await api("POST", "/chats/search", { text, filter });
       content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat")), ...matches.map((match) => h("button", { type: "button", title: match.title,
         onclick: () => { openMenu(false); openChat(match.chat, match.message); } },
       h("span", {}, match.title), h("small", {}, [match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
-        : [h("p", { className: "quiet", role: "status" }, "No chats have these words.")];
+        : [h("p", { className: "quiet", role: "status" }, !on ? "No chats have these words." : text ? "No chats have these words with these filters." : "No chats match these filters.")];
     } catch (error) { content = [h("p", { className: "bad" }, error.message)]; }
     if (mine === turn) found.replaceChildren(...content);
   };
@@ -427,7 +496,26 @@ function chatSearch() {
       clearTimeout(timer);
       look();
     } });
-  return [input, found];
+  /// The day in the person's own time zone. Adding a day also works when the clocks change.
+  const start = (value, days = 0) => { const [year, month, day] = value.split("-").map(Number); return new Date(year, month - 1, day + days).getTime() / 1000; };
+  const chosen = () => ({ ...model.value ? JSON.parse(model.value) : {}, ...from.value && { after: start(from.value) }, ...to.value && { before: start(to.value, 1) } });
+  const model = h("select", { onchange: () => look() }, h("option", { value: "" }, "Any model"));
+  const from = h("input", { type: "date", onchange: () => look() }), to = h("input", { type: "date", onchange: () => look() });
+  const clear = h("button", { type: "button", hidden: true, onclick: () => {
+    model.value = from.value = to.value = "";
+    look();
+    model.focus();
+  } }, "Clear filters");
+  /// The models of this person's own chats, also those that can no longer be chosen.
+  const offer = () => {
+    const now = model.value, models = new Map(state.chats.map((chat) => [JSON.stringify({ provider: chat.providerID, model: chat.model }), `${chatModelName(chat)} · ${chat.providerName}`]));
+    if (now && !models.has(now)) models.set(now, model.selectedOptions[0].textContent);
+    model.replaceChildren(h("option", { value: "" }, "Any model"), ...[...models].sort((a, b) => a[1].localeCompare(b[1])).map(([value, name]) => h("option", { value }, name)));
+    model.value = now;
+  };
+  const filters = h("details", { className: "filters", ontoggle: () => { if (filters.open) offer(); } }, h("summary", {}, "Filters"),
+    h("div", {}, h("label", {}, "Model", model), h("label", {}, "Written from", from), h("label", {}, "Written until", to), clear));
+  return [input, filters, found];
 }
 
 /// Brings an open page up to date after someone else changed a role or turned off access.
@@ -647,6 +735,10 @@ async function openChat(id, message) {
       h("button", { type: "button", onclick: rename }, "Rename"),
       !archived && h("button", { type: "button", onclick: act({ pinned: !pinned }, pinned ? "Chat unpinned." : "Chat pinned.") }, pinned ? "Unpin" : "Pin"),
       h("button", { type: "button", onclick: act({ archived: !archived }, archived ? "Chat restored." : "Chat archived. Find it under Archived in the menu.") }, archived ? "Restore" : "Archive"),
+      h("button", { type: "button", onclick: (event) => {
+        event.currentTarget.closest("details").open = false;
+        moveChat(state.chat, change, () => main.querySelector(".more > summary")?.focus());
+      } }, "Move to folder"),
       h("button", { type: "button", onclick: save("md") }, "Export as Markdown"),
       h("button", { type: "button", onclick: save("json") }, "Export as JSON"),
       sureButton("Delete", "Delete for good?", problem, async () => {
@@ -673,6 +765,7 @@ async function openChat(id, message) {
 
   // The files are chosen before the first question and stay with the chat, like its model.
   const about = state.chat ? null : filePicker(turn);
+  const templates = templatePicker(turn, input, () => { setDraft(id, input.value); fit(); update(); });
   const lost = saved && saved.files.length < saved.chat.files.length;
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
@@ -686,8 +779,8 @@ async function openChat(id, message) {
     compose = null;
   } else {
     compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && swapped, input,
-      about?.panel,
-      h("div", { className: "row" }, state.chat ? h("span") : h("div", { className: "row choices" }, picker, about.button), button)));
+      about?.panel, templates.panel,
+      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && picker, about?.button, templates.button), button)));
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -868,6 +961,8 @@ async function openChat(id, message) {
   fit();
   update();
   if (matchMedia("(hover: hover)").matches) input.focus();
+  // A chat that can't be continued has no message box, and a phone would open its keyboard for one.
+  if (document.activeElement === document.body) main.querySelector("h1").focus({ preventScroll: true });
 }
 
 function bubble(message) {
@@ -1007,6 +1102,57 @@ function filePicker(turn) {
   return { panel, button, chosen: () => state.asking.size ? [...state.asking] : undefined };
 }
 
+/// Puts saved text into the message box to look over. Nothing is sent, and what was already written stays.
+function templatePicker(turn, input, changed) {
+  const panel = h("div", { className: "picker", hidden: true });
+  const problem = rowProblem();
+  const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
+    if (!panel.hidden) { close(); return; }
+    panel.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    panel.replaceChildren(h("p", { className: "quiet", role: "status" }, "Opening your templates…"));
+    try {
+      const templates = await api("GET", "/templates");
+      if (turn === opening) draw(templates);
+    } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
+  } }, "Templates");
+  const close = () => { panel.hidden = true; button.setAttribute("aria-expanded", "false"); };
+  const insert = ({ text }) => {
+    const written = input.value.trimEnd();
+    const next = written ? written + "\n\n" + text : text;
+    problem.hidden = next.length <= input.maxLength && !input.readOnly;
+    if (!problem.hidden) { problem.textContent = input.readOnly ? "Your message is being sent. Try again in a moment." : "With this template the message would be too long."; return; }
+    input.value = next;
+    changed();
+    close();
+    input.focus();
+    input.setSelectionRange(next.length, next.length);
+    input.scrollTop = input.scrollHeight;
+    say("Template added to your message.");
+  };
+  /// Adds a template, or changes `old`. A new one starts with what is written in the message box.
+  const edit = (old) => {
+    const back = () => (panel.isConnected ? button : main.querySelector("h1")).focus();
+    const text = h("textarea", { name: "text", rows: 6, required: true, maxLength: 20000, value: old?.text ?? input.value });
+    const wrong = rowProblem();
+    const { dialog, close } = ask(old ? "Change a template" : "New template", "Save",
+      async (values) => draw(await api(old ? "PUT" : "POST", old ? "/templates/" + old.id : "/templates", { name: values.name, text: text.value })),
+      old ? "Template changed." : "Template saved.", back,
+      field("Name", { name: "name", maxLength: 60, autocomplete: "off", value: old?.name ?? "" }), h("label", {}, "Text", text),
+      old && sureButton("Remove template", "Remove it for good?", wrong, async () => { draw(await api("DELETE", "/templates/" + old.id)); close(); }, "Template removed."), wrong);
+    dialog.querySelector("input").focus();
+  };
+  const draw = (templates) => {
+    problem.hidden = true;
+    panel.replaceChildren(templates.length ? h("ul", { className: "models templates" }, templates.map((template) => h("li", {},
+      h("button", { type: "button", className: "plain use", onclick: () => insert(template) }, h("span", {}, template.name), h("small", {}, template.text.slice(0, 120))),
+      h("button", { type: "button", className: "plain", "aria-label": "Edit " + template.name, onclick: () => edit(template) }, "Edit"))))
+      : h("p", { className: "quiet" }, "No templates yet. Save text you use often, and add it to a message with one press."),
+    problem, h("div", { className: "row" }, h("p", { className: "quiet" }, "Only you see yours."), h("button", { type: "button", onclick: () => edit() }, "New template")));
+  };
+  return { panel, button };
+}
+
 /// Shows a file's text, starting at the cited passage, over the page it was opened from.
 async function openReader(id, ordinal = 0, fingerprint) {
   const body = h("div", { className: "reading" }, h("p", { className: "quiet", role: "status" }, "Opening…"));
@@ -1124,7 +1270,7 @@ function scheduleRow(schedule, take) {
   const problem = rowProblem();
   const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })), active ? "Schedule started." : "Schedule stopped.");
   const again = ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
-  return h("li", {}, h("div", { className: "head" },
+  return h("li", { "data-row": schedule.id }, h("div", { className: "head" },
     h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
     h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"),
       sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem);
@@ -1132,7 +1278,7 @@ function scheduleRow(schedule, take) {
 
 function digestRow(digest, files, take) {
   const problem = rowProblem();
-  const row = h("li", {}, h("div", { className: "head" },
+  const row = h("li", { "data-row": digest.id }, h("div", { className: "head" },
     h("div", {}, h("strong", {}, digest.name), h("small", {}, [...digest.files.map(({ entry }) => entry.title), digest.missing > 0 && `${digest.missing} removed`].filter(Boolean).join(", "))),
     h("div", { className: "row" },
       ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {})), "Done. The result is at the top.") }, "Run now"),
@@ -1228,7 +1374,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
 
 function fileRow({ entry }, canChange, take) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
-  const row = h("li", {}, h("div", { className: "head" },
+  const row = h("li", { "data-row": entry.id }, h("div", { className: "head" },
     h("div", {}, h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title),
       h("small", {}, describe(entry) + (entry.unreadPages ? ` · ${count(entry.unreadPages, "page")} without readable text` : ""))),
     canChange && h("div", { className: "row" },
@@ -1520,7 +1666,7 @@ const openAdmin = () => openPage("admin", "Providers and models", async () => {
 
 /// Runs an action with its button disabled, and shows what went wrong beside it. `done` confirms a change that is easy to miss.
 async function run(button, problem, action, done) {
-  const label = button.textContent;
+  const label = button.textContent, row = button.closest("[data-row]")?.dataset.row;
   button.disabled = true;
   problem.hidden = true;
   if (button.dataset.busy) button.textContent = button.dataset.busy;
@@ -1535,8 +1681,13 @@ async function run(button, problem, action, done) {
   }
   button.textContent = label;
   button.disabled = false;
-  // A disabled button loses the keyboard's place. It returns there, or to the top if the button is gone.
-  if (document.activeElement === document.body) (button.isConnected && !button.closest("[hidden]") ? button : main?.querySelector("h1"))?.focus({ preventScroll: true });
+  // A disabled button loses the keyboard's place. It returns there. If the button is gone, it goes to the same row of
+  // the list, or to the top. Only an open window can take it while there is one.
+  if (document.activeElement !== document.body) return;
+  const place = document.querySelector("dialog[open]") ?? main;
+  const same = row ? [...place?.querySelectorAll(`[data-row="${CSS.escape(row)}"] :is(input[readonly], button)`) ?? []] : [];
+  (button.isConnected && !button.closest("[hidden]") ? button
+    : same.find((other) => other.readOnly || other.textContent === label) ?? same[0] ?? place?.querySelector("h1, .head button"))?.focus({ preventScroll: true });
 }
 
 function addSection(added, open) {
@@ -1603,7 +1754,13 @@ function providerSection(provider, changed) {
   // Which models show their details, and what their last test said. Both outlast a redraw.
   const opened = new Set(), results = new Map();
   let all = false;
-  const more = h("button", { type: "button", className: "plain", onclick: () => { all = true; draw(); } });
+  const more = h("button", { type: "button", className: "plain", onclick: () => {
+    const before = models.children.length;
+    all = true;
+    draw();
+    // This button is gone now, so the keyboard goes on from the first model that wasn't there.
+    if (document.activeElement === document.body || document.activeElement === more) (models.children[before]?.querySelector("input:enabled, summary") ?? search).focus();
+  } });
   const hint = h("span", { className: "quiet" });
   const search = h("input", { type: "search", placeholder: "Find a model", "aria-label": "Find a model from " + provider.name, oninput: () => draw() });
   const path = "/admin/providers/" + provider.id;
@@ -1678,6 +1835,8 @@ function providerSection(provider, changed) {
       problem.hidden = false;
     }
     box.disabled = false;
+    // A disabled box loses the keyboard's place too.
+    if (document.activeElement === document.body) box.focus({ preventScroll: true });
   };
 
   // A failed attempt changes what is known about the provider too.
@@ -1692,24 +1851,25 @@ function providerSection(provider, changed) {
   const ending = h("span", { className: "quiet" });
   const drawKey = () => { ending.textContent = provider.address.replace("https://", "") + (provider.keyEnding ? " · key ending " + provider.keyEnding : " · no key"); };
   const saveKey = h("button", { type: "submit", className: "main", "data-busy": "Connecting…" }, "Replace key");
+  const replace = h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key");
+  const closeKey = () => { keyForm.reset(); keyForm.hidden = true; replace.focus(); };
   const keyForm = h("form", { className: "panel", hidden: true, onsubmit: (event) => {
     event.preventDefault();
     run(saveKey, problem, async () => {
       const next = await api("PATCH", path, { key: keyInput.lastChild.value });
       results.clear();
       await take(next);
-      keyForm.reset();
-      keyForm.hidden = true;
+      closeKey();
       drawKey();
     }, "Key replaced. Models need testing again.");
   } }, keyInput, h("p", { className: "quiet" }, "What was known about each model is cleared, because another key may not have the same access."),
-  h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: () => { keyForm.reset(); keyForm.hidden = true; } }, "Cancel")));
+  h("div", { className: "row" }, saveKey, h("button", { type: "button", onclick: closeKey }, "Cancel")));
   const remove = sureButton("Remove", "Remove it and its key?", problem, async () => { await api("DELETE", path); await changed(null); }, "Provider removed.");
   draw();
   drawKey();
   return h("section", { className: "section" },
     h("div", { className: "head" }, h("h2", {}, provider.name), h("div", { className: "row" }, refresh,
-      h("button", { type: "button", onclick: () => { keyForm.hidden = false; keyInput.lastChild.focus(); } }, "Replace key"), remove)),
+      replace, remove)),
     ending, health, keyForm, problem,
     h("div", { className: "row" }, count), search, models, h("div", { className: "row" }, hint, more));
 }
@@ -1817,7 +1977,7 @@ function personSection({ person, isYou, canManage, canChangeRole }, view, take) 
   const change = (method, end, body) => async () => take(await api(method, path + end, body));
   const button = (label, action, done) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action, done) }, label); return control; };
   const other = person.role === "admin" ? "member" : "admin";
-  return h("section", { className: "section" },
+  return h("section", { className: "section", "data-row": person.id },
     h("div", { className: "head" }, h("h2", {}, person.name + (isYou ? " (you)" : "")), h("span", { className: "quiet" }, roleNames[person.role])),
     status && h("p", { className: "quiet" }, status), problem,
     view.linkFor === person.id && linkPanel(view.link, person),
@@ -1973,7 +2133,7 @@ function usageSection(person, take) {
     run(save, problem, async () => take(await api("PUT", `/admin/people/${person.id}/limit`,
       { tokens: input.value === "" ? null : Math.round(Number(input.value) * 1000) })), "Limit saved.");
   } }, h("label", {}, "Monthly limit, in thousands of tokens", input), save);
-  return h("section", { className: "section" }, h("h2", {}, person.name), meter(person).filter(Boolean), costLines(person),
+  return h("section", { className: "section", "data-row": person.id }, h("h2", {}, person.name), meter(person).filter(Boolean), costLines(person),
     person.models.length > 0 && h("details", {}, h("summary", {}, "By model"), h("ul", {}, person.models.map((entry) =>
       h("li", {}, `${friendly(entry.model)} · ${entry.provider}: ${amount(entry.usage.input + entry.usage.output)} in ${messages(entry.usage.messages)}, ${entry.cost ? "about " + estimate(entry.cost) : "price unknown"}`)))),
     problem, person.canLimit && form);
