@@ -2,6 +2,29 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 042 · A child's hours, limits, pause and more time
+
+**27 December 2026 · [#54](https://github.com/rVerma638/localGPT/issues/54), on a branch.** Adds to ADR 040 and 041. Child accounts stay turned off in every app.
+
+- **They start as** 7:00 to 20:00 every day, 30 questions and 60 minutes a day. Presets by age come later. A parent can change each of them, or set no limit.
+- **Hours follow the clock on the wall** in the time zone a parent chose, or the Mac's. When clocks go back, hours that ended don't open again. A question needs open hours when it is sent, and its reply may finish later. Reading earlier chats is always possible.
+- **Minutes are estimated.** Home can't see how long someone reads, so each question counts as five minutes, and questions close together share them. That needs no tracking of the page.
+- **Checked where a message is booked,** with the limits for the month, so questions sent at the same moment can't share the last one. A question that the provider refused doesn't count.
+- **A pause holds everything** until a parent takes it back, and stops replies in progress.
+- **More time** is given in minutes from now, asked for or not. While it lasts, the hours and the day's limits don't hold the child back. The month's tokens, the models and a pause do. After a no, a child can ask again in 30 minutes, so parents aren't flooded.
+- **Scheduled questions** stay closed for children, so none can run outside the hours.
+- The monthly limit in tokens is the one everyone can have.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/children` | parents | every child as `{id, name, time}`. `time.asked` says that one is waiting for an answer |
+| `PATCH /api/admin/people/:id/rules` | parents | also `hours: {days, zone}`, `daily: {messages, minutes}` and `paused`. `days` has seven of `{from, to}` in minutes after midnight, Sunday first, or null for no time. Each of `hours` and `daily` is replaced as a whole, and a limit that is missing is none |
+| `PUT /api/admin/people/:id/more-time` | parents | `{minutes}`, 5 to 240. Without them it is a no, and ends time given before |
+| `POST /api/rules/more-time` | the child | `{}` |
+| `GET /api/rules` | the child | also `time: {state, used, messagesLeft, minutesLeft, opens, extraUntil, asked}`. `state` is `open`, `closed`, `used` or `paused` |
+
+Rules and wishes are kept as settings, and use comes from the ledger, so the database version stays.
+
 ## ADR 041 · Which models a child can ask
 
 **27 December 2026 · [#51](https://github.com/rVerma638/localGPT/issues/51), on a branch.** Adds to ADR 040. Child accounts stay turned off in every app.
