@@ -191,6 +191,12 @@ summary { cursor: pointer; color: var(--tint); }
 .badge.good { color: var(--ink); border-color: var(--tint); }
 .badge.new { margin-left: 8px; color: var(--ink); border-color: var(--tint); }
 .badge.bad { color: var(--bad); border-color: currentColor; }
+.review :is(h3, p, dl, dd, ul) { margin: 0; }
+.review h3:focus { outline: none; }
+.review dl { display: grid; gap: 12px; }
+.review dt { font-weight: 600; font-size: 14px; }
+.review dd { overflow-wrap: anywhere; }
+.review ul { padding-left: 20px; }
 .health { margin: 10px 0; }
 .health p { margin: 0 0 6px; }
 .swapped { margin: 0 8px 8px; }
@@ -259,6 +265,8 @@ button.marker { min-height: 0; padding: 0 6px; margin: 0 2px; border-radius: 6px
 .head > :first-child { flex: 1 1 240px; }
 .check { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 400; }
 label.check > input { margin: 0; }
+.sorting { display: grid; gap: 10px; margin: 12px 0 18px; }
+.sorting .panel { margin-top: 4px; }
 .search { gap: 8px; margin-bottom: 24px; }
 .search .row { flex-wrap: nowrap; }
 .search button[type=submit], .compose .choices button, .compose .main { flex: none; }
@@ -283,9 +291,21 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
 .reading .cited { background: var(--mine); }
 .reading img { width: 100%; border: 1px solid var(--line); }
 
+/* A new scheduled question */
+.composer { margin-top: 14px; }
+.question p { margin: 0; }
+.question p.quiet { margin-top: -8px; }
+.question ol { margin: 8px 0; padding-left: 24px; }
+.question ol small { display: block; color: var(--quiet); }
+.question .days { gap: 4px 16px; margin-top: 5px; }
+.question .days label { margin: 0; min-height: 40px; }
+.question .cap { margin-block: 5px 16px; }
+.question .cap label { flex: 1 1 120px; }
+
 /* Digests */
 fieldset { border: 0; margin: 0; padding: 0; }
 legend { font-weight: 600; font-size: 14px; padding: 0; }
+.repeat p { margin: 0 0 12px; }
 .lines { margin: 8px 0 0; padding-left: 20px; }
 .files form.panel { margin-top: 12px; }
 .asked { white-space: pre-wrap; overflow-wrap: anywhere; }

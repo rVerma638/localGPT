@@ -298,3 +298,122 @@ workflow("Managers choose people, a model and the end of a project", async (home
   assert.ok(!/loft|attic/i.test(await everything(robin)));
   assert.deepEqual(await projects(robin), []);
 });
+
+workflow("Collections sort a project's files, and never keep or open one", async (home) => {
+  const sam = await home.furnish(), { page } = sam;
+  const id = await create(sam, "Garden");
+  const files = section(sam, "Files and facts"), row = (person, name) => section(person, "Files and facts").locator(".files > li").filter({ has: person.page.getByRole("button", { name, exact: true }) });
+  const show = (person) => person.page.getByRole("combobox", { name: /^Show/ });
+  const focused = (person) => person.page.evaluate(() => document.activeElement.labels?.[0]?.firstChild.textContent ?? document.activeElement.textContent);
+  const collections = async () => (await sam.api("GET", "/files?project=" + id)).body.collections;
+  for (const [title, text] of [["Heron", "The heron comes at dawn."], ["Gate", "The gate code is 2468. A heron sits on it."], ["Roses", "Prune them in March."]]) {
+    assert.equal((await sam.api("POST", "/facts", { title, text, project: id })).status, 200);
+  }
+  await look(sam);
+  await row(sam, "Roses").waitFor();
+  assert.equal(await show(sam).isVisible(), false, "without a collection there is nothing to choose");
+
+  // Made with the keyboard only.
+  await sam.button("New collection").press("Enter");
+  await eventually("the name can be typed", async () => await focused(sam) === "Collection name");
+  await page.keyboard.type("Birds");
+  await page.keyboard.press("Tab");
+  // The list scrolls, so some browsers stop at it first.
+  if (await page.evaluate(() => document.activeElement.type !== "checkbox")) await page.keyboard.press("Tab");
+  await page.getByRole("group", { name: "Files and facts in it" }).getByRole("checkbox", { name: /^Heron/ }).focus();
+  await page.keyboard.press("Space");
+  await sam.button("Create collection").press("Enter");
+  await sam.text("Collection created.").waitFor();
+  assert.equal(await show(sam).evaluate((node) => node.selectedOptions[0].textContent), "Birds (1)");
+  await row(sam, "Gate").waitFor({ state: "detached" });
+  await row(sam, "Heron").waitFor();
+  await eventually("the keyboard goes back to where it was", async () => await focused(sam) === "New collection");
+
+  // Search stays in it. Another choice clears the results.
+  const search = files.getByRole("searchbox"), hits = files.getByRole("status").getByRole("listitem");
+  assert.equal(await search.getAttribute("placeholder"), "Search in Birds");
+  await search.fill("heron");
+  await search.press("Enter");
+  await eventually("only the file in it is found", async () => await hits.count() === 1);
+  await show(sam).selectOption({ label: "All files (3)" });
+  await eventually("the results are gone", async () => await hits.count() === 0);
+  await row(sam, "Heron").getByText("In Birds").waitFor();
+  await search.press("Enter");
+  await eventually("both are found", async () => await hits.count() === 2);
+
+  // Two people sort at once, and both changes count.
+  const kim = await home.member(sam);
+  await open(sam, "Garden");
+  await add(sam, "Kim");
+  await look(kim);
+  await open(kim, "Garden");
+  await show(kim).selectOption({ label: "Birds (1)" });
+  await kim.button("Change collection").click();
+  await kim.page.getByLabel("Collection name").fill("Pond birds");
+  await kim.page.getByRole("checkbox", { name: /^Gate/ }).check();
+  await show(sam).selectOption({ label: "Birds (1)" });
+  await sam.button("Change collection").click();
+  await page.getByRole("checkbox", { name: /^Heron/ }).uncheck();
+  await page.getByRole("checkbox", { name: /^Roses/ }).check();
+  await sam.button("Save collection").click();
+  await sam.text("Collection saved.").waitFor();
+  await look(kim);
+  assert.equal(await kim.page.getByLabel("Collection name").inputValue(), "Pond birds", "looking again leaves an open form alone");
+  await kim.button("Save collection").click();
+  await kim.text("Collection saved.").waitFor();
+  assert.deepEqual((await collections()).map((each) => [each.name, each.files.length]), [["Pond birds", 2]]);
+  assert.equal(await show(kim).evaluate((node) => node.selectedOptions[0].textContent), "Pond birds (2)");
+  await row(kim, "Roses").waitFor();
+  await row(kim, "Gate").waitFor();
+  await kim.button("New collection").click();
+  await kim.page.getByLabel("Collection name").fill("pond BIRDS");
+  await kim.button("Create collection").click();
+  await kim.text("There is already a collection with this name.").waitFor();
+  await kim.button("Cancel").click();
+
+  // A new file is in none yet, so all are shown. A reload keeps everything.
+  await kim.page.getByLabel("Name", { exact: true }).fill("Shed");
+  await kim.page.getByLabel("Fact", { exact: true }).fill("The shed is blue.");
+  await kim.button("Save fact").click();
+  await row(kim, "Shed").waitFor();
+  await row(kim, "Heron").waitFor();
+  await kim.reload();
+  await open(kim, "Garden");
+  await show(kim).selectOption({ label: "Pond birds (2)" });
+  await row(kim, "Shed").waitFor({ state: "detached" });
+
+  // Deleting it keeps its files, and someone who was looking at it sees all of them.
+  await look(sam);
+  await show(sam).selectOption({ label: "Pond birds (2)" });
+  await sam.pressTwice("Delete collection", "Delete it? Its files stay.");
+  await sam.text("Collection deleted. Its files are still here.").waitFor();
+  for (const name of ["Heron", "Gate", "Roses", "Shed"]) await row(sam, name).waitFor();
+  await eventually("the keyboard stays near", async () => await focused(sam) === "New collection");
+  await kim.button("Change collection").focus();
+  await look(kim);
+  await kim.text("This collection was deleted. All files are shown.").waitFor();
+  assert.equal(await focused(kim), "New collection");
+  await row(kim, "Shed").waitFor();
+  assert.equal((await sam.api("GET", "/files?project=" + id)).body.files.length, 4);
+
+  // Taken out of the project, nothing of a collection is left, also with its form open.
+  assert.equal((await sam.api("POST", `/projects/${id}/collections`, { name: "Winter plans" })).status, 200);
+  await look(kim);
+  await show(kim).selectOption({ label: "Winter plans (0)" });
+  await kim.text("Nothing is in this collection yet.").waitFor();
+  await kim.button("Change collection").click();
+  const kimID = (await projects(sam))[0].members.find((each) => each.name === "Kim").id;
+  assert.equal((await sam.api("DELETE", `/projects/${id}/members/${kimID}`)).status, 200);
+  await kim.button("Save collection").click();
+  await kim.text("Garden is no longer available to you.").waitFor();
+  await kim.newChatPage.waitFor();
+  assert.ok(!/garden|gate|heron|winter/i.test((await everything(kim))), "nothing is left");
+
+  // A small phone.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await look(sam);
+  await show(sam).selectOption({ label: "Winter plans (0)" });
+  await sam.button("Change collection").click();
+  assert.equal(await page.evaluate(() => { const node = document.querySelector(".scroll"); return node.scrollWidth - node.clientWidth; }), 0, "it fits");
+  assert.equal(home.provider.requests.length, 0, "nothing was sent to a provider");
+});

@@ -25,7 +25,7 @@ final class AccessTests: HomeTestCase {
 
         var name: String { "\(method.rawValue) \(path)" }
         func path(_ id: String) -> String {
-            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id)
+            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id)
         }
     }
 
@@ -70,6 +70,8 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .get, "/api/projects"), Route(.signedIn, .post, "/api/projects", ["name": "Added"]),
         Route(.signedIn, .patch, "/api/projects/:id", ["name": "Changed"]), Route(.signedIn, .delete, "/api/projects/:id"),
         Route(.signedIn, .put, "/api/projects/:id/settings", ["instructions": "Changed"]),
+        Route(.signedIn, .post, "/api/projects/:id/collections", ["name": "Added"]),
+        Route(.signedIn, .patch, "/api/projects/:id/collections/:collection", ["name": "Changed"]), Route(.signedIn, .delete, "/api/projects/:id/collections/:collection"),
         Route(.signedIn, .post, "/api/projects/:id/members", ["name": "Kim"]),
         Route(.signedIn, .put, "/api/projects/:id/members/:member", ["manager": false]), Route(.signedIn, .delete, "/api/projects/:id/members/:member"),
 
