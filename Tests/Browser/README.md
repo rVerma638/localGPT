@@ -24,7 +24,7 @@ WebKit here is not Safari itself. Check clicks that ask for confirmation, printi
 
 - [helper.js](helper.js) holds every shared step and selector in `Person`. When a label on the page changes, change it there.
 - `workflow(name, body)` gives a test a home of its own. At the end it fails if a page reported an error, if the provider's key reached a browser, or if the server printed a key, a password or a question.
-- Put `[hold]` in a question to keep its reply open until `home.provider.release()`. `[markdown]` returns hostile Markdown.
+- Put `[hold]` in a question to keep its reply open until `home.provider.release()`. `[markdown]` returns hostile Markdown. `[code]` starts a code block and is held inside it.
 - `home.server.kill()` is a crash. `home.server.start()` then opens the same data again.
 - A test marked `todo` runs but can't fail the suite. Remove the mark once its fix is in.
 - A script that runs by itself, such as [access.js](access.js), takes the setup link of an empty home, reads `BROWSER` and ends with an error code on failure. [scripts.test.js](scripts.test.js) runs every such script in this folder. Its lines that start with `note` or `result` appear in the output even when it passes. [chat.js](chat.js) ends with a `result` line: the browser's version, how many checks ran, the first that failed and where it stopped.
