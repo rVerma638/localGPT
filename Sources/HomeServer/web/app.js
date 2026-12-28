@@ -1502,7 +1502,7 @@ function closeCode(text) {
   return open ? text + (text.endsWith("\n") ? "" : "\n") + open : text;
 }
 
-const unfinished = { pending: "This reply was still arriving.", stopped: "This reply was stopped.", failed: "This reply isn’t complete." };
+const unfinished = { pending: "This reply was still arriving.", stopped: "This reply was stopped.", failed: "This reply isn’t complete.", held: "Home wrote this, not the AI." };
 const plainMarkdown = (text) => text.replace(/[\\`*_[\]<>#|~]/g, "\\$&");
 
 const exports = {
