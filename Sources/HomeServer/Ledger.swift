@@ -22,6 +22,10 @@ struct ModelUsage: Encodable, Equatable {
     let provider: String
     let model: String
     let usage: Usage
+    /// Nil when nobody entered a price, which is not the same as free.
+    var rate: Rate?
+    /// Nil without a price.
+    var cost: Cost?
 }
 
 /// Something worth looking back on, kept for a year. It holds names and settings, never messages, keys or links.
@@ -29,9 +33,10 @@ struct HomeEvent: Encodable, Equatable {
     enum Kind: String, Encodable {
         case setUp, signedIn, invited, linkMade, invitationCancelled, joined, passwordReplaced, passwordChanged
         case accessOff, accessOn, roleChanged, limitChanged, recoveryCodeMade, tookOver
-        case backupCodeShown, backupMade, restored
-        case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged
+        case backupCodeShown, backupMade, restored, backupKept, backupPlanChanged, backupPlanEnded
+        case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged, rateChanged, rateRemoved
         case sharedAdded, sharedChanged, sharedRemoved
+        case childRulesChanged
     }
 
     let at: Date
@@ -49,6 +54,8 @@ struct ReplyBill: Sendable {
     let reserve: @Sendable (_ bytes: Int, _ output: Int) throws -> Booking
     /// Replaces the estimate once the reply has ended.
     let settle: @Sendable (_ entry: Int, _ outcome: Outcome) -> Void
+    /// Asked once more when everything is saved and the request is about to leave. A reason means it isn't sent.
+    var refusal: @Sendable () -> String? = { nil }
 
     struct Booking: Equatable {
         let entry: Int
@@ -88,10 +95,14 @@ extension HomeStore {
     static let shortestReply = 256
 
     /// The check and the booking are one transaction, so messages sent at the same moment can't use the same tokens.
-    /// The longest reply is booked too, and the provider is asked not to write more than that.
-    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, now: Date = Date()) throws -> ReplyBill.Booking {
+    /// The longest reply is booked too, and the provider is asked not to write more than that. A task's own limit is
+    /// checked in the same transaction, and the reply is as long as both limits allow.
+    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, task: PromptTask? = nil,
+                 now clock: @autoclosure () -> Date = Date()) throws -> ReplyBill.Booking {
         try db.locked {
             try db.transaction {
+                // Read here, because waiting for the database can take us into the next month.
+                let now = clock()
                 let estimate = Self.tokens(inBytes: bytes)
                 var output = output
                 if let limit = try limit(of: person) {
@@ -99,10 +110,16 @@ extension HomeStore {
                     guard left >= min(output, Self.shortestReply) else { throw HomeError.monthlyLimit }
                     output = min(output, left)
                 }
+                if let task {
+                    guard let room = try task.budget.room(for: estimate, output: output, after: try used(byTask: task.id, of: person, now: now),
+                                                          at: try savedRate(of: ModelChoice(provider: provider.id, model: model))) else { throw HomeError.taskLimit }
+                    output = room
+                }
                 try db.execute("DELETE FROM usage WHERE at < ?", [.int(Int(now.timeIntervalSince1970) - 400 * 86_400)])
                 try db.execute("""
-                INSERT INTO usage(account_id, at, provider, model, input, output, held) VALUES (?, ?, ?, ?, ?, 0, ?)
-                """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate), .int(output)])
+                INSERT INTO usage(account_id, at, provider, model, input, output, held, provider_id, task_id) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate), .int(output),
+                      .text(provider.id.uuidString), .text(task?.id.uuidString ?? "")])
                 return .init(entry: try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0], output: output)
             }
         }
@@ -143,10 +160,16 @@ extension HomeStore {
     func usage(of person: UUID, now: Date = Date()) throws -> (used: Usage, limit: Int?, models: [ModelUsage]) {
         try db.locked {
             let models = try db.rows("""
-            SELECT provider, model, count(*), sum(input), sum(output), sum(max(held - output, 0)) FROM usage WHERE account_id = ? AND at >= ?
-            GROUP BY provider, model ORDER BY sum(input) + sum(output) DESC
+            SELECT u.provider, u.model, count(*), sum(u.input), sum(u.output), sum(max(u.held - u.output, 0)),
+                r.currency IS NOT NULL, coalesce(r.currency, ''), coalesce(r.input, ''), coalesce(r.output, ''), coalesce(r.source, '')
+            FROM usage u LEFT JOIN rate r ON r.provider_id = u.provider_id AND r.model = u.model
+            WHERE u.account_id = ? AND u.at >= ?
+            GROUP BY u.provider, u.model, u.provider_id ORDER BY sum(u.input) + sum(u.output) DESC
             """, [.text(person.uuidString), .int(Int(Self.month(of: now).timeIntervalSince1970))]) {
-                ModelUsage(provider: $0.text(0), model: $0.text(1), usage: Usage(messages: $0.int(2), input: $0.int(3), output: $0.int(4), held: $0.int(5)))
+                var found = ModelUsage(provider: $0.text(0), model: $0.text(1), usage: Usage(messages: $0.int(2), input: $0.int(3), output: $0.int(4), held: $0.int(5)),
+                                       rate: $0.int(6) == 1 ? Self.rate($0, from: 7) : nil)
+                found.cost = Cost.totals([found]).first
+                return found
             }
             return (models.reduce(Usage()) { $0 + $1.usage }, try limit(of: person), models)
         }

@@ -225,9 +225,12 @@ struct ProviderClient: Sendable {
     func read(_ body: AsyncThrowingStream<Data, Error>, _ receive: @Sendable (ReplyPiece) async throws -> Void) async throws -> String {
         var parser = EventParser()
         var ending: String?
+        var hasBytes = false, hasEvents = false
         do {
             reading: for try await chunk in body {
+                hasBytes = hasBytes || !chunk.isEmpty
                 for event in try parser.feed(chunk) {
+                    hasEvents = true
                     for piece in try pieces(event) {
                         if case .end(let note) = piece { ending = note } else { try await receive(piece) }
                     }
@@ -238,7 +241,10 @@ struct ProviderClient: Sendable {
             // The reply was already complete when the connection dropped.
         }
         try Task.checkCancellation()
-        guard let ending else { throw ProviderFailure.interrupted }
+        guard let ending else {
+            // It ended by itself without one event, so it wasn't a reply that broke off but something else entirely.
+            throw hasBytes && !hasEvents ? ProviderFailure.format : .interrupted
+        }
         return ending
     }
 
@@ -309,7 +315,11 @@ struct ProviderClient: Sendable {
     }
 
     private static func completions(_ object: [String: Any]) throws -> [ReplyPiece] {
-        if object["error"] is [String: Any] { throw ProviderFailure.named(in: object["error"]) ?? .unavailable }
+        if let error = object["error"] as? [String: Any] {
+            // Some servers put the status they would have sent in the code.
+            let status = (error["code"] as? Int).flatMap { (400..<600).contains($0) ? ProviderFailure(status: $0) : nil }
+            throw ProviderFailure.named(in: error) ?? status ?? .unavailable
+        }
         var pieces = usage(object["usage"], "prompt_tokens", "completion_tokens")
         guard let choice = (object["choices"] as? [[String: Any]])?.first else { return pieces }
         if let text = (choice["delta"] as? [String: Any])?["content"] as? String, !text.isEmpty {
