@@ -591,7 +591,7 @@ public final class HomeServer: Sendable {
             guard let (chosen, choice) = try self.usable(provider, model) else {
                 throw try self.unavailable(provider, model)
             }
-            let files = chat?.files ?? changed ?? []
+            let files = chat?.files ?? form.files ?? []
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             let instructions = ChatInstructions.forSend(text: ChatInstructions.joined(
                 home: try self.store.instructions(),
