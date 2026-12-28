@@ -10,7 +10,7 @@ const phone = { viewport: { width: 390, height: 780 } };
 const everything = (person) => person.page.evaluate(() => [document.title, document.body.innerText, ...[...document.querySelectorAll("input, textarea")].map((node) => node.value),
   ...Object.entries(sessionStorage).flat(), ...Object.entries(localStorage).flat()].join("\n"));
 
-function setting(name, body) {
+function setting(name, body, options) {
   workflow(name, async (home) => {
     const network = new Network();
     try {
@@ -19,7 +19,7 @@ function setting(name, body) {
       home.device = (name, options) => home.person(name, { ...network.browser, ...options });
       await body(home, network);
     } finally { network.stop(); }
-  }, { devices: true });
+  }, { devices: true, ...options });
 }
 
 /// Makes a link on the Mac.
@@ -191,6 +191,61 @@ setting("Signing out keeps a device, an admin can remove a lost one, and closing
   await kim.goTo("Your account");
   await kim.text("You haven’t added another device.").waitFor();
 });
+
+setting("What Home answers only on the Mac isn’t offered on another device", async (home, network) => {
+  const sam = await home.furnish();
+  await home.setAccess(sam, true);
+  // On the Mac there is a chat in a folder, and one in a project.
+  await sam.api("POST", "/projects", { name: "Garden" });
+  const [{ id: project }] = (await sam.api("GET", "/projects")).body, [{ providerID: provider, model }] = (await sam.api("GET", "/models")).body;
+  await sam.ask("Where do tomatoes grow?");
+  await sam.text("Hello from the stand-in.").waitFor();
+  const [{ id: chat }] = (await sam.api("GET", "/chats")).body;
+  assert.equal((await sam.api("PATCH", "/chats/" + chat, { folder: "Kitchen" })).status, 200);
+  assert.equal((await sam.api("POST", "/messages", { project, provider, model, text: "Which tomatoes need shade?" })).status, 200);
+
+  const tablet = await home.device("Sam"), refused = [];
+  tablet.page.on("response", (response) => { if (response.status() === 403) refused.push(response.url()); });
+  await add(tablet, await link(sam), "Tablet");
+  await tablet.newChatPage.waitFor();
+  await tablet.message.waitFor();
+  for (const name of ["Projects", "Templates", "Rename or remove the folder Kitchen"]) assert.equal(await tablet.button(name).isVisible(), false, name);
+  await tablet.page.getByText("Kitchen (1)").waitFor();
+  assert.equal(await tablet.button("Which tomatoes need shade?").count(), 0);
+
+  // A search says that there is more on the Mac.
+  await tablet.page.getByLabel("Search chats").fill("tomatoes");
+  await tablet.text("1 more chat in projects. Open it on the Mac where Home runs.").waitFor();
+  assert.equal(await tablet.page.getByRole("button", { name: /^Which tomatoes/ }).count(), 0);
+  await tablet.page.getByRole("button", { name: /^Where do tomatoes grow\?/ }).click();
+  await tablet.text("Hello from the stand-in.").waitFor();
+
+  // Every page opens, also after a look at what changed, and none of them asks for something it can't have.
+  for (const [name, on, off] of [["Files and facts", "Yours", "Choose facts that go with every question"], ["Digests", "Your digests", "Scheduled questions"], ["Usage and activity", "Prices"], ["People", "Sam (you)"], ["Your account", "Your devices"]]) {
+    await tablet.goTo(name);
+    await tablet.heading(on).waitFor();
+    if (off) assert.equal(await tablet.page.getByText(off).count(), 0, off);
+    await look(tablet);
+  }
+  await tablet.goTo("New chat");
+  await tablet.ask("Still fine here?");
+  await tablet.text("Hello from the stand-in.").waitFor();
+  assert.deepEqual(refused, []);
+  // The Mac offers all of it as before.
+  await look(sam);
+  await sam.goTo("New chat");
+  for (const name of ["Projects", "Templates", "Rename or remove the folder Kitchen"]) await sam.button(name).waitFor();
+}, { tasks: true });
+
+setting("A child’s account opens without any devices", async (home) => {
+  const sam = await home.furnish(), child = await home.person("Robin");
+  await home.setAccess(sam, true);
+  const { body: { link: code } } = await sam.api("POST", "/admin/people", { name: "Robin", role: "child" });
+  await child.join(`${home.server.origin}/#join=${code}`);
+  await child.goTo("Your account");
+  await child.button("Sign out other browsers").waitFor();
+  assert.equal(await child.page.getByRole("main").getByText(/device/i).count(), 0);
+}, { children: true });
 
 workflow("Where Home lets no other devices in, nothing about them is shown", async (home) => {
   const sam = await home.furnish();

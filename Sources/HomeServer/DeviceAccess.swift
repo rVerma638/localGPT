@@ -231,7 +231,8 @@ final class DeviceAccess: @unchecked Sendable {
         "GET /api/admin/people", "POST /api/admin/people", "PATCH /api/admin/people/:id", "POST /api/admin/people/:id/link",
         "DELETE /api/admin/people/:id", "PUT /api/admin/people/:id/limit", "GET /api/admin/usage", "GET /api/admin/activity",
         "GET /api/admin/providers", "POST /api/admin/providers/:id/refresh", "POST /api/admin/providers/:id/test",
-        "PUT /api/admin/providers/:id/models", "GET /api/admin/instructions", "PUT /api/admin/instructions"
+        "PUT /api/admin/providers/:id/models", "GET /api/admin/rates", "PUT /api/admin/providers/:id/rates",
+        "GET /api/demo", "GET /api/admin/instructions", "PUT /api/admin/instructions"
     ]
     /// These work before a device is enrolled. The page and its state hold nothing private.
     private static let open: Set<String> = ["GET /", "GET /app.js", "GET /style.css", "GET /api/state", "POST /api/devices"]
@@ -248,14 +249,14 @@ final class DeviceAccess: @unchecked Sendable {
 
     /// Decides about a request from the private network. Returns its headers as the rest of the server should see them, and
     /// the device. The server never learns the browser's own token, only the one bound to the device.
-    func admit(_ method: HTTPRequest.Method, _ path: String, _ headers: HTTPFields, isActive: (UUID) throws -> Bool) throws -> (HTTPFields, Caller?) {
+    func admit(_ method: HTTPRequest.Method, _ path: String, _ headers: HTTPFields, canUseDevices: (UUID) throws -> Bool) throws -> (HTTPFields, Caller?) {
         guard let address = Self.listed(method, path) else { throw HomeError.macOnly }
         var headers = headers
         let token = headers[.authorization], secret = headers[Self.deviceHeader]
         headers[.authorization] = nil
         headers[Self.deviceHeader] = nil
-        // A device goes when its person's access does. This also covers an interruption between the two.
-        guard let secret, secret.utf8.count <= 100, let (caller, person) = try caller(secret), try isActive(person) else {
+        // A device goes when its person's access does, or when they become a child. This also covers an interruption between the two.
+        guard let secret, secret.utf8.count <= 100, let (caller, person) = try caller(secret), try canUseDevices(person) else {
             guard Self.open.contains(address) else { throw HomeError.device }
             return (headers, nil)
         }

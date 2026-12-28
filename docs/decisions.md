@@ -2,6 +2,276 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 040 · Children's accounts and their rules
+
+**27 December 2026 · [#49](https://github.com/rVerma638/localGPT/issues/49), on a branch.** Replaces the note about children in ADR 015. The rules themselves are in [children.md](children.md). Child accounts stay turned off in every app.
+
+- **Defaults, not locks.** The owner decided that parents can change every control. Each child starts with the defaults and has rules of their own.
+- **Parents are the owner and admins,** the people who already manage accounts. A child account belongs to all of them, so there is no separate link between a parent and a child.
+- **Closed unless listed.** A child is refused everywhere except at the few addresses that `ChildTests` lists. A new address refuses children without anyone thinking of it.
+- **Read anew at each request,** so a change counts at once.
+- **A setting that an earlier build didn't know gets its default.** A page changes only the settings it names, so an older page can't reset a newer one.
+- **The child sees only what concerns them.** The birthday, and later the topics, are for parents.
+- **An adult can be made a child account by the owner.** Replies in progress stop, and files, projects and schedules are kept but closed.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/rules` | anyone signed in | `{rules: {deletesChats}}`, empty for adults |
+| `GET /api/admin/people/:id/rules` | parents | `{id, name, rules, defaults, age}` |
+| `PATCH /api/admin/people/:id/rules` | parents | any of `{born: {year, month, day}, deletesChats}`. `born: {}` takes the birthday away |
+
+`GET /api/admin/people` says `canInviteChildren`. An invitation takes `role: "child"` when it is true. Rules are kept as a setting, so the database version stays.
+
+## ADR 036 · Pausing, cancelling and trying again
+
+**26 December 2026 · [#40](https://github.com/rVerma638/localGPT/issues/40), on a branch.** Adds to ADR 026 to 029. Scheduled questions stay turned off in every build.
+
+- **Pause and resume** are the switch that a task already has. Resuming starts with the next slot from now. A pause also keeps a run back that hasn't been sent yet. An answer that has begun goes on until it is cancelled.
+- **Cancel** ends one run and leaves the task on. Before sending, nothing is sent. After that the reply is stopped, and the provider may still charge.
+- **How a run ended is written once,** as `outcome`: `sent`, `blocked`, `cancelled`, `missed` or `unknown`. A second click or a late answer changes nothing. For a sent run, its chat says how the answer went.
+- **Home never tries again by itself.** Only a person does. `retry` says `safe` when nothing was sent, or `mayRepeat` when the provider may have the question already. The second needs `acceptRepeat`, so the page has to say so first.
+- **Trying again makes a new run** that sends right away, with the same approval, model, limit and file checks as any other. The old one stays in the list as it was. It can be tried again only once, so more clicks do nothing. If the new one is blocked, that one can be tried in turn.
+- A paused or removed task can't be tried again. When three replies are already in progress, the request is refused and nothing is used up.
+
+| Address | Body |
+|---|---|
+| `POST /api/task-runs/:id/cancel` | |
+| `POST /api/task-runs/:id/retry` | `{acceptRepeat}` |
+
+Both answer like `GET /api/tasks`, whose runs now also have `outcome`, `retry`, `retryOf`, `retriedBy` and `canCancel`. After a lost connection, the page can ask for the list again, or send the same request again.
+
+home.v1.db moves to version 14, one way.
+
+## ADR 037 · Importing localGPT.app's data
+
+**26 December 2026 · [#48](https://github.com/rVerma638/localGPT/issues/48), on a branch.** Completes the first part of ADR 022. No one can start it yet: neither app names a source, so only tests with invented data reach it. The real app still needs a way to get the owner's permission.
+
+- **Into the owner's own account,** by the owner alone. Nobody else sees what comes in.
+- **Chosen by the owner.** Chats, files, facts and digests can be picked one by one, and all come by default. The files of a chosen chat or digest come along.
+- **Running it again adds nothing twice.** Each thing gets an ID worked out from its old one and the person. What is there is left as it is, also when it was renamed or corrected in Home. The rules for "the same" are those of the preview. Something deleted in Home comes back unless it is left out.
+- **An interruption is completed by the next run.** Files, chats and the rest are in three databases, so they can't be saved in one step. Each one is saved whole, files first.
+- **Citations keep their place,** because each file brings the passages it was split into. Every copied file is compared with the original.
+- **Dates.** The app kept none for its chats. They stand together, in their order, at the time it last saved.
+- **Providers.** A chat goes to Home's OpenAI or NVIDIA provider. Without one it can only be read. Adding the provider and importing again settles that. Keys never come along.
+- **Unanswered questions** are kept, marked as such and never sent.
+- **Schedules arrive paused and stay so,** because localGPT.app may still run them. Turning one on is refused until the handoff ([#52](https://github.com/rVerma638/localGPT/issues/52)). Stopped ones stay stopped.
+- **Shared instructions only when asked for,** because they apply to everyone.
+- **No room.** If the files don't fit, nothing is added. Digests, schedules and results beyond Home's limits are left out and counted, older ones first.
+
+`POST /api/migration/contents` lists what can be chosen, with titles. `POST /api/migration/import` takes `{chats?, files?, facts?, digests?, schedules?, instructions?}`, the first four as lists of IDs, and answers `{parts: [{kind, chosen, added, present, left}], unmatched, instructions}`. There is no undo, so the page should offer a backup first. No database version changes.
+
+## ADR 035 · Personal memory
+
+**26 December 2026 · [#35](https://github.com/rVerma638/localGPT/issues/35), on a branch.** Adds to ADR 033. It changes one rule of the facts: until now they were sent only when chosen for a chat.
+
+- **Off until a person turns it on,** each for themselves.
+- **Only facts that a person agreed to.** Writing a fact doesn't make it memory, and no model can add one. Each person agrees to a fact by its exact words, and the page sends back the fingerprint it showed.
+- **A fact counts where it was written.** One's own go with every question that this person asks in a chat. A project's go only with questions in that project, and only for those who agreed to it. Facts shared with the whole home can't be remembered yet.
+- **Corrections count from the next question.** Whoever corrects a fact agrees to the new words with it. For everyone else in the project it is `changed`, and isn't sent until they agree again.
+- **Forgetting** takes the yes back or deletes the fact. The next question goes without it. A reply that already repeated it stays in its chat and is sent with that chat's later questions, so delete that chat as well to be sure.
+- **What is shown is what is sent.** `GET /api/memory` and the question use the same list, up to 8 KB. A fact that no longer fits is marked `noRoom`. The facts go before the question, are called information and not instructions, and aren't saved with the chat.
+- **Not for scheduled questions, digests or the demo.** Approval of a scheduled question covers its exact words (ADR 029).
+
+Facts add to the tokens of every question and so count towards the person's limit.
+
+| Address | Body |
+|---|---|
+| `GET /api/memory`, with `?project=<id>` for a project's as well | |
+| `PUT /api/memory` | `{on}` |
+| `PUT /api/memory/facts/:id` | `{remember, fingerprint}`, the fingerprint only for a yes |
+
+Each answers `{on, facts: [{id, title, text, fingerprint, project, state}]}`. 409 means that the fact has changed since the page showed it. Memory is kept as a setting, so the database version stays.
+
+## ADR 034 · Instructions and models for projects
+
+**26 December 2026 · [#29](https://github.com/rVerma638/localGPT/issues/29), on a branch.** Adds to ADR 033.
+
+- **Instructions add up, and the home's win.** The home's come first, then the project's, with a line saying that the home's count where the two disagree. That line guides the model and can't force it, so nothing that protects someone may depend on it. People have no instructions of their own yet.
+- **Only in their project.** They are read each time a question is sent, from the project that the chat belongs to. A change counts from the next question. Ordinary chats, other projects and scheduled questions never get them, and they go when the project is deleted.
+- **Managers write them and every member can read them,** so nobody is steered by words they can't see.
+- **A project can suggest a model.** A new chat there offers it first. Without one, the person's own last choice comes first.
+- **A suggestion is never a choice.** Every new chat still has to name its model. If the suggested one is turned off or removed, it is shown as such, and the person's own doesn't quietly take its place.
+
+`PUT /api/projects/:id/settings` with `{instructions, model?: {provider, model}}` replaces both, for managers. Projects now also have `settings` with the same fields. `GET /api/models?project=<id>` marks the model to offer first with `preferred`, and `available` is false when it can't be used. They are kept as a setting, so the database version stays.
+
+## ADR 033 · Projects
+
+**26 December 2026 · [#28](https://github.com/rVerma638/localGPT/issues/28), on a branch.** Projects are shared places for a few people of the home, with files and facts of their own. The pages come with [#30](https://github.com/rVerma638/localGPT/issues/30).
+
+- **Only its people see it.** To everyone else a project answers as if it didn't exist, the owner and admins included. Its name appears in no admin page.
+- **Two kinds of people.** A manager can rename or delete the project and choose who is in it. Every member can add, correct and remove its files and facts. Whoever makes a project manages it, and somebody always has to. If the only manager's access is off, an admin has to turn it on again before the people can change.
+- **People are added by their exact name.** They must have joined the home. Children can't be in a project until their rules are decided ([#49](https://github.com/rVerma638/localGPT/issues/49)).
+- **Files stay in their project.** A project's chat can use its files, the person's own and the ones shared with the home. No other chat, project, digest or scheduled question can use a project's files. Each project has its own encrypted library file with its own key.
+- **Chats stay private to each person,** also from others in the project. A chat keeps the project it started in.
+- **Removal counts at once.** It is saved first, then that person's replies in the project are stopped. Membership is read again for each request, once an upload has arrived, before each reply is sent and while one is streamed. Their chats in the project are hidden and kept, and come back if they do. A provider may already have received a question.
+- **Deleting a project removes its files for good.** People in it keep their own chats as ordinary ones. Someone removed earlier doesn't get theirs back. Older backups still hold the files.
+
+Which chat belongs to which project is kept in home.v1.db, beside the membership, so one read decides both. That database moves to version 13, one way. Backups include every project.
+
+### Addresses
+
+All need a signed-in person and, except for collections, answer with that person's projects: `[{id, name, members: [{id, name, manager}]}]`.
+
+| Address | Body | Who |
+|---|---|---|
+| `GET /api/projects` | | everyone, their own |
+| `POST /api/projects` | `{name}` | everyone but children |
+| `PATCH /api/projects/:id` | `{name}` | managers |
+| `DELETE /api/projects/:id` | | managers |
+| `POST /api/projects/:id/collections` | `{name, files?}` | members, answers with the project's files |
+| `PATCH /api/projects/:id/collections/:collection` | `{name?, add?, remove?}` | the same |
+| `DELETE /api/projects/:id/collections/:collection` | | the same |
+| `POST /api/projects/:id/members` | `{name, manager?}` | managers |
+| `PUT /api/projects/:id/members/:member` | `{manager}` | managers |
+| `DELETE /api/projects/:id/members/:member` | | managers, or oneself to leave |
+
+404 means that the project or person isn't there for this person. 403 means that only a manager can do it. 409 means that nobody would manage the project, the person is already in it, or a collection has that name.
+
+The other addresses take the project's `id`:
+
+- `POST /api/messages` with `project` starts a chat there. Later messages need only `chat`. A chat in a project has `project` in lists and answers.
+- `GET` and `POST /api/files?project=<id>`, and `project` in `POST /api/facts` and `POST /api/files/search`. Without it, project files are left out. A project's file has `project` beside `entry` and `shared`.
+- `/api/files/:id` and `/api/facts/:id` work without it.
+
+### On the page
+
+**Added for [#30](https://github.com/rVerma638/localGPT/issues/30), on a branch.**
+
+- **One place decides what is in view.** The menu shows the project someone is in. The chat list, new chats, file choices and search all follow it. Opening a chat goes to its project. A reload comes back to it.
+- **Search stays in the project.** `filter.project` in `POST /api/chats/search` limits it, and answers 404 to anyone who isn't in the project. Outside a project, search covers all of a person's chats and names the project of each.
+- **Removal clears the page.** The page asks for its projects every ten seconds, when its window is used again, and when the server refuses something in a project or a reply there breaks off. Then the open chat, project page, file, results and unsent text of that project go. Until it asks, what was already on the screen stays there.
+- **Names stay out of the browser's history.** The tab says "Files, people and settings" instead of the project's name.
+- **A folder name is the person's own,** so renaming a folder reaches chats with that folder in all their projects, and the page says so. Chats hidden by a removal keep theirs.
+
+### Collections
+
+**Added for [#32](https://github.com/rVerma638/localGPT/issues/32), on a branch.**
+
+- **A collection is a name and a list of files,** for sorting only. Who may read a file never depends on it. A file can be in several, or in none.
+- **Everyone in the project may sort,** as everyone may add and remove files. Managers have no extra say here.
+- **A change says what to add and what to remove,** not the whole list, so two people can sort at the same time.
+- **Deleting a collection keeps its files.** Removing a file takes it out of its collections, and correcting a fact doesn't.
+- **They are one entry per project in the settings of home.v1.db,** so the database version stays 13 and backups include them. The alternative was a table in each project's own file. That would need a new version of that file, for lists of at most 50 collections and 2,000 files.
+- **Not part of it:** collections outside projects, and choosing a whole collection for a question. Files can still be chosen one by one.
+
+## ADR 029 · Approval for tasks
+
+**26 December 2026 · [#50](https://github.com/rVerma638/localGPT/issues/50), on a branch.** Completes the conditions in ADR 026. Tasks still stay turned off in every build, until the owner decides to turn them on and the page can show them.
+
+- **No yes, no sending.** A new task isn't approved. Its person approves it separately, for 1 to 90 days, and can take that back at any time. Nobody else can, the owner included.
+- **A yes covers one exact task:** its question, provider, model, files with their contents, times, missed-run choice and limits. If any of that changes, the yes no longer counts. Its name isn't part of it.
+- **The page sends back what it showed.** The list gives each task a `scope`, and approving needs the same one. Someone can't approve a version they didn't see.
+- **Checked last.** Access, the task, its model, the approval and the limits are read again right before each run is sent. A yes replaces none of the other checks.
+- **By the clock at that moment.** Earlier tasks or a backup can hold up a run. So its approval and its month follow the time it is sent, not the time it was due, and the approval is checked once more when the request leaves. A run held up past its missed-run choice isn't sent.
+- **A run without a yes is skipped and says why.** The task stays on, so approving is all it takes.
+- **A restored home has no approvals.**
+
+The home's shared instructions are sent with every question and aren't part of the approval. An admin can change them.
+
+home.v1.db moves to version 12, one way.
+
+## ADR 048 · New results
+
+**26 December 2026 · [#47](https://github.com/rVerma638/localGPT/issues/47), on a branch.** Notices stay inside Home. Nothing goes to the Mac's or a phone's notification center, where others could read it.
+
+- **New means made by Home itself and not opened yet.** That is a scheduled digest, or a scheduled question that is over, whether it worked or not. What someone did themselves isn't news: a digest run by hand, and a question they stopped, cancelled or tried again.
+- **Opening it marks it,** and so does opening its chat from anywhere, or reading that chat while the answer finishes. Seeing it in a list doesn't.
+- **What was opened is kept in the person's own chat file,** so it holds in every browser, after a restart and in a backup, and nobody else can tell. A notice holds a name and a time, and none of the result.
+- **Results from before the upgrade don't count as new.**
+- **An open page looks every ten seconds,** and not while it is in the background. The count is on Digests, and on the menu button of a phone.
+
+Chat files move to version 6, one way. home.v1.db keeps its version.
+
+## ADR 047 · What became of a scheduled question
+
+**26 December 2026 · [#38](https://github.com/rVerma638/localGPT/issues/38), on a branch.** Shows the tasks of ADR 026 to 029 on the Digests page, beside digest results. Tasks stay turned off, so neither app shows any of it yet.
+
+- **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), cancelled (taken back before it was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
+- **The reason is always Home's own sentence.** It is the one saved with the run, or the note under its reply. Neither holds a provider's words.
+- **A run's time is said in the time zone of its question or digest schedule,** as the schedule itself says it, so both lists, the New list and every link name the same time ([#134](https://github.com/rVerma638/localGPT/issues/134)). The zone is named when the browser is in another one. It isn't kept with the run. When the question or schedule is removed, the time is the browser's, with the name of that zone.
+- **The source is the provider, the model and the names of the chosen files,** with a count of files that are gone. It comes from the run's chat, or from its task when nothing was sent. When both are gone, it is left out.
+- **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
+- **A question without a valid approval says so,** because its runs are skipped. There is no form for a new question and no button to approve one yet. Both belong with the decision to turn tasks on.
+
+Only the test server can turn tasks on. The way to do so is visible inside this package only, and both apps use another one that can't.
+
+## ADR 028 · Limits for tasks
+
+**26 December 2026 · [#43](https://github.com/rVerma638/localGPT/issues/43), on a branch.** Adds to ADR 017 and ADR 026. Tasks stay turned off until approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) is connected.
+
+- **Every task has a limit in tokens for a calendar month.** It can also have one in money. There is no task without a limit.
+- **One check for both limits.** The task's and the person's are read and booked in one transaction, right before sending. The provider is asked for no longer a reply than both allow, and nothing is sent when that is too short to be an answer.
+- **An unknown cost is not zero.** A limit in money needs a price for the model in the same currency. Without one, the task can't be made, or stops at its next run and says so. A limit in tokens alone needs no price, and the page is told that the cost is unknown.
+- **A reply that broke off keeps its booking,** as in ADR 017, for the task as well.
+- **Reaching a limit skips the run** and leaves the task on, because a new month settles it.
+
+The limits are estimates before sending. The question's size is estimated from its length, so the provider's count can be higher by that difference. A new price also applies to what was used earlier in the month. Someone can remove a task and make it again, which starts its own limit again but not the person's.
+
+home.v1.db moves to version 11, one way. A task from version 10 may use nothing until it is made again.
+
+## ADR 027 · Custom times for tasks
+
+**26 December 2026 · [#36](https://github.com/rVerma638/localGPT/issues/36), on a branch.** Extends the times in ADR 026. Tasks are still turned off. Digests and localGPT.app keep once, daily and weekly as they were.
+
+- **Four rules.** Once, daily, chosen weekdays every one to eight weeks, and a day of the month. A month without that day uses its last one. Every second week counts from the week of the next possible run, and weeks start on Monday.
+- **One slot a day at most,** in the time zone the task was made in, whatever zone the Mac is in. When clocks go forward over a time, the run moves to the next time there is. When a time comes twice, only the first counts.
+- **A missed run is a choice.** Run on time only (two minutes allowed), run up to an hour late (the default, as for digests), or run the latest one whenever Home is back. Many missed runs never become many questions.
+- **Missed runs are shown.** Slots that are too old get one entry together, with how many there were. Nothing is sent for them.
+- **A preview uses the same code as the scheduler.** `POST /api/tasks/preview` returns the next five dates and saves nothing.
+
+There is no new database version, because version 10 has not left its branch.
+
+## ADR 026 · Scheduled questions
+
+**26 December 2026 · [#34](https://github.com/rVerma638/localGPT/issues/34), on a branch and turned off.** Adds to digests (ADR 019), which stay as they are and still send nothing.
+
+- **Off in every build.** A run can cost money while nobody watches. The app has no switch for it until spending limits for tasks ([#43](https://github.com/rVerma638/localGPT/issues/43)) and approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) are connected. Tests turn it on in code, against a made-up provider.
+- **Fixed when it is made.** A task keeps its words, files, provider and model. There is no editing. Another choice is another task.
+- **The model must have answered here,** when the task is made and again right before each run. If it is off, removed, untried with the current key or didn't work last time, the run is blocked, the task stops and says why. No other model is tried.
+- **A slot is used up before anything is sent.** A crash can lose a run, but never send it twice. A run that was being sent when Home stopped says that the provider may have received it.
+- **A run becomes a chat.** It goes through the same path as a message, so limits, usage, stopping and errors work the same, and only its person can read it.
+- **What stops a task and what doesn't.** Something a person has to settle stops it: the model, or a file that is gone. A monthly limit skips the run and leaves the task on. With three replies already in progress the run waits for up to an hour. Someone whose access is off has no runs, and no slot is used.
+- **Its times** are in ADR 027. A restored home starts with tasks paused.
+
+home.v1.db moves to version 10, one way.
+
+## ADR 025 · Automatic backups
+
+**26 December 2026 · [#57](https://github.com/rVerma638/localGPT/issues/57), on a branch, pending checks on the owner's Mac.** Adds to the backups in ADR 017, with the same file and the same code.
+
+- **Off until the owner sets it.** The owner names a folder that exists, daily or weekly, and how many to keep, from 1 to 60. It needs a backup code first. Home never makes the folder, so a disk that isn't connected gives an error instead of a copy in the wrong place.
+- **Checked before it counts.** The file is written under a temporary name, then read back and prepared for a restore in full, with the same code a new Mac runs. Only then does it get its name, and only after that are the oldest removed. If any step fails, the file goes and the earlier ones stay.
+- **Home deletes only its own.** It keeps a list of what it made, with the SHA-256 of each. Before it removes one, it reads the whole file and compares. A file that is something else now is left alone and forgotten, and one that can't be read is left alone and tried again after the next backup. The settings and the file are checked once more at the moment of deleting. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
+- **A crash at any point** leaves the earlier backups whole. The next run tidies up.
+- **Failures are shown to the owner** in our own words and tried again after an hour. The activity log says that a backup was made, without its folder.
+- **Settings that change meanwhile win.** A new owner, a new code or other settings make a backup in progress worthless, so it is thrown away. Taking over ends automatic backups, because the earlier owner chose the folder. A restored home starts with them off, so two Macs never tidy the same folder.
+- **Not covered.** A set time of day, folders that need macOS to give permission, checking older backups again, and warning anyone but the owner. A folder on the same disk is allowed and marked, but doesn't protect against losing that disk. After a new code, older files still need the older code.
+
+The settings are stored as before, so the database version stays the same.
+
+## ADR 024 · Estimated cost
+
+**26 December 2026 · [#26](https://github.com/rVerma638/localGPT/issues/26), on a branch, pending checks on the owner's Mac.** Adds to the limits in ADR 017, which still count tokens.
+
+- **Prices are typed in.** Providers' lists don't give them, and a built-in table would go out of date unseen. An admin enters a currency, a price per million tokens read and written, and where the price comes from. Home keeps the date.
+- **Optional.** Without a price, usage reads in tokens as before. A missing price is shown as missing and never as zero, and the report counts the messages it left out. Zero can be entered, such as for a model on this Mac.
+- **An estimate.** This month's tokens times the price entered now, so a changed price changes the whole month. Amounts are exact decimals, sent as text. Different currencies are never added up.
+- **Unfinished replies give a range:** what arrived, and the most that could have been written.
+- **A price belongs to a provider and model, not to a name.** Usage now keeps the provider's ID. Earlier entries get the provider with that name, unless two share it. A removed provider's prices stay, so its last month still adds up.
+- **Only admins see costs,** by person and model. The report holds no messages or keys.
+- **Not covered.** Discounts, cached input, tiers, taxes and fees that aren't per token, limits in money, and earlier months. home.v1.db moves to version 9, one way.
+
+## ADR 023 · The offline demo in Home
+
+**26 December 2026 · [#20](https://github.com/rVerma638/localGPT/issues/20), on a branch, pending checks on the owner's Mac.**
+
+- **Not a provider.** The demo has no address, key or settings, and its replies are written by code that can't make a request. Anyone who can chat can use it without a key, a connection or a model that is turned on.
+- **Chosen, never chosen for someone.** It stays out of the list of models, which the page picks from, and can't be kept as a preferred model. A missing model or a failed provider gives the same error as before.
+- **Labelled in the data.** Each reply says in its text and in the note below it that it is a demo and not an AI answer, so an old page, a copy or an export says so too. The chat's model reads as Offline demo.
+- **Otherwise a chat.** It arrives in pieces and can be stopped, reopened, continued and backed up like any other. It keeps to the demo, as every chat keeps its model.
+- **Not counted.** It uses no tokens, so it adds nothing to usage and works when a limit is reached.
+- **Not covered.** Questions about files. A page has to offer the demo before people can start one.
+
 ## ADR 021 · Provider status and model tests
 
 A provider's list shows neither that a key works nor that a model can chat. Home therefore keeps three facts apart, and shows each in plain words.
@@ -13,17 +283,68 @@ A provider's list shows neither that a key works nor that a model can chat. Home
 - **Errors:** a provider's status and fixed error codes choose one of our own messages. Its words are dropped, because they can repeat a key or a question. A wait in seconds is passed on when the provider gives one.
 - **Choice of model:** each person's last pick is kept on the server for their account. If it failed last time, the page selects another and says so. If it was turned off or removed, the page says so and selects nothing until the person chooses. A chat never changes its model.
 
+**26 December 2026 · Added for [#25](https://github.com/rVerma638/localGPT/issues/25):**
+
+- **One word per model.** The server says for each choice and each chat whether the model is working, unknown, unavailable, unsupported, off or removed. A model that is only listed is unknown.
+- **Another list forgets nothing.** What a listed model did here is kept when the list is updated, also for a model that is turned off. A model that is off and leaves the list goes, and starts afresh if it returns.
+- **An answer in another form** than a chat reply, such as an embedding, now counts as unsupported in a test. A connection that broke still shows nothing.
+
 Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
+
+## ADR 022 · Reading localGPT.app's data
+
+**26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.
+
+- **The caller names the folder and the key.** The reader never looks for the real folder, never asks the Keychain and never reads provider keys, which people enter again in Home.
+- **The original isn't touched.** Opening a database can write to it, so the library is opened from an encrypted copy in another folder, which is removed afterwards. The folder is compared before and after reading, and a change in between stops the reading.
+- **Versions.** Each version that added something renamed the field that holds the model, so earlier versions stop there. The reader knows all seven names. An unknown field, message kind, file version or library version means later data, and nothing is read.
+
+| In localGPT.app | Versions | Becomes in Home |
+|---|---|---|
+| Chats with OpenAI, NVIDIA or the demo | All | A person's chats, in the same order. The app kept no dates. Home must match the service and model to a provider. |
+| A question without an answer | All | Kept as unanswered and never sent |
+| Texts and facts in the history | `defaultModel` to `referenceModel` | Private files and facts |
+| Files and facts in library.v1.db | `libraryModel` | Private files and facts, with their original bytes |
+| Weekly schedule | `scheduleModel` | A digest and a paused schedule |
+| Digests, schedules, earlier schedules | From `actionModel` | Digests and paused schedules |
+| Results | From `scheduleModel` | Results in Activity, as places in the texts |
+| Shared instructions | From `instructionsModel` | For the owner to accept, because they apply to everyone |
+| Provider keys, unfinished replies | All | Not moved. A waiting reply is reported, so the app can save it first. |
+
+- **What is missing is counted, not named.** Messages about gone files or unreadable results hold only numbers, so they can be shown and logged.
+- **Preview (#45).** The owner can see counts, duplicates, what can't move, where it would go and ways back, on the Backup page. It reads both sides and changes neither. The answer holds only counts and fixed words. No request can name a folder or a key: they come from whoever starts the server, and neither app passes them yet, so only the tests show it. Something is a duplicate when the same person already has the same text, or when it is in localGPT.app twice.
+- **Not covered.** The import (#48) and handing over schedules (#52).
 
 ## ADR 020 · Everyday chat in Home
 
 **25 December 2026 · On a branch stacked on step 6, pending checks on the owner's Mac.**
 
 - **Chats can be renamed, pinned, archived and restored.** These live in each person's own encrypted chat file. An archived chat can be read and searched, and the server refuses new messages until it is restored.
+- **Folders are names on chats.** Each person sorts their own chats, and a folder lasts as long as a chat is in it. Removing one keeps its chats. Pinned chats are the favorites, and archived ones keep their folder for when they are restored. Chat files move to version 4 for this, one way. home.v1.db keeps its version, so a build from before this opens the home and refuses each person's chats without changing them.
+- **Prompt templates belong to one person.** They are kept in that person's chat file, which moves to version 5, one way. Using one only fills the message box. It reaches a provider when the person sends the message.
 - **Search reads the person's file directly.** It opens no one else's and keeps no index, so there is no second copy of the text. Revisit this if a large history makes it slow.
 - **Unsent text stays in the browser tab.** It is kept in session storage with the open chat's ID, marked with the person, so a reload brings both back. It is not encrypted. It goes when the session ends in that tab, and it is never sent to the server before Send. Another tab doesn't see it.
 - **Nothing is sent again by itself.** After a failed or stopped reply a person can send the question again, edit it or ask in a new chat. When the page can't tell whether the reply finished, it offers only to check.
 - **Versions.** Chat files move to version 3 and home.v1.db to version 7, one way. Nothing changes in home.v1.db itself, so an earlier build stops at once instead of failing at the chats.
+
+## ADR 030 · Text extraction measured on made-up files
+
+**Accepted for issue #33, 26 December 2026.** `CitationCorpus` holds made-up text files and PDFs whose facts sit at known lines and pages. `CitationTests` asks about each fact through Home's API and opens the first passage found. It passes only if that passage holds the fact, names its line or page, and opens at the same words. Only what this measured was changed.
+
+| Problem | Files | Before | Now |
+|---|---|---|---|
+| Form feeds and Unicode separators counted as line ends | `printed.txt`, `separators.txt` | Line 41 cited as 43, line 88 as 91 | Lines end at LF, CR or CR LF, as in editors |
+| Joined letters such as ﬁ and ﬃ | `ligatures.txt`, `ligature-names.pdf`, `ligature-map.pdf` | Nothing found. In the PDFs only the joined ffi failed | A search also tries the joined spelling |
+| Invisible hyphens inside words | `soft-hyphens.txt` | Nothing found | Left out of passages |
+| Words divided over two lines | `hyphenated.txt`, `hyphenated.pdf` | Nothing found | A search also tries each division, for the first 16 words |
+| Text typed into a form field | `form.pdf` | Nothing found | Added at the end of its page's text. Password and hidden fields are left out |
+| Languages without spaces | `chinese.txt` | Nothing found | Unchanged, a known gap. Words are found only whole, between spaces |
+
+Already right before: the three kinds of line end, files over 64 KB, very long lines, byte order marks, separate accents, and PDFs with empty pages, turned pages, columns, spaces made by moving, or a hidden text layer.
+
+A text saved by an earlier build keeps its old line numbers, so its citations still open at the same words. Passages without invisible hyphens and with form fields apply to files added from now on. Add an older file again to get them.
+
+`gap` in the corpus marks a known failure, and its test fails once the gap is closed. Revisit for languages without spaces, which need another way to split words in the index. PDFs can only be measured on a Mac.
 
 ## ADR 019 · Digests and schedules in Home
 
@@ -32,6 +353,8 @@ Status and choices are stored as settings, so the database version stays the sam
 - **The same digests.** A digest covers up to four texts and picks out open checklist items, or first lines, with the rules from localGPT.app. The server makes it and sends nothing to a provider. Each person sees only their own.
 - **Several schedules.** localGPT.app allows one active schedule. In Home each person can have up to 20, once, daily or weekly, in the time zone of the browser that made them.
 - **One run per slot.** The result and the schedule's place are saved in one transaction, and only if the schedule hasn't moved meanwhile. A stop or crash at any point leaves a run either finished once or still to do. The lock from ADR 016 allows one server per data folder.
+- **Checked again before saving** ([#17](https://github.com/rVerma638/localGPT/issues/17)). Reading takes time, so the save also requires that the person still has access, that the schedule wasn't stopped or started again, and that the digest and its texts are as they were. Otherwise nothing is saved. A slot that is still wanted runs on the next round. A run by hand gets the same checks.
+- **Starting again after the clock went back** skips a slot that already ran, for up to a day. A schedule whose last run lies further ahead ran on a wrong clock, and starts from the present.
 - **Late runs.** After sleep or a restart, only the latest missed slot runs, and only within an hour. A single run missed by more is marked as missed.
 - **Clock changes.** A time that happens twice in one night runs once. This corrects `ScheduleTiming`, which localGPT.app shares.
 - **Results hold places, not words.** They store which lines were found, and the words are read from the file each time. Removing a file therefore removes its lines from earlier results. A schedule whose file is gone stops and says why.
@@ -48,6 +371,8 @@ Status and choices are stored as settings, so the database version stays the sam
 - **One list says what other devices reach,** `DeviceAccess.reachable`. Whatever isn't on it answers "only on the Mac". A test compares it with every address of the server.
 - **A code is checked before the password,** so a stranger on the network can't guess passwords or make someone wait.
 - **Removing a device** ends its sessions and the replies it started. The person's other devices go on.
+- **Adults only.** A child gets no code and no device, and someone who becomes a child loses theirs. Whether a child may use another device is for the parents to decide later, with a rule of its own.
+- **Newer features stay on the Mac for now:** projects, templates, memory, notices, scheduled questions and the rules for children. The page for other devices ([#44](https://github.com/rVerma638/localGPT/issues/44)) decides which of them it needs. Automatic backups and the move from localGPT.app stay on the Mac by design.
 
 | Request | Who | What it does |
 |---|---|---|
@@ -68,6 +393,8 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Signing out and removing are different.** A device that signs out, or is signed out from the Mac, stays in the list and needs only the password. A removed one needs a new link from the Mac.
 - **A removed device clears itself** when its reply stops, at its next request, or within ten seconds. It then forgets its secret. The same happens when access is turned off, but the device keeps its secret, because Home keeps the device.
 - **What works only on the Mac isn't offered elsewhere:** links for devices, invitations and new passwords, the recovery code and Backup.
+- **Newer parts aren't offered elsewhere either, because the server answers them only on the Mac:** projects, templates, memory, scheduled questions, news of results, and renaming or removing a folder. A search there says how many more chats are in projects. To offer one of them, add its addresses to `DeviceAccess.reachable` and take out its check of `onMac` in `app.js`.
+- **A child's account shows no devices,** because children can't have any.
 
 **Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
 
@@ -99,7 +426,10 @@ Status and choices are stored as settings, so the database version stays the sam
 **24 December 2026 · Step 3 except the demo model, on a branch, pending checks on the owner's Mac.**
 
 - **Limits count tokens.** Providers report tokens, not prices, so a limit in money would need prices typed in by hand. A limit is per person and calendar month, on the server's clock. Set one in the provider's account too, because these counts can differ from the bill.
-- **Booked before sending.** The check and an estimate of the question are saved in one transaction before anything is sent. The provider's count replaces the estimate. Without a final count the estimate stands. A request the provider refused costs nothing. A reply that has begun may finish past the limit.
+- **Booked before sending** ([#16](https://github.com/rVerma638/localGPT/issues/16)). The check, an estimate of the question and the longest reply are saved in one transaction before anything is sent, also for a model test. The provider is asked to write no more than was booked. With less left than the usual reply length, it is asked for a shorter one, and with less than 256 tokens left nothing is sent.
+- **What an ending counts.** Refused or never reached: nothing. A count from the provider: that count, even if it is over what was booked. A whole reply without a count: an estimate from its text. A reply cut at its length without a count: all that was booked. A reply that was stopped, broke off or was lost in a crash: what arrived is shown as used, and the rest of the booking stays held against the limit until the month ends, because the provider may have written or thought more than arrived. An admin can raise the limit if that gets in the way.
+- **What can still pass a limit.** The question's size is an estimate of three bytes to a token, so unusual text can count more. A provider that ignores the length it was given can also go over. Both are counted afterwards, so the next message is held back.
+- **Months.** A reply counts in the month its question was sent, also when it ends in the next.
 - **Usage is separate from chats.** It holds amounts, providers and models, never text. Deleting a chat doesn't lower it.
 - **Activity.** Sign-ins and changes to people, providers, limits and codes, kept for a year. Admins see it. It holds names and settings, never messages, keys or links.
 - **One backup file.** It holds copies of the databases as they are, encrypted, and a sealed list with their key and a digest of every file. A printed code of 125 random bits seals the list. The owner can see the code again with their password. The Keychain isn't copied.
@@ -109,7 +439,7 @@ Status and choices are stored as settings, so the database version stays the sam
 - **A backup is one moment** ([#14](https://github.com/rVerma638/localGPT/issues/14)). Every database is held still while all are copied, so an account, its chats and its files always match. Anyone saving meanwhile waits. On a Mac's own disk the copies are clones and take little time. On another disk a large home waits longer.
 - **A restore is whole or absent.** The checked files wait in a folder of their own. Renaming that folder decides the restore, and the next start finishes a decided one. Before that a crash leaves an empty home. If the files can't be put in place while Home runs, setup is refused until it is opened again.
 - **Strays are set aside.** Chats and files found in a home without an owner move to a `set-aside-` folder, so a new owner never receives them and nothing is deleted. The app has no way to open that folder.
-- **Not covered.** Backups are made by hand, not on a schedule. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
+- **Not covered.** Backups on a schedule, which ADR 025 adds. Two Macs restored from one backup don't stay in step, so the old one should be turned off. Before schedules arrive, a restored home must start with them paused.
 
 ## ADR 016 · Home runs as a background service
 

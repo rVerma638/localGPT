@@ -281,7 +281,7 @@ final class BackupTests: HomeTestCase {
         let owner = try store.createOwner(name: "Sam", password: password)
         let code = try store.backupCode(for: owner.id, password: password, replace: false)
         let provider = Provider(id: UUID(), name: "Fake", kind: .compatible, address: URL(string: "http://localhost/v1")!, key: secret)
-        _ = try store.chats(of: owner).create(provider: provider, model: "small", prompt: "Before")
+        _ = try store.chats(of: owner).create(provider: provider.id, named: provider.name, model: "small", prompt: "Before")
         try store.library(of: owner.id).add(try document("Before"))
         try store.library(of: nil).add(try document("Before"))
 
@@ -294,12 +294,12 @@ final class BackupTests: HomeTestCase {
                 defer { finished.signal() }
                 do {
                     // Each step leaves a mark in another database, always in this order.
-                    _ = try store.chats(of: owner).create(provider: provider, model: "small", prompt: "During \(number)")
+                    _ = try store.chats(of: owner).create(provider: provider.id, named: provider.name, model: "small", prompt: "During \(number)")
                     try store.library(of: owner.id).add(try self.document("During \(number)"))
                     try store.library(of: nil).add(try self.document("During \(number)"))
                     let link = try store.invite(name: "Guest \(number)", role: .member, by: owner.id).link
                     let guest = try store.useLink(link, password: password)
-                    _ = try store.chats(of: guest).create(provider: provider, model: "small", prompt: "Hello")
+                    _ = try store.chats(of: guest).create(provider: provider.id, named: provider.name, model: "small", prompt: "Hello")
                 } catch { problems.add(error) }
             }
             // Time enough to finish, if nothing holds the writer back.
@@ -404,7 +404,7 @@ final class BackupTests: HomeTestCase {
         let owner = try store.createOwner(name: "Sam", password: password)
         let code = try store.backupCode(for: owner.id, password: password, replace: false)
         let provider = Provider(id: UUID(), name: "Fake", kind: .compatible, address: URL(string: "http://localhost/v1")!, key: secret)
-        _ = try store.chats(of: owner).create(provider: provider, model: "small", prompt: "Picnic")
+        _ = try store.chats(of: owner).create(provider: provider.id, named: provider.name, model: "small", prompt: "Picnic")
         try store.library(of: owner.id).add(try document("Diary"))
         try store.library(of: nil).add(try document("House"))
         return (try file(try store.prepareBackup(for: owner.id)), code, owner.id)
