@@ -57,7 +57,7 @@ extension HomeServer {
     static let fileLimit = 50 * 1024 * 1024
     static let libraryLimit = 1024 * 1024 * 1024
     static let fileCount = 2000
-    private static let removed = HomeError.missing("This file or fact has been removed.")
+    static let removed = HomeError.missing("This file or fact has been removed.")
     static let lost = HomeError.missing("A file or fact in this chat was removed, so nothing was sent. Start a new chat to continue.")
 
     /// Child accounts wait for parental controls, here as in chat.
@@ -153,10 +153,13 @@ extension HomeServer {
     private struct ListView: Encodable {
         let files: [FileView]
         let canShare: Bool
+        /// Only in a project.
+        let collections: [FileCollection]?
     }
 
-    private func list(_ account: Account, project: UUID? = nil) throws -> Response {
-        try Self.json(ListView(files: try project.map { try views(ofProject: $0, for: account) } ?? views(for: account), canShare: account.role.managesHome))
+    func list(_ account: Account, project: UUID? = nil) throws -> Response {
+        try Self.json(ListView(files: try project.map { try views(ofProject: $0, for: account) } ?? views(for: account), canShare: account.role.managesHome,
+                               collections: try project.map { try store.collections(of: $0, for: account.id) }))
     }
 
     /// The project named in an address. A wrong one is an error, so nobody adds to their own files by mistake.
