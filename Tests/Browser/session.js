@@ -268,9 +268,12 @@ async function api(session, method, path, body) {
   await held.release();
   await page.route(home + 'api/messages', async (route) => { await page.waitForTimeout(1000); await route.abort(); }, { times: 1 });
   await box.fill('A question that fails');
+  const failing = page.waitForEvent('requestfailed', (request) => request.url() === home + 'api/messages');
   await box.press('Enter');
   await button(page, 'New chat').click();
-  await page.waitForTimeout(2000);
+  await failing;
+  // Then the page opens the new chat once more, which can take longer than a fixed wait on a busy Mac.
+  for (let tries = 0; tries < 80 && (await box.inputValue()) !== 'A question that fails'; tries++) await page.waitForTimeout(100);
   check('a question that couldn’t be sent comes back', (await box.inputValue()) === 'A question that fails');
   await box.fill('');
   await page.locator('nav .list').getByRole('button', { name: 'A second question', exact: true }).click();

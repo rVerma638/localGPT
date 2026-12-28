@@ -33,23 +33,32 @@ public final class HomeServer: Sendable {
     private let mainKey: Data
     private let build: String
     private let port: Int
+    let desktop: DesktopSource?
     /// Held for as long as this object lives.
     private let lock: FolderLock?
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort,
-                            childAccounts: Bool = false) async throws -> HomeServer {
+                            desktop: DesktopSource? = nil) async throws -> HomeServer {
+        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, runsPromptTasks: false)
+    }
+
+    /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
+    package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, runsPromptTasks: Bool,
+                             childAccounts: Bool = false) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, childAccounts: childAccounts)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, runsPromptTasks: runsPromptTasks,
+                              childAccounts: childAccounts)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, runsPromptTasks: Bool = false,
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil, runsPromptTasks: Bool = false,
          childAccounts: Bool = false) throws {
         self.lock = lock
+        self.desktop = desktop
         self.childAccounts = childAccounts
         self.runsPromptTasks = runsPromptTasks
         self.folder = folder
@@ -125,8 +134,11 @@ public final class HomeServer: Sendable {
         addProviders(to: router)
         addBackup(to: router)
         addBackupPlan(to: router)
+        addMigration(to: router)
         addChats(to: router)
         addChatActions(to: router)
+        addTemplates(to: router)
+        addNotices(to: router)
         addKnowledge(to: router)
         addProjects(to: router)
         addMemory(to: router)

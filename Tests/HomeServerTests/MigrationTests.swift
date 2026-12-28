@@ -234,7 +234,21 @@ enum PastVersions {
         ALTER TABLE chat ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE chat ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 3;
-        """, rows: "UPDATE chat SET pinned = 1;", obstacle: ("ALTER TABLE chat ADD COLUMN archived INTEGER", "ALTER TABLE chat DROP COLUMN archived"))
+        """, rows: "UPDATE chat SET pinned = 1;", obstacle: ("ALTER TABLE chat ADD COLUMN archived INTEGER", "ALTER TABLE chat DROP COLUMN archived")),
+        // home.v1.db keeps its version. A build from before this refuses the chats, and changes nothing in them.
+        Step(sql: """
+        ALTER TABLE chat ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+        PRAGMA user_version = 4;
+        """, rows: "UPDATE chat SET folder = 'Trips';", obstacle: ("ALTER TABLE chat ADD COLUMN folder TEXT", "ALTER TABLE chat DROP COLUMN folder")),
+        Step(sql: """
+        CREATE TABLE template(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL);
+        PRAGMA user_version = 5;
+        """, rows: "INSERT INTO template VALUES ('\(digest)', 'Weekly plan', 'Plan dinners for');", obstacle: ("CREATE TABLE template(x)", "DROP TABLE template")),
+        Step(sql: """
+        CREATE TABLE opened(kind TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(kind, value));
+        INSERT INTO opened VALUES ('since', 1767268800);
+        PRAGMA user_version = 6;
+        """, rows: "INSERT INTO opened VALUES ('digest', 1);", obstacle: ("CREATE TABLE opened(x)", "DROP TABLE opened"))
     ]
 }
 

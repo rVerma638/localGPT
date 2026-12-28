@@ -81,7 +81,7 @@ extension HomeServer {
     }
 
     /// Without a project, only the person's own and the shared ones. Digests and scheduled questions use those.
-    private func views(for account: Account, project: UUID? = nil) throws -> [FileView] {
+    func views(for account: Account, project: UUID? = nil) throws -> [FileView] {
         try shelves(of: account).flatMap { shelf in try shelf.library.entries().map { FileView(entry: $0, shared: shelf.shared) } }
             + (project.map { try views(ofProject: $0, for: account) } ?? [])
     }

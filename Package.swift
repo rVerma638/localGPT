@@ -15,10 +15,10 @@ let package = Package(
                 resources: [.embedInCode("web/index.html"), .embedInCode("web/app.js"), .embedInCode("web/style.css")]),
         .executableTarget(name: "HomeApp", dependencies: ["ChatCore", "HomeServer"]),
         // For Tests/Browser only. Neither app contains it.
-        .executableTarget(name: "HomeTestServer", dependencies: ["HomeServer"]),
+        .executableTarget(name: "HomeTestServer", dependencies: ["ChatCore", "HomeServer"]),
         .testTarget(name: "ChatCoreTests", dependencies: ["ChatCore", "Desktop"]),
         .testTarget(name: "HomeServerTests", dependencies: [
-            "HomeServer", .product(name: "HummingbirdTesting", package: "hummingbird")
+            "HomeServer", "HomeTestServer", .product(name: "HummingbirdTesting", package: "hummingbird")
         ])
     ]
 )
