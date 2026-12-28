@@ -81,6 +81,14 @@ extension HomeServer {
         return try library.entries().filter { ids.contains($0.id) }.map { FileView(entry: $0, shared: false, onlyInChats: true) }
     }
 
+    /// The conversation so far goes along with every question. So if a file that it rests on was taken away from this person,
+    /// the chat can be read but not continued, also when the next question would leave that file out.
+    func checkSources(of chat: ChatSummary, in chats: ChatStore, for account: Account) throws {
+        let used = Array(try chats.usedFiles(in: chat.id))
+        let there = try files(used, for: account, project: chat.project) + chatFiles(used, for: account)
+        guard Set(there.map(\.entry.id)).isSuperset(of: used) else { throw Self.lost }
+    }
+
     func addChatFiles(to router: Router<BasicRequestContext>) {
         // The body is the file itself, as for a person's own files. It goes to no provider before a question is sent.
         router.post("/api/chat-files") { request, _ in

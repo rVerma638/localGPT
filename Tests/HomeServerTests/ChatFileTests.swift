@@ -160,10 +160,14 @@ final class ChatFileTests: HomeTestCase {
             try await owner.call(.delete, "/api/chats/\(one)", expect: 204)
             XCTAssertEqual(try self.left(server), ["Gate.txt"])
             try await self.ask(owner, provider, "The wombat key?", in: two)
-            // Someone may also remove it for good. The chat goes on without it.
+            // Someone may also remove it for good. The chat can still be read, but its answers go nowhere any more.
             try await owner.call(.delete, "/api/files/\(first)")
-            try await owner.call(.post, "/api/messages", ["chat": two, "text": "wombat"], expect: 404)
-            try await self.ask(owner, provider, "wombat", in: two, files: [])
+            for files in [nil, [String]()] {
+                var form: [String: Any] = ["chat": two, "text": "wombat"]
+                form["files"] = files
+                try await owner.call(.post, "/api/messages", form, expect: 404)
+            }
+            try await owner.call(.get, "/api/chats/\(two)")
         }
     }
 
@@ -209,22 +213,28 @@ final class ChatFileTests: HomeTestCase {
         }
     }
 
-    /// A shared or a project's file that someone may no longer use leaves the chat, which then goes on without it.
-    func testAFileThatWasTakenAwayStopsTheChatUntilItIsLeftOut() async throws {
+    /// The conversation so far goes along with every question, so leaving the file out isn't enough.
+    func testAFileThatWasTakenAwayEndsTheChatsThatUsedIt() async throws {
         try await withHome { owner, server, fake, provider in
             let kim = Browser(owner.client)
             try await kim.join(try await owner.invite("Kim"))
             try await owner.add("Shed.txt", self.shed, shared: true)
             let files = try await kim.files(), shed = try XCTUnwrap(files["Shed.txt"]), gate = try await self.attach(kim, "Gate.txt", self.gate)
             let chat = try await self.ask(kim, provider, "Where are the wombat key and the heron ladder?", files: [shed, gate])
+            // This one left the file out while Kim could still use it.
+            let without = try await self.ask(kim, provider, "Where is the heron ladder?", files: [shed])
+            try await self.ask(kim, provider, "And the wombat key?", in: without, files: [gate])
+            let other = try await self.ask(kim, provider, "Which wombat key?", files: [gate])
             try await owner.call(.delete, "/api/files/\(shed)")
             let before = await fake.requests.count
-            try await kim.call(.post, "/api/messages", ["chat": chat, "text": "heron ladder"], expect: 404)
+            for id in [chat, without] {
+                try await kim.call(.post, "/api/messages", ["chat": id, "text": "wombat key"], expect: 404)
+                try await kim.call(.post, "/api/messages", ["chat": id, "text": "wombat key", "files": [gate]], expect: 404)
+                try await kim.call(.get, "/api/chats/\(id)")
+            }
             let after = await fake.requests.count
             XCTAssertEqual(after, before)
-            try await self.ask(kim, provider, "heron ladder and wombat key", in: chat, files: [gate])
-            let sent = await fake.requests
-            XCTAssertFalse(sent.last?.contains("The shed holds") == true)
+            try await self.ask(kim, provider, "Which wombat key?", in: other)
         }
     }
 

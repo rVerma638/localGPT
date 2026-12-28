@@ -574,6 +574,7 @@ public final class HomeServer: Sendable {
             defer { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } }
             let project = chat == nil ? form.project : chat?.project
             if let project { try self.store.checkMember(account.id, of: project) }
+            if let chat { try self.checkSources(of: chat, in: chats, for: account) }
             guard let provider = chat?.providerID ?? form.provider, let model = chat?.model ?? form.model else {
                 throw HomeError.invalid("Choose a model first.")
             }
