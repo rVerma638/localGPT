@@ -141,6 +141,7 @@ public final class HomeServer: Sendable {
         addNotices(to: router)
         addKnowledge(to: router)
         addProjects(to: router)
+        addCollections(to: router)
         addMemory(to: router)
         addDigests(to: router)
         addPromptTasks(to: router)

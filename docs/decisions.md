@@ -168,7 +168,7 @@ Which chat belongs to which project is kept in home.v1.db, beside the membership
 
 ### Addresses
 
-All need a signed-in person and answer with that person's projects: `[{id, name, members: [{id, name, manager}]}]`.
+All need a signed-in person and, except for collections, answer with that person's projects: `[{id, name, members: [{id, name, manager}]}]`.
 
 | Address | Body | Who |
 |---|---|---|
@@ -176,11 +176,14 @@ All need a signed-in person and answer with that person's projects: `[{id, name,
 | `POST /api/projects` | `{name}` | everyone but children |
 | `PATCH /api/projects/:id` | `{name}` | managers |
 | `DELETE /api/projects/:id` | | managers |
+| `POST /api/projects/:id/collections` | `{name, files?}` | members, answers with the project's files |
+| `PATCH /api/projects/:id/collections/:collection` | `{name?, add?, remove?}` | the same |
+| `DELETE /api/projects/:id/collections/:collection` | | the same |
 | `POST /api/projects/:id/members` | `{name, manager?}` | managers |
 | `PUT /api/projects/:id/members/:member` | `{manager}` | managers |
 | `DELETE /api/projects/:id/members/:member` | | managers, or oneself to leave |
 
-404 means that the project or person isn't there for this person. 403 means that only a manager can do it. 409 means that nobody would manage the project, or the person is already in it.
+404 means that the project or person isn't there for this person. 403 means that only a manager can do it. 409 means that nobody would manage the project, the person is already in it, or a collection has that name.
 
 The other addresses take the project's `id`:
 
@@ -197,6 +200,17 @@ The other addresses take the project's `id`:
 - **Removal clears the page.** The page asks for its projects every ten seconds, when its window is used again, and when the server refuses something in a project or a reply there breaks off. Then the open chat, project page, file, results and unsent text of that project go. Until it asks, what was already on the screen stays there.
 - **Names stay out of the browser's history.** The tab says "Files, people and settings" instead of the project's name.
 - **A folder name is the person's own,** so renaming a folder reaches chats with that folder in all their projects, and the page says so. Chats hidden by a removal keep theirs.
+
+### Collections
+
+**Added for [#32](https://github.com/rVerma638/localGPT/issues/32), on a branch.**
+
+- **A collection is a name and a list of files,** for sorting only. Who may read a file never depends on it. A file can be in several, or in none.
+- **Everyone in the project may sort,** as everyone may add and remove files. Managers have no extra say here.
+- **A change says what to add and what to remove,** not the whole list, so two people can sort at the same time.
+- **Deleting a collection keeps its files.** Removing a file takes it out of its collections, and correcting a fact doesn't.
+- **They are one entry per project in the settings of home.v1.db,** so the database version stays 13 and backups include them. The alternative was a table in each project's own file. That would need a new version of that file, for lists of at most 50 collections and 2,000 files.
+- **Not part of it:** collections outside projects, and choosing a whole collection for a question. Files can still be chosen one by one.
 
 ## ADR 029 · Approval for tasks
 
@@ -232,6 +246,7 @@ Chat files move to version 6, one way. home.v1.db keeps its version.
 
 - **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), cancelled (taken back before it was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
 - **The reason is always Home's own sentence.** It is the one saved with the run, or the note under its reply. Neither holds a provider's words.
+- **A run's time is said in the time zone of its question or digest schedule,** as the schedule itself says it, so both lists, the New list and every link name the same time ([#134](https://github.com/rVerma638/localGPT/issues/134)). The zone is named when the browser is in another one. It isn't kept with the run. When the question or schedule is removed, the time is the browser's, with the name of that zone.
 - **The source is the provider, the model and the names of the chosen files,** with a count of files that are gone. It comes from the run's chat, or from its task when nothing was sent. When both are gone, it is left out.
 - **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
 - **A question without a valid approval says so,** because its runs are skipped. There is no form for a new question and no button to approve one yet. Both belong with the decision to turn tasks on.
