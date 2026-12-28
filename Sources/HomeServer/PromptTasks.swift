@@ -51,6 +51,8 @@ struct PromptRun: Equatable {
     let task: UUID?
     let name: String
     let due: Date
+    /// The time zone of its task. Nil when that was removed.
+    let zone: String?
     let started: Date
     /// The chat that holds the question and its answer. Nil when nothing was sent, or when that isn't known.
     let chat: UUID?
@@ -154,11 +156,12 @@ extension HomeStore {
     func taskRuns(of person: UUID) throws -> [PromptRun] {
         try db.locked {
             try db.rows("""
-            SELECT r.id, r.name, r.due, r.started, r.chat, r.problem, coalesce(r.task_id, ''), r.outcome, coalesce(r.retry_of, 0), coalesce(n.id, 0)
-            FROM task_run r LEFT JOIN task_run n ON n.retry_of = r.id WHERE r.account_id = ? ORDER BY r.id DESC
+            SELECT r.id, r.name, r.due, r.started, r.chat, r.problem, coalesce(r.task_id, ''), r.outcome, coalesce(r.retry_of, 0), coalesce(n.id, 0), t.timing
+            FROM task_run r LEFT JOIN task_run n ON n.retry_of = r.id LEFT JOIN task t ON t.id = r.task_id WHERE r.account_id = ? ORDER BY r.id DESC
             """, [.text(person.uuidString)]) {
                 guard let outcome = PromptRun.Outcome(rawValue: $0.text(7)) else { throw HomeError.storage }
-                return PromptRun(id: $0.int(0), task: UUID(uuidString: $0.text(6)), name: $0.text(1), due: Self.date($0.int(2)), started: Self.date($0.int(3)),
+                return PromptRun(id: $0.int(0), task: UUID(uuidString: $0.text(6)), name: $0.text(1), due: Self.date($0.int(2)),
+                                 zone: $0.data(10).isEmpty ? nil : try JSONDecoder().decode(Recurrence.self, from: $0.data(10)).zoneID, started: Self.date($0.int(3)),
                                  chat: UUID(uuidString: $0.text(4)), problem: $0.text(5), outcome: outcome,
                                  retryOf: $0.int(8) == 0 ? nil : $0.int(8), retriedBy: $0.int(9) == 0 ? nil : $0.int(9))
             }

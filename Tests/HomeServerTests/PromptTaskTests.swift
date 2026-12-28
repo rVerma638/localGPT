@@ -263,6 +263,7 @@ final class PromptTaskTests: HomeTestCase {
             var source = try XCTUnwrap(run["source"] as? [String: Any])
             XCTAssertEqual([source["provider"] as? String, source["model"] as? String], ["Fake", "small"])
             XCTAssertEqual(source["files"] as? [String], ["Week.txt"])
+            XCTAssertEqual(run["zone"] as? String, "UTC", "its question's, so both lists can show the same time")
 
             // Its file is gone, so nothing is sent. The task is still there to say what it was about.
             for task in try server.store.tasks(of: id) { try await kim.call(.delete, "/api/tasks/\(task.id)") }
@@ -277,6 +278,10 @@ final class PromptTaskTests: HomeTestCase {
             XCTAssertEqual(source["files"] as? [String], [])
             XCTAssertEqual(source["missing"] as? Int, 1)
             XCTAssertNotEqual(run["problem"] as? String, "")
+            XCTAssertEqual(run["zone"] as? String, "UTC", "also when nothing was sent")
+            let first = try await runs(kim)
+            XCTAssertNil(first.last?["zone"], "the question of the first run is gone, and its zone with it")
+            XCTAssertNotNil(first.last?["due"])
 
             // The provider's connection ends early. The reason is Home's, not the provider's.
             try await ask("please drop")
