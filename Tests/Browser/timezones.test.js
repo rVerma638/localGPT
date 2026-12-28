@@ -2,8 +2,8 @@ const { assert, workflow } = require("./helper");
 
 const section = (person, name) => person.page.locator("section", { has: person.page.getByRole("heading", { name, exact: true }) });
 const row = (person, part, name) => section(person, part).getByRole("listitem").filter({ hasText: name });
-// Browsers put different kinds of spaces into a time.
-const plain = (text) => text.replace(/\s+/g, " ");
+// Browsers put different kinds of spaces into a time, and WebKit on a Mac says "at" between the day and the time.
+const plain = (text) => text.replace(/\s+/g, " ").replace(/(\d) at (\d)/g, "$1, $2");
 const say = (time, timeZone, named) => plain(new Date(time).toLocaleString("en-US", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: named ? "short" : undefined }));
 const date = (time, timeZone) => new Date(time).toLocaleDateString("en-US", { timeZone });
 
