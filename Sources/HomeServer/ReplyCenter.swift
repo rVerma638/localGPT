@@ -40,7 +40,8 @@ actor ReplyCenter {
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
 
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
-    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil,
+    /// `chosen` replaces the files of a chat that exists already, once the question is accepted.
+    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, choosing chosen: [UUID]? = nil,
                remembering memory: @Sendable () throws -> String = { "" }, client: ProviderClient,
                model: ProviderModel, instructions: String,
                bill: ReplyBill, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
@@ -59,7 +60,7 @@ actor ReplyCenter {
                 request = try client.replyRequest(model: model, messages: messages, instructions: instructions, output: booking.output)
             }
             chat = try existing.map(store.chat) ?? store.create(provider: client.provider.id, named: client.provider.name, model: model.id, prompt: prompt, files: files?.sources ?? [])
-            reply = try store.begin(prompt, in: chat.id, citations: found?.citations)
+            reply = try store.begin(prompt, in: chat.id, citations: found?.citations, files: chosen)
         } catch {
             bill.settle(booking.entry, .notServed)
             throw error

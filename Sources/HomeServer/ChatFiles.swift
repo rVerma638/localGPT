@@ -1,0 +1,103 @@
+import ChatCore
+import Foundation
+import Hummingbird
+
+/// Files that someone added to a chat instead of to their own files. They are in a library of their own, which only chats
+/// use: no list, search, digest or scheduled question sees it. A file stays as long as a chat lists or cites it.
+extension HomeStore {
+    static func chatFilesFile(_ person: UUID) -> String { "chat-files-\(person.uuidString.lowercased()).v1.db" }
+
+    /// How long a file waits for its first question.
+    static let unsentLifetime: TimeInterval = 24 * 60 * 60
+
+    /// Nil until this person adds one.
+    func chatFiles(of person: UUID) throws -> Library? {
+        try opening {
+            let name = Self.chatFilesFile(person)
+            guard FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) else { return nil }
+            return try openLibrary(named: name)
+        }
+    }
+
+    /// Saves a file for a chat. The same file again is the one that is there, under the name it had first.
+    func addChatFile(_ content: FileImport.Content, for person: Account, now: Date = Date()) throws -> LibraryEntry {
+        try clearChatFiles(of: person, now: now)
+        let library = try opening { try openLibrary(named: Self.chatFilesFile(person.id)) }
+        let fingerprint: String
+        switch content {
+        case .note(let note): fingerprint = note.fingerprint
+        case .document(let document): fingerprint = document.fingerprint
+        }
+        func saved() throws -> LibraryEntry? { try library.entries().first { $0.fingerprint == fingerprint } }
+        if try saved() == nil {
+            switch content {
+            case .note(let note): try library.add(note)
+            case .document(let document): try library.add(document)
+            }
+        }
+        guard let entry = try saved() else { throw HomeError.storage }
+        try library.db.locked {
+            try library.db.execute("CREATE TABLE IF NOT EXISTS waiting(id TEXT PRIMARY KEY NOT NULL REFERENCES source(id) ON DELETE CASCADE, since INTEGER NOT NULL)")
+            try library.db.execute("INSERT OR REPLACE INTO waiting VALUES (?, ?)", [.text(entry.id.uuidString), .int(Int(now.timeIntervalSince1970))])
+        }
+        return entry
+    }
+
+    /// Removes what no chat uses: the ones in `ids`, and any that waited too long for a question.
+    func clearChatFiles(of person: Account, _ ids: Set<UUID> = [], now: Date = Date()) throws {
+        guard let library = try chatFiles(of: person.id) else { return }
+        // One database after the other, because a backup is the only one that may hold two.
+        let used = try chats(of: person).usedFiles()
+        let recent = try library.db.locked {
+            guard try !library.db.rows("SELECT 1 FROM sqlite_master WHERE name = 'waiting'", read: { _ in true }).isEmpty else { return Set<UUID>() }
+            return Set(try library.db.rows("SELECT id FROM waiting WHERE since > ?", [.int(Int((now - Self.unsentLifetime).timeIntervalSince1970))]) { try $0.uuid(0) })
+        }
+        for entry in try library.entries() where !used.contains(entry.id) && (ids.contains(entry.id) || !recent.contains(entry.id)) {
+            do { try library.delete(entry.id) } catch LibraryError.missing {}
+        }
+    }
+}
+
+extension ChatStore {
+    /// The files that chats list, and the sources of their answers. Without a chat it covers all of this person's, also
+    /// those of a project they are out of now, because these come back if they do.
+    func usedFiles(in chat: UUID? = nil) throws -> Set<UUID> {
+        let chosen = chat.map { [CipherDatabase.Value.text($0.uuidString)] } ?? []
+        return try db.locked {
+            let listed = try db.rows("SELECT f.value FROM chat, json_each(chat.files) f" + (chat == nil ? "" : " WHERE chat.id = ?"), chosen) { try $0.uuid(0) }
+            let cited = try db.rows("""
+            SELECT DISTINCT json_extract(c.value, '$.reference.sourceID')
+            FROM message, json_each(CASE message.citations WHEN '' THEN '[]' ELSE message.citations END) c
+            """ + (chat == nil ? "" : " WHERE message.chat_id = ?"), chosen) { try $0.uuid(0) }
+            return Set(listed + cited)
+        }
+    }
+}
+
+extension HomeServer {
+    /// The ones among these that this person added to a chat.
+    func chatFiles(_ ids: [UUID], for account: Account) throws -> [FileView] {
+        guard !ids.isEmpty, let library = try store.chatFiles(of: account.id) else { return [] }
+        return try library.entries().filter { ids.contains($0.id) }.map { FileView(entry: $0, shared: false, onlyInChats: true) }
+    }
+
+    func addChatFiles(to router: Router<BasicRequestContext>) {
+        // The body is the file itself, as for a person's own files. It goes to no provider before a question is sent.
+        router.post("/api/chat-files") { request, _ in
+            let person = try self.reader(request)
+            return try await self.receiving(request, from: person) { content, bytes, _ in
+                // Someone's access can change while a large file arrives.
+                let person = try self.reader(request)
+                if let library = try self.store.chatFiles(of: person.id) { try Self.checkRoom(in: library, for: bytes) }
+                return try Self.json(FileView(entry: try self.store.addChatFile(content, for: person), shared: false, onlyInChats: true))
+            }
+        }
+        // For a file that was added and then taken out again. One that a chat uses stays.
+        router.delete("/api/chat-files/:id") { request, context in
+            let person = try self.reader(request), id = try Self.id(context)
+            guard try !self.chatFiles([id], for: person).isEmpty else { throw Self.removed }
+            try self.store.clearChatFiles(of: person, [id])
+            return Response(status: .noContent)
+        }
+    }
+}

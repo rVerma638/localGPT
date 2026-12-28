@@ -371,6 +371,28 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
 
+## ADR 049 · Files in one chat
+
+**28 December 2026 · [#31](https://github.com/rVerma638/localGPT/issues/31), on a branch, pending checks on the owner's Mac.** Until now a chat could ask only about files from Files and facts, chosen before its first question.
+
+- **A file can be added to a chat alone.** It is saved in `chat-files-<person>.v1.db`, a library like the others, made when it is first needed. No list, search, digest, scheduled question or project sees it, and neither does anyone else. That also holds in a project's chat: a file for everyone there belongs in the project.
+- **Adding sends nothing.** Passages from a file go to a provider only with a question that names the file, or that follows one in the same chat.
+- **A chat's files can change.** `files` in a question replaces the chat's list from that question on, in the same step that saves the question. A refused question changes nothing. Without `files` the chat keeps its list. If a file was removed or is no longer this person's to use, the chat goes on as soon as a question leaves it out.
+- **Earlier answers stay.** Taking a file out doesn't take back what was said about it, and the conversation so far still goes along with later questions.
+- **A file goes with its last chat.** It stays while a chat lists it or an answer cites it, also in a chat of a project that the person is out of now. One that was never sent goes when the page takes it out. Otherwise it goes the next time the person adds a file or deletes a chat, once it is a day old.
+- **The same file twice is saved once,** under the name it had first.
+- **Backups include these files.** Limits and file types are those of Files and facts, and count separately. No database version changes.
+
+| Request | What it does |
+|---|---|
+| `POST /api/chat-files` | The body is the file and `X-File-Name` its name, as for `/api/files`. Answers with the file, and `onlyInChats: true` |
+| `DELETE /api/chat-files/:id` | Removes one that no chat uses. One that is in use stays, and the answer is the same |
+| `POST /api/messages` | `files` now also works with `chat`. An empty list takes all of them out |
+| `GET /api/chats/:id` | `files` includes these. `chat.files` lists more than `files` when one was removed |
+| `GET` and `DELETE /api/files/:id`, `/original`, `/pages/:page` | Work for these too. This `DELETE` removes the file for good, also from chats |
+
+Child accounts can't use files yet, here as elsewhere.
+
 ## ADR 018 · Knowledge in Home
 
 **24 December 2026 · Step 5, on a branch, pending checks on the owner's Mac.**
