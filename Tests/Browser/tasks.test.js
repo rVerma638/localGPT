@@ -41,8 +41,8 @@ workflow("Scheduled questions show what ran, what was skipped and what failed", 
   const skipped = row(owner, "Question history", "Picnic");
   await skipped.getByText("Skipped").waitFor();
   assert.match(await skipped.textContent(), /Family Large · Stand-in, 1 file removed/);
-  assert.equal(await skipped.getByRole("button").count(), 0, "there is no chat to open");
-  assert.ok((await row(owner, "Question history", "Cut off").locator("p.bad").textContent()).length > 10, "it says why");
+  assert.deepEqual(await skipped.getByRole("button").allTextContents(), ["Try again"], "there is no chat to open");
+  assert.ok((await row(owner, "Question history", "Cut off").locator("p.bad").first().textContent()).length > 10, "it says why");
   assert.deepEqual(home.provider.requests.filter((text) => text !== "Hello").sort(), ["What is on today? <b>", "[cut] Tell me"]);
 
   const [, time] = (await row(owner, "Question history", "Morning news").textContent()).match(/For (.*?[AP]M)/);

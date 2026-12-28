@@ -1555,8 +1555,8 @@ async function openReader(id, ordinal = 0, fingerprint) {
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 /// In this browser's time zone, or in another one with its name.
 const moment = (date, timeZone, named = timeZone && timeZone !== zone()) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: named ? "short" : undefined });
-/// When a run was due, as its schedule says it. Without the schedule, this browser's time, and it says which zone that is.
-const dueTime = (run) => moment(run.due, run.zone ?? zone(), run.zone !== zone());
+/// When a run was due, or another time of it, as its schedule says it. Without the schedule, this browser's time, and it says which zone that is.
+const dueTime = (run, time = run.due) => moment(time, run.zone ?? zone(), run.zone !== zone());
 // 1 January 2023 was a Sunday, which is day 1.
 const weekdays = Array.from({ length: 7 }, (_, index) => new Date(2023, 0, 1 + index).toLocaleDateString(undefined, { weekday: "long" }));
 const clockTime = ({ hour, minute }) => new Date(2023, 0, 1, hour, minute).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -1639,6 +1639,42 @@ const openDigests = () => openPage("digests", "Digests", async () => {
     part("Results", results), part("Schedules", h("p", { className: "quiet" }, "Your browser can be closed. Home must be on. If the Mac was asleep, a run up to an hour late still happens, once."), schedules),
     part("Your digests", digests), part("New digest", adding), ...questions.parts];
 });
+
+/// Cancel, or Try again. Both are safe to press twice: the server does each of them once.
+function runButtons(item, problem, { take, confirming, confirm, go }) {
+  const label = (word) => `${word}: ${item.name}, ${dueTime(item)}`;
+  if (item.canCancel) return h("button", { type: "button", "data-key": "cancel-" + item.id, "aria-label": label("Cancel"), onclick: (event) => run(event.currentTarget, problem, async () => {
+    const next = await api("POST", `/task-runs/${item.id}/cancel`, {}), now = next.runs.find(({ id }) => id === item.id);
+    take(next);
+    go(now);
+    tell(now?.canCancel ? "Asked to cancel. The list will say how it ended." : !["stopped", "cancelled"].includes(now?.status) ? "It had ended already." : now?.chat ? "Cancelled. What had arrived is in its chat, and the provider may still charge for it." : "Cancelled.");
+  }) }, "Cancel");
+  if (!item.retry || confirming(item)) return null;
+  return h("button", { type: "button", "data-key": "again-" + item.id, "aria-label": label("Try again"), onclick: (event) => {
+    if (item.retry === "safe") return tryAgain(event.currentTarget, item, problem, false, { take, go });
+    confirm(item);
+    document.querySelector(".repeat button")?.focus();
+  } }, "Try again");
+}
+
+const tryAgain = (button, item, problem, acceptRepeat, { take, go }) => run(button, problem, async () => {
+  const next = await api("POST", `/task-runs/${item.id}/retry`, { acceptRepeat }), now = next.runs.find(({ retryOf }) => retryOf === item.id);
+  take(next);
+  go(now);
+  tell(now?.outcome === "blocked" ? "It wasn’t sent. The list says why." : "Asked again.");
+});
+
+/// The provider may have the question already, so only a separate yes sends it once more.
+function repeatPanel(item, problem, { take, confirm, go }) {
+  return h("div", { className: "panel repeat", role: "group", "aria-label": `Try ${item.name} again`, onkeydown: (event) => { if (event.key === "Escape") leave(); } },
+    h("p", {}, "The provider may have received this question already. If you send it once more, it may be answered and charged twice."),
+    h("div", { className: "row" }, h("button", { type: "button", "data-key": "keep-" + item.id, onclick: () => leave() }, "Don’t send it"),
+      h("button", { type: "button", className: "main", "data-key": "send-" + item.id, onclick: (event) => tryAgain(event.currentTarget, item, problem, true, { take, go }) }, "Send it once more")));
+  function leave() {
+    confirm(null);
+    document.querySelector(`[data-key="again-${item.id}"]`)?.focus();
+  }
+}
 
 const runWords = { done: ["Completed", "good"], running: ["In progress", ""], skipped: ["Skipped", "bad"], failed: ["Failed", "bad"], stopped: ["Stopped", ""],
   cancelled: ["Cancelled", ""], uncertain: ["Not known", "bad"], deleted: ["Chat deleted", ""] };
@@ -1727,12 +1763,24 @@ async function questionParts() {
   /// It won't run again whatever anyone approves.
   const over = (task) => ["done", "missed"].includes(task.state) || task.state === "failed" && task.timing.frequency === "once";
   const runRow = (item) => {
-    const [word, className] = runWords[item.status];
+    const problem = rowProblem(), [word, className] = runWords[item.status], again = view.runs.find(({ id }) => id === item.retriedBy);
     return h("li", { "data-row": "question-" + item.id, tabIndex: -1 }, h("div", { className: "head" },
       h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word), isNew("question", item.id) && [" ", h("span", { className: "badge" }, "New")],
-        h("small", {}, "For " + dueTime(item)), item.source && h("small", {}, from(item.source))),
-      item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${dueTime(item)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
-    item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem));
+        h("small", {}, item.retryOf ? `You asked for this again, ${dueTime(item, item.started)}` : "For " + dueTime(item)), item.source && h("small", {}, from(item.source)),
+        item.retriedBy && h("small", {}, again ? `Tried again, ${dueTime(again, again.started)}` : "Tried again")),
+      h("div", { className: "row" }, item.chat && h("button", { type: "button", "data-key": "open-" + item.id, "aria-label": `Open the chat of ${item.name}, ${dueTime(item)}`, onclick: () => openChat(item.chat) }, "Open the chat"),
+        runButtons(item, problem, controls))),
+    item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem),
+    controls.confirming(item) && repeatPanel(item, problem, controls), problem);
+  };
+  // The run whose repeat waits for a yes. It stays open while the list is drawn again.
+  let confirming = null;
+  const controls = {
+    take,
+    confirming: (item) => item.id === confirming && item.retry === "mayRepeat",
+    confirm: (item) => { confirming = item?.id ?? null; draw(); },
+    /// The button that was pressed is gone, so the keyboard goes on from its run.
+    go: (item) => runs.querySelector(`[data-row="question-${item?.id}"]`)?.focus()
   };
   let shown = {};
   const draw = () => {
@@ -1741,10 +1789,13 @@ async function questionParts() {
     // As above, a part that didn't change stays as it is.
     for (const [part, data, make] of [
       [tasks, view.tasks, () => list(view.tasks.map(taskRow), "No questions are scheduled.")], [runs, view.runs, () => list(view.runs.map(runRow), "No question has run yet.")]]) {
-      const now = JSON.stringify([data, view.available, part === runs && state.news]);
+      const now = JSON.stringify([data, view.available, part === runs && [state.news, confirming]]);
       if (shown[part === runs] === now) continue;
       shown[part === runs] = now;
+      // A refresh can change one run while someone is on another.
+      const { key, row } = runs.contains(document.activeElement) ? document.activeElement.dataset : {};
       part.replaceChildren(make());
+      if (part === runs && (key || row)) runs.querySelector(key ? `[data-key="${key}"]` : `[data-row="${row}"]`)?.focus();
     }
   };
   draw();

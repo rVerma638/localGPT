@@ -27,11 +27,12 @@ workflow("A scheduled run has the same time in every list, whatever zone the bro
   const far = ["Pacific/Kiritimati", "Pacific/Pago_Pago"].find((zone) => date(time, zone) !== date(time, "America/Detroit"));
   assert.ok(far, "a zone with another date");
   const questions = [["Far away", far], ["Universal", "UTC"], ["Near", "America/Detroit"]], ids = {};
-  for (const [name, zone] of questions) {
+  for (const [name, zone] of [...questions, ["Not approved", far]]) {
     const { status, body } = await owner.api("POST", "/tasks", { name, prompt: "Ask " + name, provider: chat.providerID, model: chat.model, limit: { tokens: 1_000_000 }, when: { frequency: "once", at, zone } });
     assert.equal(status, 200, JSON.stringify(body));
     const { id, scope } = body.tasks.find((task) => task.name === name);
     ids[name] = id;
+    if (name === "Not approved") continue;
     assert.equal((await owner.api("POST", `/tasks/${id}/approval`, { scope, days: 1 })).status, 200);
   }
   const { body: { digests: [digest] } } = await owner.api("POST", "/digests", { name: "Open items", files: [file.id] });
@@ -55,6 +56,8 @@ workflow("A scheduled run has the same time in every list, whatever zone the bro
       assert.equal(await label(viewer, "Question history", name, /^Open the chat/), `Open the chat of ${name}, ${due}`);
       assert.equal(await label(viewer, "New", name, /^Open/), `Open ${name}, ${due}`);
     }
+    await row(viewer, "Question history", "Not approved").getByText("Skipped", { exact: true }).waitFor();
+    assert.equal(await label(viewer, "Question history", "Not approved", /^Try again/), `Try again: Not approved, ${say(time, far, true)}`);
     await row(viewer, "Results", "Open items").waitFor({ timeout: 30_000 });
     await row(viewer, "New", "Open items").waitFor({ timeout: 20_000 });
     const due = say(time, far, true);
@@ -76,4 +79,12 @@ workflow("A scheduled run has the same time in every list, whatever zone the bro
     assert.equal(await label(viewer, "Question history", "Far away", /^Open the chat/), `Open the chat of Far away, ${due}`);
     await has(viewer, "Question history", "Universal", `For ${say(time, "UTC", zone !== "UTC")}`);
   }
+
+  // Trying again says when in the same zone as the rest.
+  await detroit.page.getByRole("button", { name: /^Try again: Not approved/ }).click();
+  const [again] = (await owner.api("GET", "/tasks")).body.runs;
+  assert.ok(again.retryOf);
+  await row(detroit, "Question history", "You asked for this again").waitFor();
+  await has(detroit, "Question history", "You asked for this again", `You asked for this again, ${say(again.started, far, true)}`);
+  await has(detroit, "Question history", "Tried again", `Tried again, ${say(again.started, far, true)}`);
 }, { tasks: true });
