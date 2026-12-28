@@ -191,6 +191,12 @@ summary { cursor: pointer; color: var(--tint); }
 .badge.good { color: var(--ink); border-color: var(--tint); }
 .badge.new { margin-left: 8px; color: var(--ink); border-color: var(--tint); }
 .badge.bad { color: var(--bad); border-color: currentColor; }
+.review :is(h3, p, dl, dd, ul) { margin: 0; }
+.review h3:focus { outline: none; }
+.review dl { display: grid; gap: 12px; }
+.review dt { font-weight: 600; font-size: 14px; }
+.review dd { overflow-wrap: anywhere; }
+.review ul { padding-left: 20px; }
 .health { margin: 10px 0; }
 .health p { margin: 0 0 6px; }
 .swapped { margin: 0 8px 8px; }
