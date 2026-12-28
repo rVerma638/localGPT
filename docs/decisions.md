@@ -136,6 +136,7 @@ Chat files move to version 6, one way. home.v1.db keeps its version.
 
 - **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), cancelled (taken back before it was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
 - **The reason is always Home's own sentence.** It is the one saved with the run, or the note under its reply. Neither holds a provider's words.
+- **A run's time is said in the time zone of its question or digest schedule,** as the schedule itself says it, so both lists, the New list and every link name the same time ([#134](https://github.com/rVerma638/localGPT/issues/134)). The zone is named when the browser is in another one. It isn't kept with the run. When the question or schedule is removed, the time is the browser's, with the name of that zone.
 - **The source is the provider, the model and the names of the chosen files,** with a count of files that are gone. It comes from the run's chat, or from its task when nothing was sent. When both are gone, it is left out.
 - **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
 - **A question without a valid approval says so,** because its runs are skipped. There is no form for a new question and no button to approve one yet. Both belong with the decision to turn tasks on.

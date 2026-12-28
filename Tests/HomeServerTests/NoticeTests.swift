@@ -39,6 +39,7 @@ final class NoticeTests: HomeTestCase {
             XCTAssertEqual(news.map { $0["name"] as? String }, ["Open items", "Open items"], "the run by hand isn't news")
             XCTAssertEqual(news.map { $0["kind"] as? String }, ["digest", "digest"])
             XCTAssertEqual(news.map { $0["done"] as? Bool }, [true, true])
+            XCTAssertEqual(news.map { $0["zone"] as? String }, ["UTC", "UTC"])
 
             // Nobody else sees it, and nobody else can mark it.
             let latest = news[0]
@@ -88,6 +89,7 @@ final class NoticeTests: HomeTestCase {
                 news = try await self.new(owner)
             }
             XCTAssertEqual(news.map { $0["name"] as? String }, ["Slow"])
+            XCTAssertEqual(news.first?["zone"] as? String, "UTC")
             XCTAssertEqual(news.first?["done"] as? Bool, true)
             let chat = try XCTUnwrap(news.first?["chat"] as? String)
 
