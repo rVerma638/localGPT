@@ -16,6 +16,7 @@ actor ReplyCenter {
     }
 
     static let perPerson = 3
+    static let full = HomeError.busy("You have \(perPerson) replies in progress. Wait for one to finish.")
     private static let cutByLimit = "The reply was cut short because it reached what is left of your limit for the month."
     private static let textLimit = 2 * 1024 * 1024
 
@@ -39,7 +40,8 @@ actor ReplyCenter {
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
 
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
-    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, client: ProviderClient,
+    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil,
+               remembering memory: @Sendable () throws -> String = { "" }, client: ProviderClient,
                model: ProviderModel, instructions: String,
                bill: ReplyBill, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
         if let earlier = try earlier(id, person: person, store: store) { return earlier }
@@ -47,7 +49,7 @@ actor ReplyCenter {
         let history = try existing.map { ChatStore.history(try store.messages(in: $0)) } ?? []
         // The passages are found here, so they follow from the same history that is sent.
         let found = try files?.gather(prompt, history)
-        let messages = history + [Message(role: "user", text: found?.prompt ?? prompt)], wanted = client.outputLimit(of: model)
+        let messages = history + [Message(role: "user", text: try memory() + (found?.prompt ?? prompt))], wanted = client.outputLimit(of: model)
         var request = try client.replyRequest(model: model, messages: messages, instructions: instructions, output: wanted)
         // Booked here because stopping a person's replies runs on this actor too, so none can slip in after it.
         let booking = try bill.reserve(request.httpBody?.count ?? 0, wanted)
@@ -65,6 +67,9 @@ actor ReplyCenter {
         accept(id, person: person, chat: chat.id)
         running[chat.id] = Running(person: person, reply: reply, store: store, booking: (booking.entry, bill))
         running[chat.id]?.task = Task { [request] in
+            if let refusal = bill.refusal() {
+                return finish(chat.id, reply, .failed, note: refusal, served: false)
+            }
             var served = false
             do {
                 let (_, _, body, cancel) = try await ProviderTransport.accepted(request)
@@ -125,7 +130,7 @@ actor ReplyCenter {
     private func checkFree(_ person: UUID, chat: UUID?) throws {
         if let chat, running[chat] != nil { throw HomeError.busy("Wait for the current reply to finish, or stop it.") }
         guard running.values.filter({ $0.person == person }).count < Self.perPerson else {
-            throw HomeError.busy("You have \(Self.perPerson) replies in progress. Wait for one to finish.")
+            throw Self.full
         }
     }
 
@@ -170,6 +175,8 @@ actor ReplyCenter {
         job.task?.cancel()
         finish(chat, job.reply, .stopped, note: job.booking == nil ? Demo.stopped : "Stopped. The provider may still charge for this reply.")
     }
+
+    func stop(_ chats: [UUID]) { for chat in chats { stop(chat) } }
 
     func stopAll(of person: UUID) {
         for (chat, job) in running where job.person == person { stop(chat) }

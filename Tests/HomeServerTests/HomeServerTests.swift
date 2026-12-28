@@ -87,8 +87,20 @@ actor FakeProvider {
 /// A browser-like caller that keeps the session and remembers every byte it was sent.
 final class Browser {
     let client: any TestClientProtocol
-    var session: String?
-    var received = ""
+    private let lock = NSLock()
+    private var signedIn: String?
+    private var replies = ""
+
+    /// A test may send several requests at once, and each one adds to these.
+    var session: String? {
+        get { lock.withLock { signedIn } }
+        set { lock.withLock { signedIn = newValue } }
+    }
+    /// Every reply so far.
+    var received: String {
+        get { lock.withLock { replies } }
+        set { lock.withLock { replies = newValue } }
+    }
 
     init(_ client: any TestClientProtocol) { self.client = client }
 
@@ -101,7 +113,8 @@ final class Browser {
         if body != nil { headers[.contentType] = "application/json" }
         let data = try body.map { ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: $0)) }
         let response = try await client.execute(uri: path, method: method, headers: headers, body: data) { $0 }
-        received += String(buffer: response.body) + response.headers.map(\.description).joined()
+        let reply = String(buffer: response.body) + response.headers.map(\.description).joined()
+        lock.withLock { replies += reply }
         XCTAssertEqual(Int(response.status.code), status, "\(method) \(path): \(String(buffer: response.body))")
         XCTAssertNil(response.headers[.setCookie], "browsers send cookies to every port of a host")
         let object = try? JSONSerialization.jsonObject(with: Data(response.body.readableBytesView))
@@ -139,8 +152,8 @@ final class Browser {
 
     /// Adds a file the way the page does and returns the list that follows.
     @discardableResult
-    func add(_ name: String, _ content: Data, shared: Bool = false, expect status: Int = 200) async throws -> [String: Any] {
-        let response = try await client.execute(uri: "/api/files" + (shared ? "?shared=true" : ""), method: .post, headers: [
+    func add(_ name: String, _ content: Data, shared: Bool = false, project: String? = nil, expect status: Int = 200) async throws -> [String: Any] {
+        let response = try await client.execute(uri: "/api/files" + (project.map { "?project=\($0)" } ?? (shared ? "?shared=true" : "")), method: .post, headers: [
             .authorization: "Bearer " + (session ?? ""), .origin: "http://localhost", .contentType: "application/octet-stream",
             .init("X-File-Name")!: name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         ], body: ByteBuffer(bytes: content)) { $0 }
@@ -149,6 +162,13 @@ final class Browser {
     }
 
     /// The IDs of the files and facts this person sees, by title.
+    /// Approves every task as the page would, with what the list says.
+    func approveTasks(days: Int = 30) async throws {
+        for task in try await object(.get, "/api/tasks")["tasks"] as? [[String: Any]] ?? [] {
+            try await call(.post, "/api/tasks/\(task["id"] as? String ?? "")/approval", ["scope": task["scope"] as? String ?? "", "days": days])
+        }
+    }
+
     func files() async throws -> [String: String] {
         let view = try await object(.get, "/api/files")
         let entries = try XCTUnwrap(view["files"] as? [[String: Any]]).compactMap { $0["entry"] as? [String: Any] }
@@ -168,6 +188,11 @@ final class Browser {
     }
 }
 
+extension HomeServer {
+    /// Runs what is due as if no time passed meanwhile.
+    func runDueTasks(now: Date) async throws { try await runDueTasks(clock: { now }) }
+}
+
 class HomeTestCase: XCTestCase {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let key = Data(repeating: 4, count: 32)
@@ -181,9 +206,9 @@ class HomeTestCase: XCTestCase {
     }
 
     /// Runs with an owner signed in, one provider added and its "small" model turned on.
-    func withHome(_ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
+    func withHome(tasks: Bool = false, _ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
         let fake = FakeProvider()
-        let server = try server()
+        let server = try HomeServer(folder: folder, key: key, runsPromptTasks: tasks)
         try await Application(router: fake.router()).test(.live) { provider in
             let address = "http://localhost:\(try XCTUnwrap(provider.port))/v1"
             try await server.application().test(.router) { client in
@@ -201,6 +226,19 @@ class HomeTestCase: XCTestCase {
 }
 
 final class HomeServerTests: HomeTestCase {
+    func testATestCanSendRequestsAtOnce() async throws {
+        try await withHome { browser, _, _, _ in
+            browser.received = ""
+            try await browser.call(.get, "/api/chats")
+            let length = browser.received.utf8.count
+            XCTAssertGreaterThan(length, 0)
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<200 { group.addTask { _ = try? await browser.call(.get, "/api/chats") } }
+            }
+            XCTAssertEqual(browser.received.utf8.count, length * 201, "no reply is lost")
+        }
+    }
+
     func testSetupNeedsTheCodeAndHappensOnce() async throws {
         let server = try server()
         XCTAssertTrue(try server.entrance().absoluteString.hasSuffix("#setup=" + server.setupCode))

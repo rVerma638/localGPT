@@ -25,7 +25,7 @@ final class AccessTests: HomeTestCase {
 
         var name: String { "\(method.rawValue) \(path)" }
         func path(_ id: String) -> String {
-            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":page", with: "1")
+            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":page", with: "1")
         }
     }
 
@@ -44,6 +44,7 @@ final class AccessTests: HomeTestCase {
         Route(.owner, .get, "/api/migration"), Route(.owner, .post, "/api/migration/preview", [:]),
         Route(.owner, .post, "/api/migration/contents", [:]), Route(.owner, .post, "/api/migration/import", [:]),
         Route(.signedIn, .put, "/api/folders", ["from": "Trips", "to": "Travel"]),
+        Route(.signedIn, .get, "/api/notices"), Route(.signedIn, .post, "/api/notices/opened", ["results": [["kind": "digest", "id": 1]]]),
         Route(.signedIn, .get, "/api/templates"), Route(.signedIn, .post, "/api/templates", ["name": "Added", "text": "Added"]),
         Route(.signedIn, .put, "/api/templates/:id", ["name": "Changed", "text": "Changed"]), Route(.signedIn, .delete, "/api/templates/:id"),
         Route(.signedIn, .put, "/api/models/preferred", ["provider": some, "model": "small"]),
@@ -58,7 +59,20 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .post, "/api/digests/:id/schedules", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
         Route(.signedIn, .patch, "/api/schedules/:id", ["active": false]), Route(.signedIn, .delete, "/api/schedules/:id"),
         Route(.signedIn, .delete, "/api/runs/:run"),
+        Route(.signedIn, .get, "/api/tasks"),
+        Route(.signedIn, .post, "/api/tasks", ["name": "Added", "prompt": "Hi", "provider": some, "model": "small", "when": ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"], "limit": ["tokens": 5]]),
+        Route(.signedIn, .post, "/api/tasks/preview", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
+        Route(.signedIn, .post, "/api/tasks/:id/approval", ["scope": "made up", "days": 30]), Route(.signedIn, .delete, "/api/tasks/:id/approval"),
+        Route(.signedIn, .patch, "/api/tasks/:id", ["active": false]), Route(.signedIn, .delete, "/api/tasks/:id"),
         Route(.signedIn, .get, "/api/demo"),
+        Route(.signedIn, .post, "/api/task-runs/:id/cancel"), Route(.signedIn, .post, "/api/task-runs/:id/retry", ["acceptRepeat": true]),
+        Route(.signedIn, .get, "/api/memory"), Route(.signedIn, .put, "/api/memory", ["on": true]),
+        Route(.signedIn, .put, "/api/memory/facts/:id", ["remember": true, "fingerprint": "made up"]),
+        Route(.signedIn, .get, "/api/projects"), Route(.signedIn, .post, "/api/projects", ["name": "Added"]),
+        Route(.signedIn, .patch, "/api/projects/:id", ["name": "Changed"]), Route(.signedIn, .delete, "/api/projects/:id"),
+        Route(.signedIn, .put, "/api/projects/:id/settings", ["instructions": "Changed"]),
+        Route(.signedIn, .post, "/api/projects/:id/members", ["name": "Kim"]),
+        Route(.signedIn, .put, "/api/projects/:id/members/:member", ["manager": false]), Route(.signedIn, .delete, "/api/projects/:id/members/:member"),
 
         Route(.admin, .get, "/api/admin/people"), Route(.admin, .post, "/api/admin/people", ["name": "Pat", "role": "member"]),
         Route(.admin, .patch, "/api/admin/people/:id", ["access": false]), Route(.admin, .post, "/api/admin/people/:id/link"),

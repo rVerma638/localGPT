@@ -153,6 +153,25 @@ final class MigrationImportTests: HomeTestCase {
         }
     }
 
+    func testResultsThatTheAppMadeAreNotNew() async throws {
+        _ = try write()
+        try await withDesktop { owner, server, sam in
+            // As if this home had been upgraded before the app made them.
+            let chats = try server.store.chats(of: sam)
+            try chats.db.locked { try chats.db.execute("UPDATE opened SET value = 0 WHERE kind = 'since'") }
+            let found = try await self.bring(owner)
+            XCTAssertEqual(found["results"], [3, 3, 0, 0])
+            let news = try await owner.call(.get, "/api/notices") as? [[String: Any]]
+            XCTAssertEqual(news?.count, 0)
+            // Home's own results still are.
+            try server.store.db.locked {
+                try server.store.db.execute("INSERT INTO run(account_id, schedule_id, name, due, finished, files, citations, problem) SELECT account_id, schedule_id, 'Mine', due + 9, finished + 9, files, citations, problem FROM run LIMIT 1")
+            }
+            let next = try await owner.call(.get, "/api/notices") as? [[String: Any]]
+            XCTAssertEqual(next?.compactMap { $0["name"] as? String }, ["Mine"])
+        }
+    }
+
     func testSchedulesStayPausedUntilTheMoveIsFinished() async throws {
         let ids = try write()
         try await withDesktop { owner, server, sam in

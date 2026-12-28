@@ -133,8 +133,8 @@ extension HomeStore {
     static func purpose(ofFile name: String) -> String? {
         if name == file { return "home" }
         if name == libraryFile(nil) { return "files/shared" }
-        guard name.hasSuffix(".v1.db"), let kind = ["chats", "files"].first(where: { name.hasPrefix($0 + "-") }) else { return nil }
-        let id = String(name.dropFirst(6).dropLast(6))
+        guard name.hasSuffix(".v1.db"), let kind = ["chats", "files", "project"].first(where: { name.hasPrefix($0 + "-") }) else { return nil }
+        let id = String(name.dropFirst(kind.count + 1).dropLast(6))
         return UUID(uuidString: id)?.uuidString.lowercased() == id ? "\(kind)/\(id)" : nil
     }
 
@@ -238,6 +238,9 @@ extension HomeStore {
                     if exists(Self.chatFile(person)) { databases.append((Self.chatFile(person), try openChats(of: person).db)) }
                     if exists(Self.libraryFile(person)) { databases.append((Self.libraryFile(person), try openLibrary(of: person).db)) }
                 }
+                for project in try liveProjects() where exists(Self.projectFile(project)) {
+                    databases.append((Self.projectFile(project), try openLibrary(named: Self.projectFile(project)).db))
+                }
                 if exists(Self.libraryFile(nil)) { databases.append((Self.libraryFile(nil), try openLibrary(of: nil).db)) }
                 func holdRest(_ index: Int) throws -> T {
                     guard index < databases.count else { return try body(databases) }
@@ -284,12 +287,16 @@ extension HomeStore {
                 _ = try restored.library(of: person.id)
             }
             _ = try restored.library(of: nil)
+            for project in try restored.db.locked({ try restored.liveProjects() }) { _ = try restored.library(ofProject: project) }
             try restored.db.locked {
                 try restored.db.transaction {
                     // Everyone signs in again, and links that were still out no longer work.
                     try restored.db.execute("DELETE FROM session; DELETE FROM link;")
                     // The old Mac may still be running these. Each person starts their own again here.
                     try restored.db.execute("UPDATE schedule SET state = 'paused' WHERE state = 'active'")
+                    try restored.db.execute("UPDATE task SET state = 'paused' WHERE state = 'active'")
+                    // A yes was for that Mac.
+                    try restored.db.execute("DELETE FROM approval")
                     // It may still be making backups too, and neither may delete the other's.
                     try restored.db.execute("DELETE FROM setting WHERE name IN ('backupPlan', 'backupShelf')")
                     let owner = try restored.db.rows("SELECT id, name, role FROM account WHERE role = 'owner'", read: account)[0]
