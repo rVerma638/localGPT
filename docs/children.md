@@ -20,11 +20,11 @@ A **parent** here means the owner or an admin. They manage a child's account lik
 | | Child, before a parent sets anything | Child, once a parent allows it | Parent | Other members |
 |---|---|---|---|---|
 | Sign in, change the password, sign out other browsers | Yes | Yes | Resets it with a link | Own account |
-| Read, rename, pin, archive and search own chats | Yes | Yes | Own chats. A child's: see "What parents see" | Own chats |
+| Read, rename, pin, archive, search and sort own chats into folders | Yes | Yes | Own chats. A child's: see "What parents see" | Own chats |
 | Delete own chats | No | Yes | Decides | Own chats |
 | Ask a model | No | The models a parent chose, in the allowed time | Chooses them | As today |
 | Shared files, projects, files and facts, memory | No | Not built yet | As today | As today |
-| Digests and scheduled questions | No | Not built yet | As today | As today |
+| Digests, scheduled questions and saved templates | No | Not built yet | As today | As today |
 | See or change the rules | Sees those that concern them, without topics or the birthday | The same | Yes | No |
 | People, providers, usage of others, activity, backup | No | No | As today | No |
 
