@@ -6,8 +6,10 @@ import Hummingbird
 extension HomeServer {
     /// Looks every few seconds rather than sleeping until the next run, because the Mac can sleep and its clock can change.
     func runSchedules() async {
+        try? store.endInterruptedTaskRuns()
         while !Task.isCancelled {
             try? store.runDue()
+            try? await runDueTasks()
             try? await Task.sleep(for: .seconds(5))
         }
     }
@@ -43,6 +45,7 @@ extension HomeServer {
         let id: Int
         let name: String
         let due: Date
+        let zone: String?
         let finished: Date
         let scheduled: Bool
         let problem: String
@@ -131,7 +134,7 @@ extension HomeServer {
                 ScheduleView(id: $0.id, name: names[$0.digest] ?? "", timing: Timing($0.timing), state: $0.state, next: $0.next(now: now), awaitsHandoff: waiting.contains($0.id))
             },
             runs: try store.runs(of: person.id).prefix(30).map {
-                RunView(id: $0.id, name: $0.name, due: $0.due, finished: $0.finished, scheduled: $0.scheduled, problem: $0.problem,
+                RunView(id: $0.id, name: $0.name, due: $0.due, zone: $0.zone, finished: $0.finished, scheduled: $0.scheduled, problem: $0.problem,
                         lines: try $0.citations.map(line))
             },
             files: files.filter { HomeStore.canDigest($0.entry) }))

@@ -84,6 +84,10 @@ nav .list { flex: 1 0 130px; height: 0; overflow-y: auto; display: grid; align-c
 nav .list button { display: block; width: 100%; text-align: left; border: 0; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 nav button[aria-current] { background: var(--mine); font-weight: 600; }
 nav > input[type=search] { min-height: 40px; }
+#where summary { margin: 0; overflow-wrap: anywhere; color: var(--ink); font-size: 14px; }
+#where > div { display: grid; max-height: 40vh; overflow-y: auto; padding: 2px; }
+#where button, #project { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#project { font-size: 14px; }
 nav .filters > div { display: grid; gap: 8px; padding: 6px 8px 8px; }
 nav .filters summary { margin: 0; }
 nav .filters :is(select, input) { width: 100%; min-width: 0; background: var(--bg); }
@@ -154,6 +158,8 @@ th.center, td.center { text-align: center; }
 blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--line); color: var(--quiet); }
 .waiting { color: var(--quiet); }
 .empty { min-height: 100%; display: grid; place-content: center; text-align: center; }
+.empty .try { margin-top: 12px; }
+.empty .try p { margin: 8px 0 0; }
 .compose { padding: 0 20px 18px; }
 .compose .box { border: 1px solid var(--line); border-radius: 18px; padding: 8px; background: var(--bg); }
 .compose .box:focus-within { border-color: var(--tint); }
@@ -180,9 +186,17 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 summary { cursor: pointer; color: var(--tint); }
 .fields { display: grid; gap: 12px; margin-top: 12px; }
 .fields p { margin: 0; overflow-wrap: anywhere; }
+.place { overflow-wrap: anywhere; }
 .badge { flex: none; display: inline-block; padding: 1px 9px; border: 1px solid var(--line); border-radius: 99px; font-size: 13px; color: var(--quiet); white-space: nowrap; }
 .badge.good { color: var(--ink); border-color: var(--tint); }
+.badge.new { margin-left: 8px; color: var(--ink); border-color: var(--tint); }
 .badge.bad { color: var(--bad); border-color: currentColor; }
+.review :is(h3, p, dl, dd, ul) { margin: 0; }
+.review h3:focus { outline: none; }
+.review dl { display: grid; gap: 12px; }
+.review dt { font-weight: 600; font-size: 14px; }
+.review dd { overflow-wrap: anywhere; }
+.review ul { padding-left: 20px; }
 .health { margin: 10px 0; }
 .health p { margin: 0 0 6px; }
 .swapped { margin: 0 8px 8px; }
@@ -251,6 +265,8 @@ button.marker { min-height: 0; padding: 0 6px; margin: 0 2px; border-radius: 6px
 .head > :first-child { flex: 1 1 240px; }
 .check { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 400; }
 label.check > input { margin: 0; }
+.sorting { display: grid; gap: 10px; margin: 12px 0 18px; }
+.sorting .panel { margin-top: 4px; }
 .search { gap: 8px; margin-bottom: 24px; }
 .search .row { flex-wrap: nowrap; }
 .search button[type=submit], .compose .choices button, .compose .main { flex: none; }
@@ -270,13 +286,26 @@ dialog.small form > * { margin: 0; }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
 .reading { margin-top: 14px; }
 .reading section { padding: 10px 12px; border-radius: 10px; }
+.asked { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading section p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading .cited { background: var(--mine); }
 .reading img { width: 100%; border: 1px solid var(--line); }
 
+/* A new scheduled question */
+.composer { margin-top: 14px; }
+.question p { margin: 0; }
+.question p.quiet { margin-top: -8px; }
+.question ol { margin: 8px 0; padding-left: 24px; }
+.question ol small { display: block; color: var(--quiet); }
+.question .days { gap: 4px 16px; margin-top: 5px; }
+.question .days label { margin: 0; min-height: 40px; }
+.question .cap { margin-block: 5px 16px; }
+.question .cap label { flex: 1 1 120px; }
+
 /* Digests */
 fieldset { border: 0; margin: 0; padding: 0; }
 legend { font-weight: 600; font-size: 14px; padding: 0; }
+.repeat p { margin: 0 0 12px; }
 .lines { margin: 8px 0 0; padding-left: 20px; }
 .group { margin: 14px 0; }
 .group .check { margin-bottom: 4px; overflow-wrap: anywhere; }
@@ -287,6 +316,10 @@ legend { font-weight: 600; font-size: 14px; padding: 0; }
 .counts :is(th, td):last-child { padding-right: 0; }
 .picks { max-height: 320px; overflow: auto; margin-top: 10px; }
 .files form.panel { margin-top: 12px; }
+.asked { white-space: pre-wrap; overflow-wrap: anywhere; }
+.files div.asked { max-height: 260px; overflow-y: auto; margin: 6px 0 12px; }
+.words p { margin: 0 0 12px; }
+.words > p:first-child:focus { outline: none; }
 
 /* Only the recovery page is ever printed. */
 @media print {

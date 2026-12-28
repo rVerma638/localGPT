@@ -115,15 +115,22 @@ extension HomeStore {
             var result = MigrationResult(parts: [.chats, .files, .facts, .digests, .schedules, .results].map { .init(kind: $0) })
             let places = try add(items, from: reader, for: person.id, to: &result)
             try add(chats, places, Dictionary(found.items.map { ($0.id, $0.fingerprint) }, uniquingKeysWith: { first, _ in first }), lastSaved: reader.lastSaved, for: person, to: &result)
+            var results: [Int] = []
             try db.locked {
                 try db.transaction {
                     let homes = try add(digests, places, for: person.id, to: &result)
-                    if choice.schedules != false { try addSchedules(found, homes, places, for: person.id, to: &result) }
+                    if choice.schedules != false { results = try addSchedules(found, homes, places, for: person.id, to: &result) }
                     if choice.instructions == true, let text = found.instructions {
                         try set("instructions", to: text)
                         result.instructions = true
                     }
                 }
+            }
+            // localGPT.app made these, so they aren't news, also when they are from after this home was upgraded.
+            if !results.isEmpty {
+                try self.chats(of: person).open(results.map { (.digest, $0) }, existing: [
+                    .digest: Set(try runs(of: person.id).map(\.id)), .question: Set(try taskRuns(of: person.id).map(\.id))
+                ])
             }
             return result
         }
@@ -251,7 +258,7 @@ extension HomeStore {
     }
 
     /// Call it inside a transaction.
-    private func addSchedules(_ found: DesktopContents, _ digests: [UUID: UUID], _ places: Places, for person: UUID, to result: inout MigrationResult) throws {
+    private func addSchedules(_ found: DesktopContents, _ digests: [UUID: UUID], _ places: Places, for person: UUID, to result: inout MigrationResult) throws -> [Int] {
         let mine = Set(try schedulesInHome(of: person)), files = Dictionary(uniqueKeysWithValues: found.digests.map { ($0.id, $0.files.map(places)) })
         var count = mine.count, waiting = try awaitingHandoff(of: person), known: [UUID: DesktopContents.Schedule] = [:]
         // The one still in use comes first in case there is no room for all.
@@ -279,7 +286,7 @@ extension HomeStore {
 
         // Results are listed and dropped by their number, so older ones get numbers below those that are here.
         let numbers = try db.rows("SELECT coalesce(min(id), 1), count(*) FROM run WHERE account_id = ?", [.text(person.uuidString)]) { ($0.int(0), $0.int(1)) }[0]
-        var next = min(try db.rows("SELECT coalesce(min(id), 1) FROM run") { $0.int(0) }[0], numbers.0) - 1, room = Self.runCount - numbers.1
+        var added: [Int] = [], next = min(try db.rows("SELECT coalesce(min(id), 1) FROM run") { $0.int(0) }[0], numbers.0) - 1, room = Self.runCount - numbers.1
         for run in found.runs.filter({ known[$0.schedule] != nil }).sorted(by: { $0.due > $1.due }) {
             let schedule = Self.imported(run.schedule, for: person), due = Self.seconds(run.due)
             result[.results].chosen += 1
@@ -292,10 +299,12 @@ extension HomeStore {
                            [.int(next), .text(person.uuidString), .text(schedule.uuidString), .text(run.name), .int(due), .int(due),
                             .text(try Self.text(known[run.schedule].flatMap { files[$0.digest] } ?? [])),
                             .text(try Self.text(run.citations.map { $0.moved(to: places($0.sourceID)) }))])
+            added.append(next)
             next -= 1
             room -= 1
             result[.results].added += 1
         }
+        return added
     }
 
     /// Call it inside `locked`.

@@ -31,6 +31,8 @@ struct DigestRun: Equatable {
     let name: String
     /// When it was due, which is earlier than `finished` after the Mac slept.
     let due: Date
+    /// The time zone of its schedule. Nil when someone ran it by hand, or when the schedule was removed.
+    let zone: String?
     let finished: Date
     let scheduled: Bool
     /// Places in the texts, never their words, so a removed file leaves nothing behind.
@@ -130,13 +132,17 @@ extension HomeStore {
                     [.text(person.uuidString)], read: Self.schedule)
     }
 
-    private static func first(_ timing: ScheduleTiming, now: Date) throws -> Date {
-        guard let first = timing.next(after: now) else { throw HomeError.invalid("Choose a time in the future.") }
+    /// The first slot of a schedule that starts now. `processed` is the last one that ran before it was stopped.
+    static func start(_ next: (Date) -> Date?, after processed: Date? = nil, now: Date) throws -> Date {
+        // After the clock went back, the next slot can be one that already ran. A slot further ahead than
+        // a day comes from a clock that was wrong, and must not hold the schedule up until then.
+        let ran = processed.flatMap { $0 < now.addingTimeInterval(86_400) ? $0 : nil }
+        guard let first = next(max(now, ran ?? now)) else { throw HomeError.invalid("Choose a time in the future.") }
         return first
     }
 
     func addSchedule(_ timing: ScheduleTiming, for digest: UUID, of person: UUID, now: Date = Date()) throws {
-        let first = try Self.first(timing, now: now)
+        let first = try Self.start(timing.next, now: now)
         try db.locked {
             try db.transaction {
                 _ = try self.digest(digest, of: person)
@@ -159,10 +165,7 @@ extension HomeStore {
                     guard try !awaitingHandoff(of: person).contains(id) else {
                         throw HomeError.busy("localGPT.app may still run this schedule, so it stays paused here until the move is finished.")
                     }
-                    // After the clock went back, the next slot can be one that already ran. A slot further ahead than
-                    // a day comes from a clock that was wrong, and must not hold the schedule up until then.
-                    let ran = schedule.processed.flatMap { $0 < now.addingTimeInterval(86_400) ? $0 : nil }
-                    try restart(id, from: try Self.first(schedule.timing, now: max(now, ran ?? now)))
+                    try restart(id, from: try Self.start(schedule.timing.next, after: schedule.processed, now: now))
                 } else {
                     try db.execute("UPDATE schedule SET state = 'stopped' WHERE id = ? AND state IN ('active', 'paused')", [.text(id.uuidString)])
                 }
@@ -181,9 +184,12 @@ extension HomeStore {
 
     func runs(of person: UUID) throws -> [DigestRun] {
         try db.locked {
-            try db.rows("SELECT id, name, due, finished, schedule_id IS NOT NULL, citations, problem FROM run WHERE account_id = ? ORDER BY id DESC",
-                        [.text(person.uuidString)]) {
-                DigestRun(id: $0.int(0), name: $0.text(1), due: Self.date($0.int(2)), finished: Self.date($0.int(3)), scheduled: $0.int(4) == 1,
+            try db.rows("""
+            SELECT r.id, r.name, r.due, r.finished, r.schedule_id IS NOT NULL, r.citations, r.problem, s.timing
+            FROM run r LEFT JOIN schedule s ON s.id = r.schedule_id WHERE r.account_id = ? ORDER BY r.id DESC
+            """, [.text(person.uuidString)]) {
+                DigestRun(id: $0.int(0), name: $0.text(1), due: Self.date($0.int(2)),
+                          zone: $0.data(7).isEmpty ? nil : try JSONDecoder().decode(ScheduleTiming.self, from: $0.data(7)).zoneID, finished: Self.date($0.int(3)), scheduled: $0.int(4) == 1,
                           citations: try JSONDecoder().decode([KnowledgeMatch].self, from: $0.data(5)), problem: $0.text(6))
             }
         }

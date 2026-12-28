@@ -65,7 +65,7 @@ await button(page, "Connect").click();
 await page.getByRole("checkbox", { name: "Family Large" }).check();
 await page.getByText("1 of 1 models on").waitFor();
 
-const pages = ["Files and facts", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"];
+const pages = ["Files and facts", "Projects", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"];
 
 await check("Every page marks its menu entry, names itself and takes focus", async () => {
   for (const name of pages) {
