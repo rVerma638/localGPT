@@ -17,7 +17,9 @@ final class ChildTests: HomeTestCase {
     private let open: Set<String> = [
         "POST /api/password", "DELETE /api/sessions/others", "GET /api/usage", "GET /api/rules", "GET /api/models",
         "GET /api/chats", "GET /api/chats/:id", "PATCH /api/chats/:id", "DELETE /api/chats/:id", "POST /api/chats/search",
-        "POST /api/chats/:id/stop", "GET /api/chats/:id/reply"
+        "POST /api/chats/:id/stop", "GET /api/chats/:id/reply", "PUT /api/folders",
+        // Always empty for a child, who has no digests or scheduled questions.
+        "GET /api/notices", "POST /api/notices/opened"
     ]
 
     /// A new address refuses children until someone lists it above.
@@ -35,6 +37,8 @@ final class ChildTests: HomeTestCase {
             }
             let models = try await robin.call(.get, "/api/models") as? [Any]
             XCTAssertEqual(models?.count, 0)
+            let news = try await robin.call(.get, "/api/notices") as? [Any]
+            XCTAssertEqual(news?.count, 0)
             try await robin.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Hi", "files": [shared]], expect: 403)
             XCTAssertFalse(robin.received.contains("wombat"))
             let sent = await fake.requests
