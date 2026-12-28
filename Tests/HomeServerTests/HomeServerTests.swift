@@ -87,8 +87,20 @@ actor FakeProvider {
 /// A browser-like caller that keeps the session and remembers every byte it was sent.
 final class Browser {
     let client: any TestClientProtocol
-    var session: String?
-    var received = ""
+    private let lock = NSLock()
+    private var signedIn: String?
+    private var replies = ""
+
+    /// A test may send several requests at once, and each one adds to these.
+    var session: String? {
+        get { lock.withLock { signedIn } }
+        set { lock.withLock { signedIn = newValue } }
+    }
+    /// Every reply so far.
+    var received: String {
+        get { lock.withLock { replies } }
+        set { lock.withLock { replies = newValue } }
+    }
 
     init(_ client: any TestClientProtocol) { self.client = client }
 
@@ -101,7 +113,8 @@ final class Browser {
         if body != nil { headers[.contentType] = "application/json" }
         let data = try body.map { ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: $0)) }
         let response = try await client.execute(uri: path, method: method, headers: headers, body: data) { $0 }
-        received += String(buffer: response.body) + response.headers.map(\.description).joined()
+        let reply = String(buffer: response.body) + response.headers.map(\.description).joined()
+        lock.withLock { replies += reply }
         XCTAssertEqual(Int(response.status.code), status, "\(method) \(path): \(String(buffer: response.body))")
         XCTAssertNil(response.headers[.setCookie], "browsers send cookies to every port of a host")
         let object = try? JSONSerialization.jsonObject(with: Data(response.body.readableBytesView))
@@ -213,6 +226,19 @@ class HomeTestCase: XCTestCase {
 }
 
 final class HomeServerTests: HomeTestCase {
+    func testATestCanSendRequestsAtOnce() async throws {
+        try await withHome { browser, _, _, _ in
+            browser.received = ""
+            try await browser.call(.get, "/api/chats")
+            let length = browser.received.utf8.count
+            XCTAssertGreaterThan(length, 0)
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<200 { group.addTask { _ = try? await browser.call(.get, "/api/chats") } }
+            }
+            XCTAssertEqual(browser.received.utf8.count, length * 201, "no reply is lost")
+        }
+    }
+
     func testSetupNeedsTheCodeAndHappensOnce() async throws {
         let server = try server()
         XCTAssertTrue(try server.entrance().absoluteString.hasSuffix("#setup=" + server.setupCode))
