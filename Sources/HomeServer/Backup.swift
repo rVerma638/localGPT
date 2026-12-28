@@ -133,8 +133,8 @@ extension HomeStore {
     static func purpose(ofFile name: String) -> String? {
         if name == file { return "home" }
         if name == libraryFile(nil) { return "files/shared" }
-        guard name.hasSuffix(".v1.db"), let kind = ["chats", "files"].first(where: { name.hasPrefix($0 + "-") }) else { return nil }
-        let id = String(name.dropFirst(6).dropLast(6))
+        guard name.hasSuffix(".v1.db"), let kind = ["chats", "files", "project"].first(where: { name.hasPrefix($0 + "-") }) else { return nil }
+        let id = String(name.dropFirst(kind.count + 1).dropLast(6))
         return UUID(uuidString: id)?.uuidString.lowercased() == id ? "\(kind)/\(id)" : nil
     }
 
@@ -238,6 +238,9 @@ extension HomeStore {
                     if exists(Self.chatFile(person)) { databases.append((Self.chatFile(person), try openChats(of: person).db)) }
                     if exists(Self.libraryFile(person)) { databases.append((Self.libraryFile(person), try openLibrary(of: person).db)) }
                 }
+                for project in try liveProjects() where exists(Self.projectFile(project)) {
+                    databases.append((Self.projectFile(project), try openLibrary(named: Self.projectFile(project)).db))
+                }
                 if exists(Self.libraryFile(nil)) { databases.append((Self.libraryFile(nil), try openLibrary(of: nil).db)) }
                 func holdRest(_ index: Int) throws -> T {
                     guard index < databases.count else { return try body(databases) }
@@ -284,6 +287,7 @@ extension HomeStore {
                 _ = try restored.library(of: person.id)
             }
             _ = try restored.library(of: nil)
+            for project in try restored.db.locked({ try restored.liveProjects() }) { _ = try restored.library(ofProject: project) }
             try restored.db.locked {
                 try restored.db.transaction {
                     // Everyone signs in again, and links that were still out no longer work.

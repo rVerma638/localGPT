@@ -46,10 +46,13 @@ async function nextKey(person) {
 /// Goes on with the keyboard until it is on the control with this name.
 async function reach(person, key, name) {
   const passed = [];
-  for (let presses = 0; presses < 90; presses++) {
+  for (let presses = 0, last; presses < 90; presses++) {
     const now = await look(person.page);
     if (now && (typeof name === "string" ? now.name === name : name.test(now.name))) return;
     passed.push(now?.name.slice(0, 30));
+    // A busy page can stand still for a moment, and would use up all the presses.
+    if (now && now.stop === last) await sleep(50);
+    last = now?.stop;
     await person.page.keyboard.press(key);
   }
   throw new Error(`The keyboard didn’t get to ${name}. It passed ${passed.join(" | ")}`);
