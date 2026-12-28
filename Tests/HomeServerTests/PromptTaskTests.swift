@@ -202,7 +202,7 @@ final class PromptTaskTests: HomeTestCase {
             let run = try server.store.claim(task, for: id, due: self.at(1), now: self.at(1.1))
             XCTAssertNotNil(run)
             try await kim.call(.patch, "/api/tasks/\(task.id)", ["active": false])
-            XCTAssertThrowsError(try server.store.checkStillWanted(task, for: id))
+            XCTAssertThrowsError(try server.store.checkStillWanted(task, for: id, again: false))
             try await server.runDueTasks(now: self.at(25))
             XCTAssertEqual(try server.store.taskRuns(of: id).count, 1)
             await fake.release()
@@ -308,6 +308,16 @@ final class PromptTaskTests: HomeTestCase {
             try server.store.endInterruptedTaskRuns()
             run = try await latest()
             XCTAssertEqual(run["status"] as? String, "uncertain")
+
+            // Taken back before it was sent.
+            try await ask("Never sent", ["name": "Taken back"])
+            let second = try XCTUnwrap(try server.store.tasks(of: id).first { $0.name == "Taken back" })
+            let next = try XCTUnwrap(try server.store.claim(second, for: id, due: self.at(26), now: self.at(26)))
+            try await kim.call(.post, "/api/task-runs/\(next)/cancel", [:])
+            try server.store.taskBlocked(next, of: second, HomeError.cancelled.localizedDescription, outcome: .cancelled, stops: false)
+            run = try await latest()
+            XCTAssertEqual(run["status"] as? String, "cancelled")
+            XCTAssertNil(run["chat"])
 
             let others = try await runs(owner)
             XCTAssertTrue(others.isEmpty)
