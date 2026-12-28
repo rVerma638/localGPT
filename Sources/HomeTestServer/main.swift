@@ -3,7 +3,9 @@ import HomeServer
 
 // The home server for browser tests. It is not part of either app. It never uses the Keychain, and it opens
 // only a folder inside the temporary directory, so it can't reach a real home.
-// Usage: HomeTestServer <existing folder> <port>
+// Usage: HomeTestServer <existing folder> <port> [desktop] [tasks]
+// With "desktop" it also makes invented localGPT.app data in the folder, for the preview of a move.
+// With "tasks" it asks scheduled questions, which both apps leave off.
 // HOME_TEST_CHILDREN=1 allows child accounts, which no app does yet.
 
 func refuse(_ reason: String) -> Never {
@@ -12,8 +14,9 @@ func refuse(_ reason: String) -> Never {
 }
 
 let arguments = CommandLine.arguments
-guard arguments.count == 3, let port = Int(arguments[2]), (1024...65535).contains(port), port != HomeServer.defaultPort else {
-    refuse("Usage: HomeTestServer <existing folder> <port other than \(HomeServer.defaultPort)>")
+let extras = Set(arguments.dropFirst(3))
+guard arguments.count >= 3, extras.isSubset(of: ["desktop", "tasks"]), let port = Int(arguments[2]), (1024...65535).contains(port), port != HomeServer.defaultPort else {
+    refuse("Usage: HomeTestServer <existing folder> <port other than \(HomeServer.defaultPort)> [desktop] [tasks]")
 }
 // Links are followed first, or one could lead out of the temporary directory.
 let folder = URL(fileURLWithPath: arguments[1]).resolvingSymlinksInPath().standardizedFileURL
@@ -25,8 +28,16 @@ guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder
     refuse("The folder must exist inside \(temporary.path).")
 }
 
+var desktop: DesktopSource?
+if extras.contains("desktop") {
+    let sample = folder.appendingPathComponent("desktop-app")
+    if !FileManager.default.fileExists(atPath: sample.path) { try DesktopSample.write(to: sample) }
+    desktop = DesktopSource(folder: sample, key: DesktopSample.key)
+}
+
 // Synthetic and public. It protects nothing.
-let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port,
+let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port, desktop: desktop,
+                                       runsPromptTasks: extras.contains("tasks"),
                                        childAccounts: ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1")
 let entrance = try server.entrance().absoluteString
 try await server.run {

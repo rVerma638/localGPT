@@ -25,7 +25,7 @@ final class AccessTests: HomeTestCase {
 
         var name: String { "\(method.rawValue) \(path)" }
         func path(_ id: String) -> String {
-            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id)
+            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id)
         }
     }
 
@@ -41,6 +41,11 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .delete, "/api/sessions/others"), Route(.signedIn, .get, "/api/usage"),
         Route(.signedIn, .get, "/api/models"), Route(.signedIn, .get, "/api/chats"), Route(.signedIn, .get, "/api/chats/:id"),
         Route(.signedIn, .patch, "/api/chats/:id", ["title": "Changed", "pinned": true]), Route(.signedIn, .post, "/api/chats/search", ["text": "wombat"]),
+        Route(.owner, .get, "/api/migration"), Route(.owner, .post, "/api/migration/preview", [:]),
+        Route(.signedIn, .put, "/api/folders", ["from": "Trips", "to": "Travel"]),
+        Route(.signedIn, .get, "/api/notices"), Route(.signedIn, .post, "/api/notices/opened", ["results": [["kind": "digest", "id": 1]]]),
+        Route(.signedIn, .get, "/api/templates"), Route(.signedIn, .post, "/api/templates", ["name": "Added", "text": "Added"]),
+        Route(.signedIn, .put, "/api/templates/:id", ["name": "Changed", "text": "Changed"]), Route(.signedIn, .delete, "/api/templates/:id"),
         Route(.signedIn, .put, "/api/models/preferred", ["provider": some, "model": "small"]),
         Route(.signedIn, .delete, "/api/chats/:id"), Route(.signedIn, .post, "/api/chats/:id/stop"), Route(.signedIn, .get, "/api/chats/:id/reply"),
         Route(.signedIn, .post, "/api/messages", ["provider": some, "model": "small", "text": "Hi"]),
@@ -65,6 +70,8 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .get, "/api/projects"), Route(.signedIn, .post, "/api/projects", ["name": "Added"]),
         Route(.signedIn, .patch, "/api/projects/:id", ["name": "Changed"]), Route(.signedIn, .delete, "/api/projects/:id"),
         Route(.signedIn, .put, "/api/projects/:id/settings", ["instructions": "Changed"]),
+        Route(.signedIn, .post, "/api/projects/:id/collections", ["name": "Added"]),
+        Route(.signedIn, .patch, "/api/projects/:id/collections/:collection", ["name": "Changed"]), Route(.signedIn, .delete, "/api/projects/:id/collections/:collection"),
         Route(.signedIn, .post, "/api/projects/:id/members", ["name": "Kim"]),
         Route(.signedIn, .put, "/api/projects/:id/members/:member", ["manager": false]), Route(.signedIn, .delete, "/api/projects/:id/members/:member"),
 
