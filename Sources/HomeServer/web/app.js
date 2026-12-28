@@ -1548,7 +1548,10 @@ async function openReader(id, ordinal = 0, fingerprint) {
 // Digests
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-const moment = (date, timeZone) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: timeZone && timeZone !== zone() ? "short" : undefined });
+/// In this browser's time zone, or in another one with its name.
+const moment = (date, timeZone, named = timeZone && timeZone !== zone()) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: named ? "short" : undefined });
+/// When a run was due, as its schedule says it. Without the schedule, this browser's time, and it says which zone that is.
+const dueTime = (run) => moment(run.due, run.zone ?? zone(), run.zone !== zone());
 // 1 January 2023 was a Sunday, which is day 1.
 const weekdays = Array.from({ length: 7 }, (_, index) => new Date(2023, 0, 1 + index).toLocaleDateString(undefined, { weekday: "long" }));
 const clockTime = ({ hour, minute }) => new Date(2023, 0, 1, hour, minute).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -1600,8 +1603,8 @@ const openDigests = () => openPage("digests", "Digests", async () => {
       if (news.hidden) return [];
       const problem = rowProblem(), items = state.news;
       return [h("h2", {}, "New"), h("ul", { className: "files" }, items.map((item) => h("li", { "data-row": `new-${item.kind}-${item.id}` }, h("div", { className: "head" },
-        h("div", {}, h("strong", {}, item.name), h("small", {}, `${item.kind === "digest" ? "Digest" : "Question"} for ${moment(item.due)}. ${item.done ? "Completed" : "Needs a look"}`)),
-        h("button", { type: "button", "aria-label": `Open ${item.name}, ${moment(item.due)}`, onclick: (event) => run(event.currentTarget, problem, () => open(item)) }, "Open"))))),
+        h("div", {}, h("strong", {}, item.name), h("small", {}, `${item.kind === "digest" ? "Digest" : "Question"} for ${dueTime(item)}. ${item.done ? "Completed" : "Needs a look"}`)),
+        h("button", { type: "button", "aria-label": `Open ${item.name}, ${dueTime(item)}`, onclick: (event) => run(event.currentTarget, problem, () => open(item)) }, "Open"))))),
       problem, items.length > 1 && h("div", { className: "row" }, h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => { await mark(items)(); main.querySelector("h1").focus(); }, "All marked as opened.") }, "Mark all as opened"))].filter(Boolean);
     });
   };
@@ -1662,8 +1665,8 @@ async function questionParts() {
     const [word, className] = runWords[item.status];
     return h("li", { "data-row": "question-" + item.id, tabIndex: -1 }, h("div", { className: "head" },
       h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word), isNew("question", item.id) && [" ", h("span", { className: "badge" }, "New")],
-        h("small", {}, "For " + moment(item.due)), item.source && h("small", {}, from(item.source))),
-      item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${moment(item.due)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
+        h("small", {}, "For " + dueTime(item)), item.source && h("small", {}, from(item.source))),
+      item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${dueTime(item)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
     item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem));
   };
   let shown = {};
@@ -1697,7 +1700,7 @@ function runRow(run, take) {
   const problem = rowProblem();
   const late = new Date(run.finished) - new Date(run.due) > 120000;
   return h("li", { "data-row": "digest-" + run.id, tabIndex: -1 }, h("div", { className: "head" },
-    h("div", {}, h("strong", {}, run.name), isNew("digest", run.id) && [" ", h("span", { className: "badge" }, "New")], h("small", {}, (run.scheduled ? "Scheduled for " : "Run by hand, ") + moment(run.due) + (late ? `, ran ${moment(run.finished)}` : ""))),
+    h("div", {}, h("strong", {}, run.name), isNew("digest", run.id) && [" ", h("span", { className: "badge" }, "New")], h("small", {}, (run.scheduled ? "Scheduled for " + dueTime(run) : "Run by hand, " + moment(run.due)) + (late ? `, ran ${moment(run.finished, run.zone)}` : ""))),
     sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)), "Result removed.")), problem,
   run.problem ? h("p", { className: "bad" }, run.problem) : !run.lines.length ? h("p", { className: "quiet" }, "Nothing open. Every checklist item is done.")
     : h("ul", { className: "lines" }, run.lines.map((line) => h("li", {}, line.text === undefined ? h("span", { className: "quiet" }, "This text was removed or changed.")
