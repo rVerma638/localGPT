@@ -209,6 +209,16 @@ The other addresses take the project's `id`:
 - `GET` and `POST /api/files?project=<id>`, and `project` in `POST /api/facts` and `POST /api/files/search`. Without it, project files are left out. A project's file has `project` beside `entry` and `shared`.
 - `/api/files/:id` and `/api/facts/:id` work without it.
 
+### On the page
+
+**Added for [#30](https://github.com/rVerma638/localGPT/issues/30), on a branch.**
+
+- **One place decides what is in view.** The menu shows the project someone is in. The chat list, new chats, file choices and search all follow it. Opening a chat goes to its project. A reload comes back to it.
+- **Search stays in the project.** `filter.project` in `POST /api/chats/search` limits it, and answers 404 to anyone who isn't in the project. Outside a project, search covers all of a person's chats and names the project of each.
+- **Removal clears the page.** The page asks for its projects every ten seconds, when its window is used again, and when the server refuses something in a project or a reply there breaks off. Then the open chat, project page, file, results and unsent text of that project go. Until it asks, what was already on the screen stays there.
+- **Names stay out of the browser's history.** The tab says "Files, people and settings" instead of the project's name.
+- **A folder name is the person's own,** so renaming a folder reaches chats with that folder in all their projects, and the page says so. Chats hidden by a removal keep theirs.
+
 ## ADR 029 · Approval for tasks
 
 **26 December 2026 · [#50](https://github.com/rVerma638/localGPT/issues/50), on a branch.** Completes the conditions in ADR 026. Tasks still stay turned off in every build, until the owner decides to turn them on and the page can show them.
@@ -224,6 +234,30 @@ The other addresses take the project's `id`:
 The home's shared instructions are sent with every question and aren't part of the approval. An admin can change them.
 
 home.v1.db moves to version 12, one way.
+
+## ADR 048 · New results
+
+**26 December 2026 · [#47](https://github.com/rVerma638/localGPT/issues/47), on a branch.** Notices stay inside Home. Nothing goes to the Mac's or a phone's notification center, where others could read it.
+
+- **New means made by Home itself and not opened yet.** That is a scheduled digest, or a scheduled question that is over, whether it worked or not. What someone did themselves isn't news: a digest run by hand, and a question they stopped, cancelled or tried again.
+- **Opening it marks it,** and so does opening its chat from anywhere, or reading that chat while the answer finishes. Seeing it in a list doesn't.
+- **What was opened is kept in the person's own chat file,** so it holds in every browser, after a restart and in a backup, and nobody else can tell. A notice holds a name and a time, and none of the result.
+- **Results from before the upgrade don't count as new.**
+- **An open page looks every ten seconds,** and not while it is in the background. The count is on Digests, and on the menu button of a phone.
+
+Chat files move to version 6, one way. home.v1.db keeps its version.
+
+## ADR 047 · What became of a scheduled question
+
+**26 December 2026 · [#38](https://github.com/rVerma638/localGPT/issues/38), on a branch.** Shows the tasks of ADR 026 to 029 on the Digests page, beside digest results. Tasks stay turned off, so neither app shows any of it yet.
+
+- **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), cancelled (taken back before it was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
+- **The reason is always Home's own sentence.** It is the one saved with the run, or the note under its reply. Neither holds a provider's words.
+- **The source is the provider, the model and the names of the chosen files,** with a count of files that are gone. It comes from the run's chat, or from its task when nothing was sent. When both are gone, it is left out.
+- **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
+- **A question without a valid approval says so,** because its runs are skipped. There is no form for a new question and no button to approve one yet. Both belong with the decision to turn tasks on.
+
+Only the test server can turn tasks on. The way to do so is visible inside this package only, and both apps use another one that can't.
 
 ## ADR 028 · Limits for tasks
 
@@ -271,7 +305,7 @@ home.v1.db moves to version 10, one way.
 
 - **Off until the owner sets it.** The owner names a folder that exists, daily or weekly, and how many to keep, from 1 to 60. It needs a backup code first. Home never makes the folder, so a disk that isn't connected gives an error instead of a copy in the wrong place.
 - **Checked before it counts.** The file is written under a temporary name, then read back and prepared for a restore in full, with the same code a new Mac runs. Only then does it get its name, and only after that are the oldest removed. If any step fails, the file goes and the earlier ones stay.
-- **Home deletes only its own.** It keeps a list of what it made, and leaves a file alone when its size changed. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
+- **Home deletes only its own.** It keeps a list of what it made, with the SHA-256 of each. Before it removes one, it reads the whole file and compares. A file that is something else now is left alone and forgotten, and one that can't be read is left alone and tried again after the next backup. The settings and the file are checked once more at the moment of deleting. Another folder starts a new list, and the files in the old folder stay. Turning backups off deletes nothing.
 - **A crash at any point** leaves the earlier backups whole. The next run tidies up.
 - **Failures are shown to the owner** in our own words and tried again after an hour. The activity log says that a backup was made, without its folder.
 - **Settings that change meanwhile win.** A new owner, a new code or other settings make a backup in progress worthless, so it is thrown away. Taking over ends automatic backups, because the earlier owner chose the folder. A restored home starts with them off, so two Macs never tidy the same folder.
@@ -321,15 +355,60 @@ A provider's list shows neither that a key works nor that a model can chat. Home
 
 Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
 
+## ADR 022 · Reading localGPT.app's data
+
+**26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.
+
+- **The caller names the folder and the key.** The reader never looks for the real folder, never asks the Keychain and never reads provider keys, which people enter again in Home.
+- **The original isn't touched.** Opening a database can write to it, so the library is opened from an encrypted copy in another folder, which is removed afterwards. The folder is compared before and after reading, and a change in between stops the reading.
+- **Versions.** Each version that added something renamed the field that holds the model, so earlier versions stop there. The reader knows all seven names. An unknown field, message kind, file version or library version means later data, and nothing is read.
+
+| In localGPT.app | Versions | Becomes in Home |
+|---|---|---|
+| Chats with OpenAI, NVIDIA or the demo | All | A person's chats, in the same order. The app kept no dates. Home must match the service and model to a provider. |
+| A question without an answer | All | Kept as unanswered and never sent |
+| Texts and facts in the history | `defaultModel` to `referenceModel` | Private files and facts |
+| Files and facts in library.v1.db | `libraryModel` | Private files and facts, with their original bytes |
+| Weekly schedule | `scheduleModel` | A digest and a paused schedule |
+| Digests, schedules, earlier schedules | From `actionModel` | Digests and paused schedules |
+| Results | From `scheduleModel` | Results in Activity, as places in the texts |
+| Shared instructions | From `instructionsModel` | For the owner to accept, because they apply to everyone |
+| Provider keys, unfinished replies | All | Not moved. A waiting reply is reported, so the app can save it first. |
+
+- **What is missing is counted, not named.** Messages about gone files or unreadable results hold only numbers, so they can be shown and logged.
+- **Preview (#45).** The owner can see counts, duplicates, what can't move, where it would go and ways back, on the Backup page. It reads both sides and changes neither. The answer holds only counts and fixed words. No request can name a folder or a key: they come from whoever starts the server, and neither app passes them yet, so only the tests show it. Something is a duplicate when the same person already has the same text, or when it is in localGPT.app twice.
+- **Not covered.** The import (#48) and handing over schedules (#52).
+
 ## ADR 020 · Everyday chat in Home
 
 **25 December 2026 · On a branch stacked on step 6, pending checks on the owner's Mac.**
 
 - **Chats can be renamed, pinned, archived and restored.** These live in each person's own encrypted chat file. An archived chat can be read and searched, and the server refuses new messages until it is restored.
+- **Folders are names on chats.** Each person sorts their own chats, and a folder lasts as long as a chat is in it. Removing one keeps its chats. Pinned chats are the favorites, and archived ones keep their folder for when they are restored. Chat files move to version 4 for this, one way. home.v1.db keeps its version, so a build from before this opens the home and refuses each person's chats without changing them.
+- **Prompt templates belong to one person.** They are kept in that person's chat file, which moves to version 5, one way. Using one only fills the message box. It reaches a provider when the person sends the message.
 - **Search reads the person's file directly.** It opens no one else's and keeps no index, so there is no second copy of the text. Revisit this if a large history makes it slow.
 - **Unsent text stays in the browser tab.** It is kept in session storage with the open chat's ID, marked with the person, so a reload brings both back. It is not encrypted. It goes when the session ends in that tab, and it is never sent to the server before Send. Another tab doesn't see it.
 - **Nothing is sent again by itself.** After a failed or stopped reply a person can send the question again, edit it or ask in a new chat. When the page can't tell whether the reply finished, it offers only to check.
 - **Versions.** Chat files move to version 3 and home.v1.db to version 7, one way. Nothing changes in home.v1.db itself, so an earlier build stops at once instead of failing at the chats.
+
+## ADR 030 · Text extraction measured on made-up files
+
+**Accepted for issue #33, 26 December 2026.** `CitationCorpus` holds made-up text files and PDFs whose facts sit at known lines and pages. `CitationTests` asks about each fact through Home's API and opens the first passage found. It passes only if that passage holds the fact, names its line or page, and opens at the same words. Only what this measured was changed.
+
+| Problem | Files | Before | Now |
+|---|---|---|---|
+| Form feeds and Unicode separators counted as line ends | `printed.txt`, `separators.txt` | Line 41 cited as 43, line 88 as 91 | Lines end at LF, CR or CR LF, as in editors |
+| Joined letters such as ﬁ and ﬃ | `ligatures.txt`, `ligature-names.pdf`, `ligature-map.pdf` | Nothing found. In the PDFs only the joined ffi failed | A search also tries the joined spelling |
+| Invisible hyphens inside words | `soft-hyphens.txt` | Nothing found | Left out of passages |
+| Words divided over two lines | `hyphenated.txt`, `hyphenated.pdf` | Nothing found | A search also tries each division, for the first 16 words |
+| Text typed into a form field | `form.pdf` | Nothing found | Added at the end of its page's text. Password and hidden fields are left out |
+| Languages without spaces | `chinese.txt` | Nothing found | Unchanged, a known gap. Words are found only whole, between spaces |
+
+Already right before: the three kinds of line end, files over 64 KB, very long lines, byte order marks, separate accents, and PDFs with empty pages, turned pages, columns, spaces made by moving, or a hidden text layer.
+
+A text saved by an earlier build keeps its old line numbers, so its citations still open at the same words. Passages without invisible hyphens and with form fields apply to files added from now on. Add an older file again to get them.
+
+`gap` in the corpus marks a known failure, and its test fails once the gap is closed. Revisit for languages without spaces, which need another way to split words in the index. PDFs can only be measured on a Mac.
 
 ## ADR 019 · Digests and schedules in Home
 
@@ -345,6 +424,16 @@ Status and choices are stored as settings, so the database version stays the sam
 - **Results hold places, not words.** They store which lines were found, and the words are read from the file each time. Removing a file therefore removes its lines from earlier results. A schedule whose file is gone stops and says why.
 - **Restoring pauses schedules,** so two Macs with one backup don't both run them. Their owner starts them again.
 - **Not covered.** Digests written by a model, notifications, waking the Mac, and importing schedules from localGPT.app, which is step 7. home.v1.db moves to version 6, one way.
+
+## ADR 031 · Private access from other devices
+
+**26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
+
+- **Home keeps listening on 127.0.0.1 only.** A private network in front of it, Tailscale Serve first, carries encrypted connections from the household's devices.
+- **The network isn't an identity.** Home's accounts stay the only one. Each device is enrolled once with a code from the Mac, and the person still signs in.
+- **The network can be switched.** Home keeps its own protections and asks a network for two rules only: which addresses are its own, and how a public request looks. Switching ends every enrolled device.
+- **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
+- **Keys, backups, codes, setup and takeover stay on the Mac.**
 
 ## ADR 018 · Knowledge in Home
 
