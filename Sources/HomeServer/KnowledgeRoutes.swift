@@ -12,12 +12,22 @@ extension HomeStore {
         try opening { try openLibrary(of: person) }
     }
 
+    /// A project's files are in a library of their own too. Check first that the person is in the project.
+    static func projectFile(_ project: UUID) -> String { "project-\(project.uuidString.lowercased()).v1.db" }
+
+    func library(ofProject project: UUID) throws -> Library {
+        try opening { try openLibrary(named: Self.projectFile(project)) }
+    }
+
     /// Call it inside `opening`.
-    func openLibrary(of person: UUID?) throws -> Library {
-        let name = Self.libraryFile(person)
+    func openLibrary(of person: UUID?) throws -> Library { try openLibrary(named: Self.libraryFile(person)) }
+
+    /// Call it inside `opening`.
+    func openLibrary(named name: String) throws -> Library {
         if let library = libraries[name] { return library }
+        guard let purpose = Self.purpose(ofFile: name) else { throw HomeError.storage }
         let file = folder.appendingPathComponent(name)
-        let library = try Library(file: file, key: Self.derived(mainKey, "files/\(person?.uuidString.lowercased() ?? "shared")"))
+        let library = try Library(file: file, key: Self.derived(mainKey, purpose))
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         libraries[name] = library
         return library
@@ -38,14 +48,16 @@ actor ImportDesk {
 struct FileView: Encodable {
     let entry: LibraryEntry
     let shared: Bool
+    /// Set for a project's file, which only the people in the project can use, and only there.
+    var project: UUID?
 }
 
 /// Private and shared files, approved facts, search, and questions about them.
 extension HomeServer {
     static let fileLimit = 50 * 1024 * 1024
     static let libraryLimit = 1024 * 1024 * 1024
-    private static let fileCount = 2000
-    private static let removed = HomeError.missing("This file or fact has been removed.")
+    static let fileCount = 2000
+    static let removed = HomeError.missing("This file or fact has been removed.")
     static let lost = HomeError.missing("A file or fact in this chat was removed, so nothing was sent. Start a new chat to continue.")
 
     /// Child accounts wait for parental controls, here as in chat.
@@ -56,8 +68,10 @@ extension HomeServer {
     }
 
     /// Everyone may change their own files. Admins look after the shared ones.
-    private func editor(_ request: Request, shared: Bool) throws -> Account {
+    /// Everyone in a project may change its files.
+    private func editor(_ request: Request, shared: Bool, project: UUID? = nil) throws -> Account {
         let account = try reader(request)
+        if let project { try store.checkMember(account.id, of: project) }
         guard !shared || account.role.managesHome else { throw HomeError.notAllowed }
         return account
     }
@@ -66,29 +80,43 @@ extension HomeServer {
         [(try store.library(of: account.id), false), (try store.library(of: nil), true)]
     }
 
-    private func views(for account: Account) throws -> [FileView] {
+    /// Without a project, only the person's own and the shared ones. Digests and scheduled questions use those.
+    func views(for account: Account, project: UUID? = nil) throws -> [FileView] {
         try shelves(of: account).flatMap { shelf in try shelf.library.entries().map { FileView(entry: $0, shared: shelf.shared) } }
+            + (project.map { try views(ofProject: $0, for: account) } ?? [])
+    }
+
+    private func views(ofProject project: UUID, for account: Account) throws -> [FileView] {
+        try store.checkMember(account.id, of: project)
+        return try store.library(ofProject: project).entries().map { FileView(entry: $0, shared: false, project: project) }
     }
 
     /// The ones that are still there and that this person may use.
-    func files(_ ids: [UUID], for account: Account) throws -> [FileView] {
+    func files(_ ids: [UUID], for account: Account, project: UUID? = nil) throws -> [FileView] {
         guard !ids.isEmpty else { return [] }
-        return try views(for: account).filter { ids.contains($0.entry.id) }
+        return try views(for: account, project: project).filter { ids.contains($0.entry.id) }
     }
 
-    private func find(_ id: UUID, for account: Account) throws -> (library: Library, view: FileView) {
+    func find(_ id: UUID, for account: Account) throws -> (library: Library, view: FileView) {
         for shelf in try shelves(of: account) {
             if let entry = try shelf.library.entries().first(where: { $0.id == id }) {
                 return (shelf.library, FileView(entry: entry, shared: shelf.shared))
             }
         }
+        for project in try store.projects(of: account.id) {
+            if let view = try views(ofProject: project.id, for: account).first(where: { $0.entry.id == id }) { return (try store.library(ofProject: project.id), view) }
+        }
         throw Self.removed
     }
 
     /// Checks what the person may use again for every question.
-    func question(about files: [UUID], for account: Account) throws -> ReplyCenter.FileQuestion {
-        let shelves = try shelves(of: account)
-        return ReplyCenter.FileQuestion(sources: files) { question, history in
+    func question(about files: [UUID], for account: Account, project: UUID? = nil) throws -> ReplyCenter.FileQuestion {
+        var shelves = try shelves(of: account)
+        if let project {
+            try store.checkMember(account.id, of: project)
+            shelves.append((try store.library(ofProject: project), false))
+        }
+        return ReplyCenter.FileQuestion(sources: files) { [shelves] question, history in
             let chosen = Set(files)
             let known = try shelves.map { ($0.library, try $0.library.entries().filter { chosen.contains($0.id) }) }
             let entries = known.flatMap(\.1)
@@ -125,19 +153,35 @@ extension HomeServer {
     private struct ListView: Encodable {
         let files: [FileView]
         let canShare: Bool
+        /// Only in a project.
+        let collections: [FileCollection]?
     }
 
-    private func list(_ account: Account) throws -> Response {
-        try Self.json(ListView(files: try views(for: account), canShare: account.role.managesHome))
+    func list(_ account: Account, project: UUID? = nil) throws -> Response {
+        try Self.json(ListView(files: try project.map { try views(ofProject: $0, for: account) } ?? views(for: account), canShare: account.role.managesHome,
+                               collections: try project.map { try store.collections(of: $0, for: account.id) }))
+    }
+
+    /// The project named in an address. A wrong one is an error, so nobody adds to their own files by mistake.
+    static func project(_ request: Request) throws -> UUID? {
+        guard let text = request.uri.queryParameters.get("project") else { return nil }
+        guard let id = UUID(uuidString: text) else { throw HomeStore.noProject }
+        return id
+    }
+
+    private func library(for person: Account, shared: Bool, project: UUID?) throws -> Library {
+        guard let project else { return try store.library(of: shared ? nil : person.id) }
+        guard !shared else { throw HomeError.invalid("Choose either the project or the whole home.") }
+        return try store.library(ofProject: project)
     }
 
     func addKnowledge(to router: Router<BasicRequestContext>) {
-        router.get("/api/files") { request, _ in try self.list(try self.reader(request)) }
+        router.get("/api/files") { request, _ in try self.list(try self.reader(request), project: try Self.project(request)) }
 
         // The body is the file itself, so its name travels in a header.
         router.post("/api/files") { request, _ in
-            let shared = request.uri.queryParameters.get("shared") == "true"
-            let person = try self.editor(request, shared: shared)
+            let shared = request.uri.queryParameters.get("shared") == "true", project = try Self.project(request)
+            let person = try self.editor(request, shared: shared, project: project)
             let title = try Self.fileName(request.headers[.init("X-File-Name")!])
             try await self.imports.enter(person.id)
             do {
@@ -153,8 +197,8 @@ extension HomeServer {
                     throw HomeError.invalid(failure.localizedDescription)
                 }
                 // Someone's access can change while a large file arrives.
-                let person = try self.editor(request, shared: shared)
-                let library = try self.store.library(of: shared ? nil : person.id)
+                let person = try self.editor(request, shared: shared, project: project)
+                let library = try self.library(for: person, shared: shared, project: project)
                 try Self.checkRoom(in: library, for: bytes.count)
                 switch content {
                 case .note(let note):
@@ -166,7 +210,7 @@ extension HomeServer {
                 }
                 if shared { try self.store.record(.sharedAdded, by: person, title) }
                 await self.imports.leave(person.id)
-                return try self.list(person)
+                return try self.list(person, project: project)
             } catch {
                 await self.imports.leave(person.id)
                 if case .duplicate(let title)? = error as? LibraryError { throw HomeError.busy("This file is already here as “\(title)”.") }
@@ -179,6 +223,7 @@ extension HomeServer {
             let title: String
             let text: String
             let shared: Bool?
+            let project: UUID?
         }
         @Sendable func fact(_ form: Fact) throws -> KnowledgeSource {
             do { return try KnowledgeSource(kind: .fact, title: form.title, bytes: Data(form.text.utf8)) } catch {
@@ -188,13 +233,13 @@ extension HomeServer {
         router.post("/api/facts") { request, _ in
             let form = try await Self.body(Fact.self, request)
             let shared = form.shared ?? false
-            let person = try self.editor(request, shared: shared)
-            let library = try self.store.library(of: shared ? nil : person.id)
+            let person = try self.editor(request, shared: shared, project: form.project)
+            let library = try self.library(for: person, shared: shared, project: form.project)
             let fact = try fact(form)
             try Self.checkRoom(in: library, for: form.text.utf8.count)
             try library.add(fact)
             if shared { try self.store.record(.sharedAdded, by: person, fact.title) }
-            return try self.list(person)
+            return try self.list(person, project: form.project)
         }
         router.put("/api/facts/:id") { request, context in
             let id = try Self.id(context)
@@ -202,9 +247,11 @@ extension HomeServer {
             let (library, old) = try self.find(id, for: try self.reader(request))
             let person = try self.editor(request, shared: old.shared)
             guard old.entry.kind == "fact" else { throw HomeError.invalid("Only facts can be edited. Add the new version of the file instead.") }
-            do { try library.add(try fact(form).keeping(id), replacing: id) } catch LibraryError.missing { throw Self.removed }
+            let new = try fact(form).keeping(id)
+            do { try library.add(new, replacing: id) } catch LibraryError.missing { throw Self.removed }
+            try self.store.corrected(id, from: old.entry.fingerprint, to: new.fingerprint, by: person.id)
             if old.shared { try self.store.record(.sharedChanged, by: person, old.entry.title) }
-            return try self.list(person)
+            return try self.list(person, project: old.project)
         }
 
         router.delete("/api/files/:id") { request, context in
@@ -212,8 +259,9 @@ extension HomeServer {
             let (library, old) = try self.find(id, for: try self.reader(request))
             let person = try self.editor(request, shared: old.shared)
             do { try library.delete(id) } catch LibraryError.missing { throw Self.removed }
+            try self.store.changeMemory(of: person.id) { memory in memory.facts.removeAll { $0.id == id } }
             if old.shared { try self.store.record(.sharedRemoved, by: person, old.entry.title) }
-            return try self.list(person)
+            return try self.list(person, project: old.project)
         }
 
         struct Reading: Encodable {
@@ -247,14 +295,18 @@ extension HomeServer {
             let text: String
             /// Everything this person may read, when missing.
             let files: [UUID]?
+            /// Looks in this project's files only. Without it, no project's files are searched.
+            let project: UUID?
         }
         router.post("/api/files/search") { request, _ in
             let form = try await Self.body(Search.self, request)
             let person = try self.reader(request)
             guard form.text.utf8.count <= Library.queryByteLimit else { throw HomeError.invalid("Search for fewer words.") }
-            let shelves = try self.shelves(of: person).map { shelf in
-                let ids = Set(try shelf.library.entries().map(\.id))
-                return Shelf(shelf.library, form.files.map(ids.intersection) ?? ids)
+            if let project = form.project { try self.store.checkMember(person.id, of: project) }
+            let libraries = try form.project.map { [try self.store.library(ofProject: $0)] } ?? self.shelves(of: person).map(\.library)
+            let shelves = try libraries.map { library in
+                let ids = Set(try library.entries().map(\.id))
+                return Shelf(library, form.files.map(ids.intersection) ?? ids)
             }
             return try Self.json(try Evidence.search(form.text, in: shelves, limit: 20).map(PassageView.init))
         }
