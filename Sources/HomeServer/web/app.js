@@ -1385,6 +1385,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
   draw();
   return [h("p", { className: "quiet" }, "Ask about these in a new chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
       + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
+    h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
     search.form, uploadSection(view.canShare, take),
     h("section", { className: "section" }, h("h2", {}, "Yours"), own), h("section", { className: "section" }, h("h2", {}, "Shared with everyone"), shared),
     factSection(view.canShare, take)];
@@ -1420,6 +1421,109 @@ function factForm(old, label, save, take, extra) {
   h("label", {}, "Fact", h("textarea", { name: "text", rows: 3, required: true, maxLength: 60000, defaultValue: old.text })), extra, problem, h("div", { className: "row" }, button));
   return form;
 }
+
+/// Every word of a fact. A long one scrolls in a place of its own, also with the keyboard.
+const exactly = (title, text) => h("div", { className: "asked", ...text.length > 500 || text.split("\n").length > 8 ? { tabIndex: 0, role: "group", "aria-label": "All words of " + title } : {} }, text);
+
+/// Which facts go with every question this person asks. The first list is the server's own, and a question carries what is in it.
+const openMemory = () => openPage("files", "Memory", async () => {
+  const projects = await api("GET", "/projects");
+  let place = "", memory, files, turn = 0;
+  const read = async (where) => {
+    const project = where && "?project=" + where;
+    // A project's list has its own facts only, so this person's are read beside it.
+    const [now, own, others] = await Promise.all([api("GET", "/memory" + project), api("GET", "/files"), where ? api("GET", "/files" + project) : null]);
+    return { now, facts: [...own.files.filter((file) => !file.shared), ...others?.files ?? []].filter(({ entry }) => entry.kind === "fact"), shared: own.files.some((file) => file.shared && file.entry.kind === "fact") };
+  };
+  const load = async (where = place) => {
+    const asked = ++turn, next = await read(where);
+    // Another place was chosen meanwhile.
+    if (asked === turn) take(where, next);
+  };
+  const take = (where, next) => {
+    [place, memory, files] = [where, next.now, next];
+    draw();
+  };
+  const problem = rowProblem(), power = h("div", {}), chosen = h("section", { className: "section" }), others = h("section", { className: "section" });
+  const nameOf = (project) => projects.find(({ id }) => id === project)?.name;
+  const from = (project) => project ? `Only in ${nameOf(project)}` : "Yours, in every chat";
+  const list = (items, empty) => items.length ? h("ul", { className: "files" }, items) : h("p", { className: "quiet" }, empty);
+  const put = (id, body) => api("PUT", "/memory/facts/" + id, body);
+  /// The button that was pressed is gone, so the keyboard goes on from the fact, or from the list it left.
+  const go = (id) => (main.querySelector(`[data-row="fact-${id}"]`) ?? chosen.querySelector("h2")).focus();
+
+  const chosenRow = (fact) => {
+    const trouble = rowProblem(), { id, title, text, fingerprint, project, state } = fact;
+    return h("li", { "data-row": "fact-" + id, tabIndex: -1 }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, title), " ", h("span", { className: "badge " + (state !== "used" ? "bad" : memory.on ? "good" : "") }, { used: memory.on ? "Goes along" : "Chosen", changed: "Changed", noRoom: "No room" }[state]), h("small", {}, from(project))),
+      h("div", { className: "row" },
+        state === "changed" && h("button", { type: "button", "aria-label": `Send these new words: ${title}`, onclick: (event) => run(event.currentTarget, trouble, () => agree(id, fingerprint, "The new words are chosen.")) }, "Send these new words"),
+        h("button", { type: "button", "aria-label": `Don’t send: ${title}`, onclick: (event) => run(event.currentTarget, trouble, async () => { await put(id, { remember: false }); await load(); go(id); }, "It won’t go with your next question.") }, "Don’t send"))),
+    state === "changed" && h("p", { className: "bad" }, "Someone changed it after you agreed, so it isn’t sent. These are the words now:"),
+    state === "noRoom" && h("p", { className: "bad" }, "The facts above it fill what fits with a question, so this one isn’t sent."),
+    exactly(title, text), trouble);
+  };
+  /// Says yes to the words with this fingerprint, which are the ones on the page.
+  const agree = async (id, fingerprint, done) => {
+    try { await put(id, { remember: true, fingerprint }); } catch (error) {
+      const next = error.status === 409 && await read(place), now = next && [...next.now.facts, ...next.facts.map(({ entry }) => entry)].find((fact) => fact.id === id);
+      if (!now || now.fingerprint === fingerprint) throw error;
+      // It isn't what was on the page any more. What it is now is shown, and only another press says yes to that.
+      take(place, next);
+      const row = main.querySelector(`[data-row="fact-${id}"]`);
+      row.append(h("p", { className: "bad", role: "alert" }, "It changed while you were reading, so your yes didn’t count. Read it again."));
+      row.focus();
+      return;
+    }
+    await load();
+    go(id);
+    tell(done);
+  };
+  const otherRow = ({ entry, project }) => {
+    const trouble = rowProblem();
+    const row = h("li", { "data-row": "fact-" + entry.id, tabIndex: -1 }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, entry.title), h("small", {}, from(project))),
+      h("button", { type: "button", "aria-label": `Choose: ${entry.title}`, onclick: (event) => run(event.currentTarget, trouble, async () => {
+        if (row.querySelector(".words")) return;
+        const text = await (await download(`/files/${entry.id}/original`)).text();
+        row.append(words(entry, project, text, () => row.querySelector(".words").remove()));
+        row.querySelector(".words p").focus();
+      }) }, "Choose")), trouble);
+    return row;
+  };
+  /// Shows exactly what would be sent, and asks.
+  const words = (entry, project, text, close) => {
+    const trouble = rowProblem();
+    const yes = h("button", { type: "button", className: "main", onclick: () => run(yes, trouble, () => agree(entry.id, entry.fingerprint, memory.on ? "It goes along from your next question on." : "Chosen. It goes along once memory is on.")) }, "Yes, send this");
+    const leave = () => { const row = main.querySelector(`[data-row="fact-${entry.id}"]`); close(); row.querySelector("button").focus(); };
+    return h("div", { className: "panel words", role: "group", "aria-label": "Send " + entry.title, onkeydown: (event) => { if (event.key === "Escape") leave(); } },
+      h("p", { tabIndex: -1 }, `This would go to the provider with every question you ask ${project ? "in " + nameOf(project) : "in a chat"}:`),
+      exactly(entry.title, text), trouble, h("div", { className: "row" }, yes, h("button", { type: "button", onclick: leave }, "Cancel")));
+  };
+  const draw = () => {
+    const taken = new Set(memory.facts.map(({ id }) => id)), rest = files.facts.filter(({ entry }) => !taken.has(entry.id)), going = memory.facts.filter(({ state }) => state === "used").length;
+    const flip = h("button", { type: "button", className: memory.on ? "" : "main", onclick: () => run(flip, problem, async () => {
+      await api("PUT", "/memory", { on: !memory.on });
+      await load();
+      power.querySelector("button").focus();
+    }, memory.on ? "Memory is off." : "Memory is on.") }, memory.on ? "Turn memory off" : "Turn memory on");
+    power.replaceChildren(h("p", {}, h("strong", {}, memory.on ? "Memory is on. " : "Memory is off. "), !memory.on ? "No fact goes along by itself." : going ? `${count(going, "fact")} ${going === 1 ? "goes" : "go"} with your questions${place ? " in " + nameOf(place) : ""}.` : "No fact is chosen yet."), h("div", { className: "row" }, flip));
+    chosen.replaceChildren(h("h2", { tabIndex: -1 }, memory.on ? "What goes with your questions" : "What would go with your questions"),
+      list(memory.facts.map(chosenRow), "Nothing yet. Choose a fact below."),
+      memory.facts.length ? h("p", { className: "quiet" }, "A reply that already repeated a fact stays in its chat, and goes along with later questions there. To be sure that a fact isn’t sent any more, delete that chat too.") : "");
+    others.replaceChildren(h("h2", {}, "Other facts"), list(rest.map(otherRow), files.facts.length ? "All of them are chosen." : "There are no facts here yet. You can add one under Files and facts."),
+      files.shared ? h("p", { className: "quiet" }, "Facts that are shared with everyone here can’t be chosen yet.") : "");
+  };
+  const where = projects.length > 0 && h("label", {}, "For questions you ask", h("select", { name: "place", onchange: (event) => {
+    const select = event.currentTarget;
+    problem.hidden = true;
+    load(select.value).catch((error) => { select.value = place; problem.textContent = error.message; problem.hidden = false; });
+  } }, h("option", { value: "" }, "outside a project"), projects.map(({ id, name }) => h("option", { value: id }, "in " + name))));
+  await load();
+  return [h("p", { className: "quiet" }, "Facts you choose here go to the provider with every question you ask in a chat, so you don’t have to repeat them. Only you see and change your choice."),
+    h("section", { className: "section" }, power, problem, where), chosen, others,
+    h("details", { className: "about" }, h("summary", {}, "What to know"), h("p", {}, "Facts add to the tokens of every question, so they count toward your use. Scheduled questions, digests and the offline demo don’t get them. Writing a fact down doesn’t choose it, and no model can choose one."))];
+});
 
 const shareChoice = (canShare) => canShare && h("label", { className: "check" }, h("input", { type: "checkbox", name: "shared" }), "Share with everyone here");
 
