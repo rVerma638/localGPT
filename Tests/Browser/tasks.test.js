@@ -41,13 +41,13 @@ workflow("Scheduled questions show what ran, what was skipped and what failed", 
   const skipped = row(owner, "Question history", "Picnic");
   await skipped.getByText("Skipped").waitFor();
   assert.match(await skipped.textContent(), /Family Large · Stand-in, 1 file removed/);
-  assert.equal(await skipped.getByRole("button").count(), 0, "there is no chat to open");
-  assert.ok((await row(owner, "Question history", "Cut off").locator("p.bad").textContent()).length > 10, "it says why");
+  assert.deepEqual(await skipped.getByRole("button").allTextContents(), ["Try again"], "there is no chat to open");
+  assert.ok((await row(owner, "Question history", "Cut off").locator("p.bad").first().textContent()).length > 10, "it says why");
   assert.deepEqual(home.provider.requests.filter((text) => text !== "Hello").sort(), ["What is on today? <b>", "[cut] Tell me"]);
 
   const [, time] = (await row(owner, "Question history", "Morning news").textContent()).match(/For (.*?[AP]M)/);
   assert.ok((await row(owner, "Scheduled questions", "Morning news").textContent()).includes(`Once, ${time}`), "the same time in both lists: " + time);
-  assert.ok(!(await row(owner, "Scheduled questions", "Every morning").textContent()).includes("approved"));
+  assert.ok(!(await row(owner, "Scheduled questions", "Every morning").textContent()).includes("haven’t approved"));
   const daily = row(owner, "Scheduled questions", "Every morning");
   assert.match(await daily.textContent(), /Every day at .*Next: .*Family Large · Stand-in/);
   assert.match(await row(owner, "Scheduled questions", "Bins").textContent(), /Every 2 weeks on Monday, Thursday at 7:30.*Next: /);

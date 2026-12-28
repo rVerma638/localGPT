@@ -695,11 +695,16 @@ function openProject(id) {
     models = models.filter((model) => model.available);
 
     const files = h("div", {}), people = h("div", {}), adding = h("div", {}), settings = h("div", {}), search = searchSection(id);
+    const sorting = collectionSection(id, (next) => takeFiles(next), () => drawFiles());
     const takeFiles = (next) => { view = next; drawFiles(); };
+    // Something new is in no collection yet, so it would be missing from what is shown.
+    const takeNew = (next) => { sorting.showAll(); takeFiles(next); };
     const drawFiles = () => {
-      search.offer(view.files);
-      files.replaceChildren(view.files.length ? h("ul", { className: "files" }, view.files.map((file) => fileRow(file, true, takeFiles)))
-        : h("p", { className: "quiet" }, "Nothing here yet. Files and facts that anyone in the project adds appear here."));
+      const chosen = sorting.offer(view), shown = chosen ? view.files.filter(({ entry }) => chosen.files.includes(entry.id)) : view.files;
+      const places = ({ entry }) => view.collections.filter((each) => each !== chosen && each.files.includes(entry.id)).map((each) => each.name).join(", ");
+      search.offer(shown, chosen);
+      files.replaceChildren(shown.length ? h("ul", { className: "files" }, shown.map((file) => fileRow(file, true, takeFiles, places(file))))
+        : h("p", { className: "quiet" }, chosen ? "Nothing is in this collection yet." : "Nothing here yet. Files and facts that anyone in the project adds appear here."));
     };
     /// Each part is drawn again only when it changed, and never under someone's hands.
     const shown = new Map(), typed = new Set();
@@ -724,7 +729,7 @@ function openProject(id) {
     drawFiles();
     draw();
     refreshPage = async (turn) => {
-      const busy = () => mine !== turn || turn !== opening || files.querySelector("[data-asking], :disabled, form") || files.contains(document.activeElement);
+      const busy = () => mine !== turn || turn !== opening || sorting.busy() || files.querySelector("[data-asking], :disabled, form") || files.contains(document.activeElement);
       if (mine !== turn || turn !== opening) return;
       draw();
       if (busy()) return;
@@ -733,7 +738,7 @@ function openProject(id) {
     };
     return [h("p", { className: "quiet" }, "Everyone in this project can use, add, correct and remove its files and facts. They work only in chats that start here. Your chats here are yours alone."),
       h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: () => openChat(null) }, "New chat in this project")),
-      h("section", { className: "section" }, h("h2", {}, "Files and facts"), search.form, files), uploadSection(false, takeFiles, id), factSection(false, takeFiles, id),
+      h("section", { className: "section" }, h("h2", {}, "Files and facts"), sorting.part, search.form, files), uploadSection(false, takeNew, id), factSection(false, takeNew, id),
       h("section", { className: "section" }, h("h2", {}, "People"),
         h("p", { className: "quiet" }, "Managers choose who is here and can delete the project. Someone who leaves or is removed can’t see it, its files or their own chats here. Their chats come back if they do."), people, adding), h("section", { className: "section" }, h("h2", {}, "Settings"), settings)];
   });
@@ -1548,7 +1553,10 @@ async function openReader(id, ordinal = 0, fingerprint) {
 // Digests
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-const moment = (date, timeZone) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: timeZone && timeZone !== zone() ? "short" : undefined });
+/// In this browser's time zone, or in another one with its name.
+const moment = (date, timeZone, named = timeZone && timeZone !== zone()) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: named ? "short" : undefined });
+/// When a run was due, or another time of it, as its schedule says it. Without the schedule, this browser's time, and it says which zone that is.
+const dueTime = (run, time = run.due) => moment(time, run.zone ?? zone(), run.zone !== zone());
 // 1 January 2023 was a Sunday, which is day 1.
 const weekdays = Array.from({ length: 7 }, (_, index) => new Date(2023, 0, 1 + index).toLocaleDateString(undefined, { weekday: "long" }));
 const clockTime = ({ hour, minute }) => new Date(2023, 0, 1, hour, minute).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -1600,8 +1608,8 @@ const openDigests = () => openPage("digests", "Digests", async () => {
       if (news.hidden) return [];
       const problem = rowProblem(), items = state.news;
       return [h("h2", {}, "New"), h("ul", { className: "files" }, items.map((item) => h("li", { "data-row": `new-${item.kind}-${item.id}` }, h("div", { className: "head" },
-        h("div", {}, h("strong", {}, item.name), h("small", {}, `${item.kind === "digest" ? "Digest" : "Question"} for ${moment(item.due)}. ${item.done ? "Completed" : "Needs a look"}`)),
-        h("button", { type: "button", "aria-label": `Open ${item.name}, ${moment(item.due)}`, onclick: (event) => run(event.currentTarget, problem, () => open(item)) }, "Open"))))),
+        h("div", {}, h("strong", {}, item.name), h("small", {}, `${item.kind === "digest" ? "Digest" : "Question"} for ${dueTime(item)}. ${item.done ? "Completed" : "Needs a look"}`)),
+        h("button", { type: "button", "aria-label": `Open ${item.name}, ${dueTime(item)}`, onclick: (event) => run(event.currentTarget, problem, () => open(item)) }, "Open"))))),
       problem, items.length > 1 && h("div", { className: "row" }, h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => { await mark(items)(); main.querySelector("h1").focus(); }, "All marked as opened.") }, "Mark all as opened"))].filter(Boolean);
     });
   };
@@ -1632,10 +1640,75 @@ const openDigests = () => openPage("digests", "Digests", async () => {
     part("Your digests", digests), part("New digest", adding), ...questions.parts];
 });
 
+/// Cancel, or Try again. Both are safe to press twice: the server does each of them once.
+function runButtons(item, problem, { take, confirming, confirm, go }) {
+  const label = (word) => `${word}: ${item.name}, ${dueTime(item)}`;
+  if (item.canCancel) return h("button", { type: "button", "data-key": "cancel-" + item.id, "aria-label": label("Cancel"), onclick: (event) => run(event.currentTarget, problem, async () => {
+    const next = await api("POST", `/task-runs/${item.id}/cancel`, {}), now = next.runs.find(({ id }) => id === item.id);
+    take(next);
+    go(now);
+    tell(now?.canCancel ? "Asked to cancel. The list will say how it ended." : !["stopped", "cancelled"].includes(now?.status) ? "It had ended already." : now?.chat ? "Cancelled. What had arrived is in its chat, and the provider may still charge for it." : "Cancelled.");
+  }) }, "Cancel");
+  if (!item.retry || confirming(item)) return null;
+  return h("button", { type: "button", "data-key": "again-" + item.id, "aria-label": label("Try again"), onclick: (event) => {
+    if (item.retry === "safe") return tryAgain(event.currentTarget, item, problem, false, { take, go });
+    confirm(item);
+    document.querySelector(".repeat button")?.focus();
+  } }, "Try again");
+}
+
+const tryAgain = (button, item, problem, acceptRepeat, { take, go }) => run(button, problem, async () => {
+  const next = await api("POST", `/task-runs/${item.id}/retry`, { acceptRepeat }), now = next.runs.find(({ retryOf }) => retryOf === item.id);
+  take(next);
+  go(now);
+  tell(now?.outcome === "blocked" ? "It wasn’t sent. The list says why." : "Asked again.");
+});
+
+/// The provider may have the question already, so only a separate yes sends it once more.
+function repeatPanel(item, problem, { take, confirm, go }) {
+  return h("div", { className: "panel repeat", role: "group", "aria-label": `Try ${item.name} again`, onkeydown: (event) => { if (event.key === "Escape") leave(); } },
+    h("p", {}, "The provider may have received this question already. If you send it once more, it may be answered and charged twice."),
+    h("div", { className: "row" }, h("button", { type: "button", "data-key": "keep-" + item.id, onclick: () => leave() }, "Don’t send it"),
+      h("button", { type: "button", className: "main", "data-key": "send-" + item.id, onclick: (event) => tryAgain(event.currentTarget, item, problem, true, { take, go }) }, "Send it once more")));
+  function leave() {
+    confirm(null);
+    document.querySelector(`[data-key="again-${item.id}"]`)?.focus();
+  }
+}
+
 const runWords = { done: ["Completed", "good"], running: ["In progress", ""], skipped: ["Skipped", "bad"], failed: ["Failed", "bad"], stopped: ["Stopped", ""],
   cancelled: ["Cancelled", ""], uncertain: ["Not known", "bad"], deleted: ["Chat deleted", ""] };
 const modelTrouble = { off: "Its model is turned off", removed: "Its model was removed", unknown: "Its model hasn’t answered here with the current key", unavailable: "Its model didn’t work last time", unsupported: "Its model doesn’t work here" };
 const approvalTrouble = { missing: "You haven’t approved it", expired: "Your approval has ended", changed: "It or one of its files changed after you approved it" };
+
+const missedWords = { skip: "It’s skipped.", withinHour: "It runs if it’s less than an hour late.", latest: "The latest one runs when Home is back." };
+
+/// Everything one approval covers, as it is saved. `from` names the model and the files.
+function approvalPanel({ task, note }, from, { approve, close }) {
+  const problem = rowProblem();
+  const { budget, timing, source } = task;
+  const days = field("Approve for how many days, 1 to 90", { name: "days", type: "number", min: 1, max: 90, step: 1, inputMode: "numeric", value: 30 });
+  const until = h("p", { className: "quiet", role: "status" });
+  const explain = () => { until.textContent = days.lastChild.checkValidity() ? `It ends on ${moment(Date.now() + Number(days.lastChild.value) * 86400000)}. After that nothing is sent until you approve it again.` : "Enter 1 to 90 days."; };
+  days.lastChild.addEventListener("input", explain);
+  explain();
+  const go = h("button", { type: "submit", className: "main" }, "Approve exactly this");
+  const line = (name, ...content) => [h("dt", {}, name), h("dd", {}, ...content)];
+  return h("form", { className: "panel review", onsubmit: (event) => {
+    event.preventDefault();
+    run(go, problem, async () => { await approve(Number(days.lastChild.value)); });
+  } }, h("h3", { tabIndex: -1 }, "What you would approve"), note && h("p", { className: "bad", role: "alert" }, note),
+  h("dl", {}, line("Question", h("span", { className: "asked" }, task.prompt)),
+    line("Provider and model", `${source.provider}, ${friendly(task.model)}`, h("small", {}, "Model ID: ", h("code", {}, task.model))),
+    line("Files", source.files.length ? h("ul", {}, source.files.map((name) => h("li", {}, name))) : "None"),
+    line("When", rhythm({ ...timing, at: timing.at * 1000 }), h("small", {}, `Time zone: ${timing.zone}`), task.upcoming.length > 0 && h("small", {}, "Next: " + moment(task.upcoming[0], timing.zone))),
+    line("If Home was off at that time", missedWords[timing.missed]),
+    line("Most in a month", `${budget.tokens.toLocaleString()} tokens` + (budget.money ? ` and ${budget.money.currency} ${budget.money.amount}` : ". No limit in money")),
+    line("Approval now", { missing: "None", given: `Until ${moment(task.approvedUntil)}. A new one replaces it.`, expired: `Ended ${moment(task.approvedUntil)}`, changed: "Ended, because the question or a file changed" }[task.approval]),
+    line("Code for this exact version", h("code", {}, task.scope.slice(0, 12)), h("small", {}, "It changes when anything above or the text of a file does, and then the approval ends."))),
+  h("p", { className: "quiet" }, "Home will send this to the provider by itself, also while no page is open, and the provider may charge for it. This home’s shared instructions go along and aren’t part of the approval."),
+  days, until, problem, h("div", { className: "row" }, go, h("button", { type: "button", onclick: close }, "Cancel")));
+}
 
 /// Questions that Home asks by itself, and what became of each run. Without any, and while Home can't ask, there is nothing to show.
 async function questionParts() {
@@ -1643,7 +1716,12 @@ async function questionParts() {
   const tasks = h("div", {}), runs = h("div", {});
   const from = ({ model, provider, files, missing }) => [`${friendly(model)} · ${provider}`, ...files, missing > 0 && `${count(missing, "file")} removed`].filter(Boolean).join(", ");
   const list = (items, empty) => items.length ? h("ul", { className: "files" }, items) : h("p", { className: "quiet" }, empty);
-  const take = (next) => { changes++; view = next; draw(); };
+  const take = (next) => { changes++; view = next; if (review) review.list = next.tasks; draw(); };
+  // The question being reviewed, as it was when the review was opened. Only that is ever approved.
+  let review = null;
+  const setReview = (next) => { review = next; shown[false] = null; };
+  const startReview = (task, note) => { setReview({ task, note, list: view.tasks }); draw(); tasks.querySelector(".review h3").focus(); };
+  const endReview = (id) => { setReview(null); draw(); tasks.querySelector(`[data-row="${id}"] [data-review]`)?.focus(); };
   // The time of a single run comes back in seconds, as it was sent.
   const taskRow = (task) => {
     const problem = rowProblem(), stopped = ["paused", "stopped", "failed"].includes(task.state);
@@ -1653,28 +1731,71 @@ async function questionParts() {
       h("div", {}, h("strong", {}, task.name), h("small", {}, `${rhythm({ ...task.timing, at: task.timing.at * 1000 })}. ${state}`), h("small", {}, from(task.source))),
       h("div", { className: "row" }, task.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"),
         stopped && view.available && !(task.state === "failed" && task.timing.frequency === "once") && h("button", { type: "button", onclick: set(true) }, "Start again"),
+        view.available && !over(task) && task.scope && review?.task.id !== task.id && h("button", { type: "button", "data-review": "", "aria-label": (task.approval === "given" ? "Review the approval of " : "Review and approve ") + task.name, onclick: () => startReview(task) },
+          task.approval === "given" ? "Review" : "Review and approve"),
         sureButton("Remove", "Remove this question?", problem, async () => take(await api("DELETE", "/tasks/" + task.id)), "Question removed. Its answers are still in your chats."))),
     task.state === "active" && modelTrouble[task.standing] && h("p", { className: "bad" }, `${modelTrouble[task.standing]}, so the next run won’t be sent.`),
     task.state === "active" && approvalTrouble[task.approval] && h("p", { className: "bad" }, `${approvalTrouble[task.approval]}, so its runs are skipped.`),
+    !over(task) && !task.scope && h("p", { className: "bad" }, "A file it asks about was removed, so it can’t be approved. Make a new question instead."),
+    task.approval === "given" && h("div", { className: "row" }, h("p", { className: "quiet" }, `You approved it until ${moment(task.approvedUntil)}.`),
+      sureButton("Take back the approval", "Take it back?", problem, async () => take(await api("DELETE", `/tasks/${task.id}/approval`)), "Approval taken back. Nothing more is sent for it.")),
+    review?.task.id === task.id && approvalPanel(review, from, {
+      approve: async (days) => {
+        const { task: seen } = review;
+        try {
+          const next = await api("POST", `/tasks/${seen.id}/approval`, { scope: seen.scope, days });
+          setReview(null);
+          take(next);
+          tasks.querySelector(`[data-row="${seen.id}"] [data-review]`)?.focus();
+          tell("Question approved.");
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          // It isn't what was reviewed any more. What it is now is shown, and only another press approves that.
+          const next = await api("GET", "/tasks"), now = next.tasks.find((other) => other.id === seen.id);
+          setReview(null);
+          take(next);
+          if (!now?.scope || now.scope === seen.scope || !next.available) throw error;
+          startReview(now, "It or one of its files changed while you were reviewing it, so nothing was approved. This is how it is now.");
+        }
+      }, close: () => endReview(task.id) }),
     h("details", {}, h("summary", { "aria-label": "What it asks: " + task.name }, "What it asks"), h("p", { className: "asked" }, task.prompt)), problem);
   };
+  /// It won't run again whatever anyone approves.
+  const over = (task) => ["done", "missed"].includes(task.state) || task.state === "failed" && task.timing.frequency === "once";
   const runRow = (item) => {
-    const [word, className] = runWords[item.status];
+    const problem = rowProblem(), [word, className] = runWords[item.status], again = view.runs.find(({ id }) => id === item.retriedBy);
     return h("li", { "data-row": "question-" + item.id, tabIndex: -1 }, h("div", { className: "head" },
       h("div", {}, h("strong", {}, item.name), " ", h("span", { className: "badge " + className }, word), isNew("question", item.id) && [" ", h("span", { className: "badge" }, "New")],
-        h("small", {}, "For " + moment(item.due)), item.source && h("small", {}, from(item.source))),
-      item.chat && h("button", { type: "button", "aria-label": `Open the chat of ${item.name}, ${moment(item.due)}`, onclick: () => openChat(item.chat) }, "Open the chat")),
-    item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem));
+        h("small", {}, item.retryOf ? `You asked for this again, ${dueTime(item, item.started)}` : "For " + dueTime(item)), item.source && h("small", {}, from(item.source)),
+        item.retriedBy && h("small", {}, again ? `Tried again, ${dueTime(again, again.started)}` : "Tried again")),
+      h("div", { className: "row" }, item.chat && h("button", { type: "button", "data-key": "open-" + item.id, "aria-label": `Open the chat of ${item.name}, ${dueTime(item)}`, onclick: () => openChat(item.chat) }, "Open the chat"),
+        runButtons(item, problem, controls))),
+    item.problem && h("p", { className: className === "bad" ? "bad" : "quiet" }, item.problem),
+    controls.confirming(item) && repeatPanel(item, problem, controls), problem);
+  };
+  // The run whose repeat waits for a yes. It stays open while the list is drawn again.
+  let confirming = null;
+  const controls = {
+    take,
+    confirming: (item) => item.id === confirming && item.retry === "mayRepeat",
+    confirm: (item) => { confirming = item?.id ?? null; draw(); },
+    /// The button that was pressed is gone, so the keyboard goes on from its run.
+    go: (item) => runs.querySelector(`[data-row="question-${item?.id}"]`)?.focus()
   };
   let shown = {};
   const draw = () => {
+    // The list stays as it was when a review was opened, so what is typed there isn't lost. If the question changed meanwhile, the server refuses the approval.
+    if (review) view = { ...view, tasks: review.list };
     // As above, a part that didn't change stays as it is.
     for (const [part, data, make] of [
       [tasks, view.tasks, () => list(view.tasks.map(taskRow), "No questions are scheduled.")], [runs, view.runs, () => list(view.runs.map(runRow), "No question has run yet.")]]) {
-      const now = JSON.stringify([data, view.available, part === runs && state.news]);
+      const now = JSON.stringify([data, view.available, part === runs && [state.news, confirming]]);
       if (shown[part === runs] === now) continue;
       shown[part === runs] = now;
+      // A refresh can change one run while someone is on another.
+      const { key, row } = runs.contains(document.activeElement) ? document.activeElement.dataset : {};
       part.replaceChildren(make());
+      if (part === runs && (key || row)) runs.querySelector(key ? `[data-key="${key}"]` : `[data-row="${row}"]`)?.focus();
     }
   };
   draw();
@@ -1687,8 +1808,129 @@ async function questionParts() {
   return { draw, refresh: none ? async () => {} : refresh, parts: none ? [] : [
     h("section", { className: "section" }, h("h2", {}, "Scheduled questions"),
       h("p", { className: "quiet" }, view.available ? "Home sends these to the provider by itself, also while no page is open, so they count toward your use. Only you see yours."
-        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks),
+        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks, view.available && composer(take)),
     h("section", { className: "section" }, h("h2", {}, "Question history"), runs)] };
+}
+
+/// The moment of a date and time as a clock in `timeZone` shows it. Nothing when clocks skip it, and the first when it comes twice.
+function momentIn(text, timeZone) {
+  const wanted = new Date(text + "Z").getTime();
+  if (Number.isNaN(wanted)) return undefined;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+  const shown = (time) => {
+    const { year, month, day, hour, minute } = Object.fromEntries(parts.formatToParts(time).map(({ type, value }) => [type, Number(value)]));
+    return Date.UTC(year, month - 1, day, hour, minute);
+  };
+  // How far the clock is from UTC a day before and a day after covers a change in between.
+  return [-86400000, 86400000].map((step) => wanted - (shown(wanted + step) - (wanted + step))).sort((a, b) => a - b).find((time) => shown(time) === wanted);
+}
+
+const timeZones = () => [...new Set([zone(), "UTC", ...Intl.supportedValuesOf?.("timeZone") ?? []])];
+
+/// A button that opens the form for a new scheduled question.
+function composer(take) {
+  const problem = rowProblem(), place = h("div", {});
+  const open = h("button", { type: "button", onclick: () => run(open, problem, async () => {
+    const [models, { files }] = await Promise.all([api("GET", "/models"), api("GET", "/files")]);
+    if (!open.isConnected) return;
+    const close = () => { place.replaceChildren(); open.hidden = false; };
+    place.replaceChildren(questionForm(models.filter((model) => model.available), files, (next) => { close(); take(next); open.focus(); }, () => { close(); open.focus(); }));
+    open.hidden = true;
+    place.querySelector("input").focus();
+  }) }, "New scheduled question");
+  return h("div", { className: "composer" }, h("div", { className: "row" }, open), problem, place);
+}
+
+/// Everything about a question is chosen here, because it can't be edited later. Saving it approves nothing.
+function questionForm(models, files, done, cancel) {
+  const problem = rowProblem();
+  const choices = (name, options, value) => h("select", { name }, options.map(([key, label, disabled]) => h("option", { value: key, disabled: Boolean(disabled), selected: key === value }, label)));
+  const two = (number) => String(number).padStart(2, "0");
+  // Nobody watches a run, so the server takes only a model that has answered here. The others say why they can't be chosen.
+  const why = { unknown: "hasn’t answered here yet", unavailable: "unavailable last time", unsupported: "doesn’t work here" };
+  const model = choices("model", [["", "Choose a model", true], ...models.map((each, index) =>
+    [String(index), `${friendly(each.model, each.label)} · ${each.provider}` + (each.standing === "working" ? "" : ` (${why[each.standing] ?? "not available"})`), each.standing !== "working"])], "");
+  model.required = true;
+  const frequency = choices("frequency", [["daily", "Every day"], ["weekly", "On chosen days of the week"], ["monthly", "On a day of the month"], ["once", "Once"]], "daily");
+  const area = choices("zone", timeZones().map((name) => [name, name.replaceAll("_", " ")]), zone());
+  const missed = choices("missed", [["withinHour", "Run it if it’s less than an hour late"], ["skip", "Skip it"], ["latest", "Run the latest one when Home is back"]], "withinHour");
+  const time = field("Time", { name: "time", type: "time", value: "08:00" });
+  const tomorrow = new Date(Date.now() + 86400000);
+  const at = field("Date and time", { name: "at", type: "datetime-local", value: `${tomorrow.getFullYear()}-${two(tomorrow.getMonth() + 1)}-${two(tomorrow.getDate())}T08:00` });
+  const days = h("fieldset", {}, h("legend", {}, "Days"), h("div", { className: "row days" }, weekdays.map((name, index) =>
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "weekday", value: index + 1 }), name))));
+  const weeks = h("label", {}, "How many weeks apart", choices("weeks", Array.from({ length: 8 }, (_, index) => [String(index + 1), index ? `Every ${index + 1} weeks` : "Every week"]), "1"));
+  const day = field("Day of the month", { name: "day", type: "number", min: 1, max: 31, step: 1, inputMode: "numeric", value: 1 });
+  const dayNote = h("p", { className: "quiet" }, "In a shorter month, it’s the last day.");
+  const show = () => {
+    const kind = frequency.value;
+    for (const [part, kinds] of [[time, ["daily", "weekly", "monthly"]], [at, ["once"]], [days, ["weekly"]], [weeks, ["weekly"]], [day, ["monthly"]], [dayNote, ["monthly"]]]) {
+      part.hidden = !kinds.includes(kind);
+      // A hidden field must not hold back the form.
+      for (const control of part.querySelectorAll("input, select")) control.disabled = part.hidden;
+    }
+  };
+  /// The times as the server takes them. It checks them again.
+  const when = () => {
+    const data = new FormData(form), kind = frequency.value, result = { frequency: kind, zone: area.value, missed: missed.value };
+    if (kind === "once") {
+      const found = momentIn(data.get("at"), area.value);
+      if (found === undefined) throw new Error(data.get("at") ? "Clocks go forward then, so that time doesn’t exist. Choose another one." : "Choose a date and time.");
+      return { ...result, at: found / 1000 };
+    }
+    if (!data.get("time")) throw new Error("Choose a time.");
+    const [hour, minute] = data.get("time").split(":").map(Number);
+    if (kind === "weekly") {
+      const chosen = data.getAll("weekday").map(Number);
+      if (!chosen.length) throw new Error("Choose at least one day.");
+      return { ...result, hour, minute, weekdays: chosen, weeks: Number(data.get("weeks")) };
+    }
+    return { ...result, hour, minute, ...kind === "monthly" && { day: Number(data.get("day")) } };
+  };
+
+  const preview = h("div", { role: "status" });
+  let asked = 0;
+  const look = h("button", { type: "button", onclick: () => run(look, problem, async () => {
+    if (day.lastChild.disabled === false && !day.lastChild.reportValidity()) return;
+    const turn = ++asked, timing = when();
+    const { dates } = await api("POST", "/tasks/preview", timing);
+    if (turn !== asked) return;
+    const say = (date, timeZone) => new Date(date).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: "short" });
+    preview.replaceChildren(h("p", {}, dates.length > 1 ? "The next runs would be:" : "It would run:"),
+      h("ol", {}, dates.map((date) => h("li", {}, say(date, timing.zone), timing.zone !== zone() && h("small", {}, "Here: " + say(date, zone()))))),
+      h("p", { className: "quiet" }, "Nothing is saved or sent yet."));
+  }) }, "Show the next runs");
+  /// What was shown no longer fits what is chosen.
+  const stale = () => { asked++; preview.replaceChildren(); };
+
+  const save = h("button", { type: "submit", className: "main" }, "Save question");
+  const chooseFiles = files.length > 0 && h("details", { className: "about" }, h("summary", {}, "Files it may use"),
+    h("p", { className: "quiet" }, "Matching passages go to the provider each time it runs."),
+    h("ul", { className: "models" }, files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", name: "file", value: entry.id }),
+      h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : ""))))))));
+  const form = h("form", { className: "panel question", onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => {
+      const data = new FormData(form), chosen = models[model.value], timing = when();
+      const amount = data.get("amount").trim(), currency = data.get("currency").trim();
+      done(await api("POST", "/tasks", { name: data.get("name"), prompt: data.get("prompt"), provider: chosen.providerID, model: chosen.model, files: data.getAll("file"), when: timing,
+        limit: { tokens: Math.round(Number(data.get("tokens")) * 1000), ...amount && { amount }, ...currency && { currency } } }));
+    }, "Question saved. It isn’t approved, so nothing is sent.");
+  } }, field("Name", { name: "name", maxLength: 60, autocomplete: "off" }),
+  h("label", {}, "What to ask", h("textarea", { name: "prompt", rows: 4, required: true, maxLength: 32000 })),
+  h("label", {}, "Model", model), h("p", { className: "quiet" }, "No other model is used in its place. One that hasn’t answered here can be chosen after you try it in a chat."), chooseFiles,
+  h("label", {}, "Run", frequency), days, weeks, day, dayNote, time, at, h("label", {}, "Time zone", area),
+  h("label", {}, "If Home was off at that time", missed), h("div", { className: "row" }, look), preview,
+  field("Most it may use in a month, in thousands of tokens", { name: "tokens", type: "number", min: 0.001, max: 1000000, step: 0.001, inputMode: "decimal" }),
+  h("fieldset", {}, h("legend", {}, "Most it may cost in a month (optional)"), h("div", { className: "row cap" },
+    h("label", {}, "Amount", h("input", { name: "amount", inputMode: "decimal", autocomplete: "off", maxLength: 20, placeholder: "2.50" })),
+    h("label", {}, "Currency", h("input", { name: "currency", autocomplete: "off", autocapitalize: "characters", spellcheck: false, maxLength: 3, placeholder: "USD" }))),
+  h("p", { className: "quiet" }, "This needs a price for the model, which an admin enters. Costs are estimates.")),
+  h("p", { className: "quiet" }, "A saved question can’t be edited, and it runs only after you approve it separately."), problem,
+  h("div", { className: "row" }, save, h("button", { type: "button", onclick: cancel }, "Cancel")));
+  for (const part of [frequency, area, missed, days, weeks, day, time, at]) part.addEventListener("input", () => { show(); stale(); });
+  show();
+  return form;
 }
 
 function rowProblem() { return h("p", { className: "bad", role: "alert", hidden: true }); }
@@ -1697,7 +1939,7 @@ function runRow(run, take) {
   const problem = rowProblem();
   const late = new Date(run.finished) - new Date(run.due) > 120000;
   return h("li", { "data-row": "digest-" + run.id, tabIndex: -1 }, h("div", { className: "head" },
-    h("div", {}, h("strong", {}, run.name), isNew("digest", run.id) && [" ", h("span", { className: "badge" }, "New")], h("small", {}, (run.scheduled ? "Scheduled for " : "Run by hand, ") + moment(run.due) + (late ? `, ran ${moment(run.finished)}` : ""))),
+    h("div", {}, h("strong", {}, run.name), isNew("digest", run.id) && [" ", h("span", { className: "badge" }, "New")], h("small", {}, (run.scheduled ? "Scheduled for " + dueTime(run) : "Run by hand, " + moment(run.due)) + (late ? `, ran ${moment(run.finished, run.zone)}` : ""))),
     sureButton("Remove", "Remove this result?", problem, async () => take(await api("DELETE", "/runs/" + run.id)), "Result removed.")), problem,
   run.problem ? h("p", { className: "bad" }, run.problem) : !run.lines.length ? h("p", { className: "quiet" }, "Nothing open. Every checklist item is done.")
     : h("ul", { className: "lines" }, run.lines.map((line) => h("li", {}, line.text === undefined ? h("span", { className: "quiet" }, "This text was removed or changed.")
@@ -1813,11 +2055,11 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
     factSection(view.canShare, take)];
 });
 
-function fileRow({ entry }, canChange, take) {
+function fileRow({ entry }, canChange, take, places) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const row = h("li", { "data-row": entry.id }, h("div", { className: "head" },
     h("div", {}, h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title),
-      h("small", {}, describe(entry) + (entry.unreadPages ? ` · ${count(entry.unreadPages, "page")} without readable text` : ""))),
+      h("small", {}, describe(entry) + (entry.unreadPages ? ` · ${count(entry.unreadPages, "page")} without readable text` : "") + (places ? " · In " + places : ""))),
     canChange && h("div", { className: "row" },
       entry.kind === "fact" && h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => {
         if (row.querySelector("form")) return;
@@ -1987,6 +2229,65 @@ function uploadSection(canShare, take, project) {
     share, h("label", {}, "Choose files", input), h("div", { role: "status" }, results));
 }
 
+/// A project's collections: which one is shown, and the form to make or change one. `take` gets the files after a change,
+/// and `draw` shows them after another choice.
+function collectionSection(project, take, draw) {
+  const path = `/projects/${project}/collections`, problem = rowProblem(), holder = h("div", {});
+  let chosen = "", view;
+  const now = () => view.collections.find((each) => each.id === chosen);
+  const choice = h("select", { onchange: () => { chosen = choice.value; holder.replaceChildren(); problem.hidden = true; draw(); say(now() ? `${count(now().files.length, "file")} in ${now().name}` : "All files"); } });
+  /// For the keyboard, when what it was on is gone.
+  const near = () => (label.hidden ? add : choice).focus();
+  const close = (button) => { holder.replaceChildren(); if (button.hidden) near(); else button.focus(); };
+  const change = h("button", { type: "button", onclick: () => open(now(), change) }, "Change collection");
+  const remove = sureButton("Delete collection", "Delete it? Its files stay.", problem, async () => {
+    const next = await api("DELETE", `${path}/${chosen}`);
+    chosen = "";
+    holder.replaceChildren();
+    take(next);
+    near();
+  }, "Collection deleted. Its files are still here.");
+  const add = h("button", { type: "button", onclick: () => open(null, add) }, "New collection");
+  const open = (old, button) => {
+    const problem = rowProblem(), save = h("button", { type: "submit", className: "main" }, old ? "Save collection" : "Create collection");
+    const name = field("Collection name", { name: "name", maxLength: 60, autocomplete: "off", value: old?.name ?? "" });
+    const boxes = view.files.map(({ entry }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", value: entry.id, defaultChecked: Boolean(old?.files.includes(entry.id)) }), h("span", {}, entry.title, h("small", {}, describe(entry))))));
+    const form = h("form", { className: "panel", onsubmit: (event) => {
+      event.preventDefault();
+      run(save, problem, async () => {
+        // Only what changed here, because someone else may be sorting too.
+        const files = [...form.querySelectorAll("[type=checkbox]")].filter((box) => box.checked !== box.defaultChecked), ids = (on) => files.filter((box) => box.checked === on).map((box) => box.value);
+        const next = await (old ? api("PATCH", `${path}/${old.id}`, { name: name.lastChild.value, add: ids(true), remove: ids(false) }) : api("POST", path, { name: name.lastChild.value, files: ids(true) }));
+        if (!old) chosen = next.collections.find((each) => !view.collections.some((other) => other.id === each.id))?.id ?? "";
+        take(next);
+        close(button);
+      }, old ? "Collection saved." : "Collection created.");
+    } }, name, boxes.length > 0 && h("fieldset", {}, h("legend", {}, "Files and facts in it"), h("ul", { className: "models" }, boxes)), problem,
+    h("div", { className: "row" }, save, h("button", { type: "button", onclick: () => close(button) }, "Cancel")));
+    holder.replaceChildren(form);
+    name.lastChild.focus();
+  };
+  const label = h("label", {}, "Show", choice);
+  return {
+    part: h("div", { className: "sorting" }, label, h("div", { className: "row" }, change, remove, add), problem, holder),
+    busy: () => holder.childNodes.length > 0 || change.parentNode.querySelector("[data-asking], :disabled"),
+    showAll: () => { chosen = ""; },
+    /// Returns the collection to show, or nothing for all files.
+    offer(next) {
+      view = next;
+      const held = document.activeElement;
+      if (chosen && !now()) { chosen = ""; tell("This collection was deleted. All files are shown."); }
+      const options = [["", `All files (${view.files.length})`], ...view.collections.map((each) => [each.id, `${each.name} (${each.files.length})`])];
+      if (JSON.stringify(options) !== JSON.stringify([...choice.options].map((each) => [each.value, each.textContent]))) choice.replaceChildren(...options.map(([value, text]) => h("option", { value }, text)));
+      choice.value = chosen;
+      label.hidden = !view.collections.length;
+      change.hidden = remove.hidden = !chosen;
+      if ([choice, change, remove].includes(held) && held.closest("[hidden]")) near();
+      return now();
+    },
+  };
+}
+
 /// Searches this person's own and shared files, or only a project's.
 function searchSection(project) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
@@ -2001,7 +2302,13 @@ function searchSection(project) {
     ask.hidden = !chosen.size;
   };
   const scope = h("details", {}, summary, choices, ask);
-  const offer = (files) => {
+  // A project's collection, whose files are then the only ones here.
+  let within;
+  const offer = (files, collection) => {
+    if (within?.id !== collection?.id) results.replaceChildren();
+    within = collection;
+    input.placeholder = collection ? "Search in " + collection.name : "Search files and facts";
+    input.setAttribute("aria-label", input.placeholder);
     for (const id of chosen) if (!files.some(({ entry }) => entry.id === id)) chosen.delete(id);
     scope.hidden = !files.length;
     choices.replaceChildren(...files.map(({ entry, shared }) => h("li", {}, h("label", {}, h("input", { type: "checkbox", checked: chosen.has(entry.id), onchange: (event) => {
@@ -2015,7 +2322,7 @@ function searchSection(project) {
   const form = h("form", { className: "search", onsubmit: (event) => {
     event.preventDefault();
     run(button, problem, async () => {
-      const found = await api("POST", "/files/search", { text: input.value, files: chosen.size ? [...chosen] : undefined, project });
+      const found = await api("POST", "/files/search", { text: input.value, files: chosen.size ? [...chosen] : within?.files, project });
       results.replaceChildren(found.length ? h("ul", { className: "files" }, found.map((item) => h("li", {},
         h("button", { type: "button", className: "link", onclick: () => openReader(item.source, item.ordinal, undefined) }, `${item.title}, ${item.place}`),
         h("small", {}, item.text.slice(0, 240) + (item.text.length > 240 ? "…" : "")))))

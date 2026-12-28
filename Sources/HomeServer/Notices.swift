@@ -9,6 +9,8 @@ struct ResultNotice: Encodable, Equatable {
     let id: Int
     let name: String
     let due: Date
+    /// The time zone of its schedule, so every list shows the same time.
+    let zone: String?
     /// Whether there is a whole result, or a reason why not.
     let done: Bool
     /// The chat to open. Nil for a digest, and when nothing was sent.
@@ -57,7 +59,7 @@ extension HomeServer {
         let chats = try store.chats(of: person), opened = try chats.opened()
         let digests = try store.runs(of: person.id), questions = try store.taskRuns(of: person.id)
         var new = digests.filter { $0.scheduled && $0.finished >= opened.since && !opened.has(.digest, $0.id) }.map {
-            (at: $0.finished, notice: ResultNotice(kind: .digest, id: $0.id, name: $0.name, due: $0.due, done: $0.problem.isEmpty, chat: nil))
+            (at: $0.finished, notice: ResultNotice(kind: .digest, id: $0.id, name: $0.name, due: $0.due, zone: $0.zone, done: $0.problem.isEmpty, chat: nil))
         }
         let waiting = questions.filter { $0.started >= opened.since && $0.retryOf == nil && !opened.has(.question, $0.id) }
         if !waiting.isEmpty {
@@ -65,7 +67,7 @@ extension HomeServer {
             for run in waiting {
                 let end = try outcome(of: run, in: chats, known: known)
                 guard ![.running, .deleted, .cancelled, .stopped].contains(end.status) else { continue }
-                new.append((run.started, ResultNotice(kind: .question, id: run.id, name: run.name, due: run.due, done: end.status == .done, chat: end.chat?.id)))
+                new.append((run.started, ResultNotice(kind: .question, id: run.id, name: run.name, due: run.due, zone: run.zone, done: end.status == .done, chat: end.chat?.id)))
             }
         }
         return (new.sorted { $0.at > $1.at }.map(\.notice), [.digest: Set(digests.map(\.id)), .question: Set(questions.map(\.id))])
