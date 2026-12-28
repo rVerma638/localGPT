@@ -54,6 +54,7 @@ workflow("A project has its own chats, files and search, and a reload comes back
   await eventually("the instructions are saved", async () => (await projects(owner))[0].settings.instructions === "Answer like a gardener.");
   await owner.button("New chat in this project").click();
   await owner.text("In the project Garden").waitFor();
+  assert.equal(await owner.button("Try the offline demo").count(), 0, "a demo chat is in no project");
 
   // Its files are offered here, and stay out of the person's own page and of other chats.
   await owner.button("Ask files").click();
