@@ -43,6 +43,7 @@ extension HomeServer {
         let id: Int
         let name: String
         let due: Date
+        let zone: String?
         let finished: Date
         let scheduled: Bool
         let problem: String
@@ -111,7 +112,7 @@ extension HomeServer {
                let shelf = shelves.first(where: { $0.2.contains { $0.id == match.sourceID } }),
                let entry = shelf.2.first(where: { $0.id == match.sourceID }) {
                 let source = KnowledgeSource(id: entry.id, kind: .note, title: entry.title, text: String(decoding: try shelf.0.original(of: entry.id), as: UTF8.self),
-                                             fingerprint: entry.fingerprint)
+                                             fingerprint: entry.fingerprint, length: entry.length)
                 texts[entry.id] = (source, source.lines, shelf.0)
             }
             guard let found = texts[match.sourceID], found.source.fingerprint == match.fingerprint,
@@ -130,7 +131,7 @@ extension HomeServer {
                 ScheduleView(id: $0.id, name: names[$0.digest] ?? "", timing: Timing($0.timing), state: $0.state, next: $0.next(now: now))
             },
             runs: try store.runs(of: person.id).prefix(30).map {
-                RunView(id: $0.id, name: $0.name, due: $0.due, finished: $0.finished, scheduled: $0.scheduled, problem: $0.problem,
+                RunView(id: $0.id, name: $0.name, due: $0.due, zone: $0.zone, finished: $0.finished, scheduled: $0.scheduled, problem: $0.problem,
                         lines: try $0.citations.map(line))
             },
             files: files.filter { HomeStore.canDigest($0.entry) }))
