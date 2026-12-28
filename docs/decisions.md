@@ -2,6 +2,76 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 035 · Personal memory
+
+**26 December 2026 · [#35](https://github.com/rVerma638/localGPT/issues/35), on a branch.** Adds to ADR 033. It changes one rule of the facts: until now they were sent only when chosen for a chat.
+
+- **Off until a person turns it on,** each for themselves.
+- **Only facts that a person agreed to.** Writing a fact doesn't make it memory, and no model can add one. Each person agrees to a fact by its exact words, and the page sends back the fingerprint it showed.
+- **A fact counts where it was written.** One's own go with every question that this person asks in a chat. A project's go only with questions in that project, and only for those who agreed to it. Facts shared with the whole home can't be remembered yet.
+- **Corrections count from the next question.** Whoever corrects a fact agrees to the new words with it. For everyone else in the project it is `changed`, and isn't sent until they agree again.
+- **Forgetting** takes the yes back or deletes the fact. The next question goes without it. A reply that already repeated it stays in its chat and is sent with that chat's later questions, so delete that chat as well to be sure.
+- **What is shown is what is sent.** `GET /api/memory` and the question use the same list, up to 8 KB. A fact that no longer fits is marked `noRoom`. The facts go before the question, are called information and not instructions, and aren't saved with the chat.
+- **Not for scheduled questions, digests or the demo.** Approval of a scheduled question covers its exact words (ADR 029).
+
+Facts add to the tokens of every question and so count towards the person's limit.
+
+| Address | Body |
+|---|---|
+| `GET /api/memory`, with `?project=<id>` for a project's as well | |
+| `PUT /api/memory` | `{on}` |
+| `PUT /api/memory/facts/:id` | `{remember, fingerprint}`, the fingerprint only for a yes |
+
+Each answers `{on, facts: [{id, title, text, fingerprint, project, state}]}`. 409 means that the fact has changed since the page showed it. Memory is kept as a setting, so the database version stays.
+
+## ADR 034 · Instructions and models for projects
+
+**26 December 2026 · [#29](https://github.com/rVerma638/localGPT/issues/29), on a branch.** Adds to ADR 033.
+
+- **Instructions add up, and the home's win.** The home's come first, then the project's, with a line saying that the home's count where the two disagree. That line guides the model and can't force it, so nothing that protects someone may depend on it. People have no instructions of their own yet.
+- **Only in their project.** They are read each time a question is sent, from the project that the chat belongs to. A change counts from the next question. Ordinary chats, other projects and scheduled questions never get them, and they go when the project is deleted.
+- **Managers write them and every member can read them,** so nobody is steered by words they can't see.
+- **A project can suggest a model.** A new chat there offers it first. Without one, the person's own last choice comes first.
+- **A suggestion is never a choice.** Every new chat still has to name its model. If the suggested one is turned off or removed, it is shown as such, and the person's own doesn't quietly take its place.
+
+`PUT /api/projects/:id/settings` with `{instructions, model?: {provider, model}}` replaces both, for managers. Projects now also have `settings` with the same fields. `GET /api/models?project=<id>` marks the model to offer first with `preferred`, and `available` is false when it can't be used. They are kept as a setting, so the database version stays.
+
+## ADR 033 · Projects
+
+**26 December 2026 · [#28](https://github.com/rVerma638/localGPT/issues/28), on a branch.** Projects are shared places for a few people of the home, with files and facts of their own. The pages come with [#30](https://github.com/rVerma638/localGPT/issues/30).
+
+- **Only its people see it.** To everyone else a project answers as if it didn't exist, the owner and admins included. Its name appears in no admin page.
+- **Two kinds of people.** A manager can rename or delete the project and choose who is in it. Every member can add, correct and remove its files and facts. Whoever makes a project manages it, and somebody always has to. If the only manager's access is off, an admin has to turn it on again before the people can change.
+- **People are added by their exact name.** They must have joined the home. Children can't be in a project until their rules are decided ([#49](https://github.com/rVerma638/localGPT/issues/49)).
+- **Files stay in their project.** A project's chat can use its files, the person's own and the ones shared with the home. No other chat, project, digest or scheduled question can use a project's files. Each project has its own encrypted library file with its own key.
+- **Chats stay private to each person,** also from others in the project. A chat keeps the project it started in.
+- **Removal counts at once.** It is saved first, then that person's replies in the project are stopped. Membership is read again for each request, once an upload has arrived, before each reply is sent and while one is streamed. Their chats in the project are hidden and kept, and come back if they do. A provider may already have received a question.
+- **Deleting a project removes its files for good.** People in it keep their own chats as ordinary ones. Someone removed earlier doesn't get theirs back. Older backups still hold the files.
+
+Which chat belongs to which project is kept in home.v1.db, beside the membership, so one read decides both. That database moves to version 13, one way. Backups include every project.
+
+### Addresses
+
+All need a signed-in person and answer with that person's projects: `[{id, name, members: [{id, name, manager}]}]`.
+
+| Address | Body | Who |
+|---|---|---|
+| `GET /api/projects` | | everyone, their own |
+| `POST /api/projects` | `{name}` | everyone but children |
+| `PATCH /api/projects/:id` | `{name}` | managers |
+| `DELETE /api/projects/:id` | | managers |
+| `POST /api/projects/:id/members` | `{name, manager?}` | managers |
+| `PUT /api/projects/:id/members/:member` | `{manager}` | managers |
+| `DELETE /api/projects/:id/members/:member` | | managers, or oneself to leave |
+
+404 means that the project or person isn't there for this person. 403 means that only a manager can do it. 409 means that nobody would manage the project, or the person is already in it.
+
+The other addresses take the project's `id`:
+
+- `POST /api/messages` with `project` starts a chat there. Later messages need only `chat`. A chat in a project has `project` in lists and answers.
+- `GET` and `POST /api/files?project=<id>`, and `project` in `POST /api/facts` and `POST /api/files/search`. Without it, project files are left out. A project's file has `project` beside `entry` and `shared`.
+- `/api/files/:id` and `/api/facts/:id` work without it.
+
 ## ADR 029 · Approval for tasks
 
 **26 December 2026 · [#50](https://github.com/rVerma638/localGPT/issues/50), on a branch.** Completes the conditions in ADR 026. Tasks still stay turned off in every build, until the owner decides to turn them on and the page can show them.
