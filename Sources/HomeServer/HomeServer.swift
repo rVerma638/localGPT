@@ -127,6 +127,7 @@ public final class HomeServer: Sendable {
         addBackup(to: router)
         addBackupPlan(to: router)
         addMigration(to: router)
+        addMigrationImport(to: router)
         addChats(to: router)
         addChatActions(to: router)
         addTemplates(to: router)

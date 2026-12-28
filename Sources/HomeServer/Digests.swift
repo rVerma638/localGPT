@@ -44,9 +44,9 @@ struct DigestRun: Equatable {
 extension HomeStore {
     /// How late a run may still catch up. Slots older than this are skipped.
     static let grace: TimeInterval = 3600
-    private static let digestCount = 50
-    private static let scheduleCount = 20
-    private static let runCount = 100
+    static let digestCount = 50
+    static let scheduleCount = 20
+    static let runCount = 100
     private static let gone = HomeError.missing("This digest or schedule has been removed.")
 
     private static func text(_ value: some Encodable) throws -> String {
@@ -162,6 +162,9 @@ extension HomeStore {
                 guard let schedule = try savedSchedules(of: person).first(where: { $0.id == id }) else { throw Self.gone }
                 if active {
                     guard schedule.state != .active else { return }
+                    guard try !awaitingHandoff(of: person).contains(id) else {
+                        throw HomeError.busy("localGPT.app may still run this schedule, so it stays paused here until the move is finished.")
+                    }
                     try restart(id, from: try Self.start(schedule.timing.next, after: schedule.processed, now: now))
                 } else {
                     try db.execute("UPDATE schedule SET state = 'stopped' WHERE id = ? AND state IN ('active', 'paused')", [.text(id.uuidString)])
