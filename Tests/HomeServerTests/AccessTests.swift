@@ -43,6 +43,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .patch, "/api/chats/:id", ["title": "Changed", "pinned": true]), Route(.signedIn, .post, "/api/chats/search", ["text": "wombat"]),
         Route(.owner, .get, "/api/migration"), Route(.owner, .post, "/api/migration/preview", [:]),
         Route(.signedIn, .put, "/api/folders", ["from": "Trips", "to": "Travel"]),
+        Route(.signedIn, .get, "/api/notices"), Route(.signedIn, .post, "/api/notices/opened", ["results": [["kind": "digest", "id": 1]]]),
         Route(.signedIn, .get, "/api/templates"), Route(.signedIn, .post, "/api/templates", ["name": "Added", "text": "Added"]),
         Route(.signedIn, .put, "/api/templates/:id", ["name": "Changed", "text": "Changed"]), Route(.signedIn, .delete, "/api/templates/:id"),
         Route(.signedIn, .put, "/api/models/preferred", ["provider": some, "model": "small"]),

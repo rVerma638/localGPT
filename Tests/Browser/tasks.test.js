@@ -79,7 +79,7 @@ workflow("Scheduled questions show what ran, what was skipped and what failed", 
   await kim.goTo("Digests");
   await kim.text("No question has run yet.").waitFor();
   assert.equal(await kim.page.getByText(/Morning news|Picnic|Cut off|Every morning|Bins|Rent/).count(), 0);
-  await owner.button("Menu").click();
+  await owner.button(/^Menu/).click();
   await owner.button("Sign out Sam").click();
   await owner.signInPage.waitFor();
   assert.equal(await page.getByText(/Morning news|Picnic|What is on today/).count(), 0);
