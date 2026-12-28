@@ -71,8 +71,8 @@ final class DeviceAccessTests: HomeTestCase {
 
     override func server() throws -> HomeServer { try HomeServer(folder: folder, key: key, otherDevices: true) }
 
-    private func withAccess(_ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
-        try await withHome { owner, server, fake, provider in
+    private func withAccess(children: Bool = false, _ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
+        try await withHome(children: children, otherDevices: true) { owner, server, fake, provider in
             try await owner.call(.put, "/api/admin/access", Self.form)
             try await body(owner, server, fake, provider)
         }
@@ -85,9 +85,9 @@ final class DeviceAccessTests: HomeTestCase {
         return String(link.split(separator: "=", maxSplits: 1)[1])
     }
 
-    private func device(_ browser: Browser, _ server: HomeServer, _ name: String = "Phone") async throws -> Remote {
+    private func device(_ browser: Browser, _ server: HomeServer, _ label: String = "Phone", name: String = "Sam", password: String = "correct horse battery") async throws -> Remote {
         let device = Remote(server)
-        try await device.enroll(try await code(browser), device: name)
+        try await device.enroll(try await code(browser), name, password, device: label)
         return device
     }
 
@@ -111,7 +111,7 @@ final class DeviceAccessTests: HomeTestCase {
     }
 
     func testItIsOffUntilTheOwnerTurnsItOn() async throws {
-        try await withHome { owner, server, _, _ in
+        try await withHome(otherDevices: true) { owner, server, _, _ in
             let remote = Remote(server)
             try await remote.call(.get, "/", expect: 403)
             let before = try await owner.object(.get, "/api/admin/access")
@@ -191,7 +191,20 @@ final class DeviceAccessTests: HomeTestCase {
             "GET /api/presence/:challenge", "POST /api/setup", "POST /api/join", "POST /api/join/check", "POST /api/restore",
             "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
             "POST /api/admin/providers", "PATCH /api/admin/providers/:id", "DELETE /api/admin/providers/:id",
-            "GET /api/admin/access", "PUT /api/admin/access", "POST /api/devices/code"
+            "GET /api/admin/access", "PUT /api/admin/access", "POST /api/devices/code",
+            // These would write files on the Mac or read another app's data there.
+            "GET /api/backup/plan", "PUT /api/backup/plan", "DELETE /api/backup/plan", "POST /api/backup/plan/run",
+            "GET /api/migration", "POST /api/migration/contents", "POST /api/migration/preview", "POST /api/migration/import",
+            // These came after the list was made. The page for other devices (#44) decides which of them it needs.
+            "GET /api/rules", "GET /api/admin/people/:id/rules", "PATCH /api/admin/people/:id/rules",
+            "GET /api/notices", "POST /api/notices/opened", "PUT /api/folders",
+            "GET /api/templates", "POST /api/templates", "PUT /api/templates/:id", "DELETE /api/templates/:id",
+            "GET /api/memory", "PUT /api/memory", "PUT /api/memory/facts/:id",
+            "GET /api/projects", "POST /api/projects", "PATCH /api/projects/:id", "DELETE /api/projects/:id", "PUT /api/projects/:id/settings",
+            "POST /api/projects/:id/members", "PUT /api/projects/:id/members/:member", "DELETE /api/projects/:id/members/:member",
+            "POST /api/projects/:id/collections", "PATCH /api/projects/:id/collections/:collection", "DELETE /api/projects/:id/collections/:collection",
+            "GET /api/tasks", "POST /api/tasks", "PATCH /api/tasks/:id", "DELETE /api/tasks/:id", "POST /api/tasks/preview",
+            "POST /api/tasks/:id/approval", "DELETE /api/tasks/:id/approval", "POST /api/task-runs/:id/cancel", "POST /api/task-runs/:id/retry"
         ])
         try await withAccess { owner, server, _, provider in
             let phone = try await self.device(owner, server), stranger = Remote(server)
@@ -357,6 +370,39 @@ final class DeviceAccessTests: HomeTestCase {
             try await kims.signIn("Kim", "a family password", expect: 401)
             try await Remote(server).call(.post, "/api/devices", ["code": unused, "name": "Kim", "password": "a family password", "device": "X"], expect: 403)
             try await phone.call(.get, "/api/chats")
+        }
+    }
+
+    /// Other devices are for adults only. Someone who becomes a child loses theirs, also a reply that is still arriving.
+    func testAChildHasNoDevices() async throws {
+        try await withAccess(children: true) { owner, server, fake, provider in
+            let kim = Browser(owner.client), robin = Browser(owner.client), devices = try XCTUnwrap(server.devices)
+            try await kim.join(try await owner.invite("Kim"))
+            try await robin.join(try await owner.invite("Robin", role: "child"))
+            let people = try await owner.people()
+            let kims = try XCTUnwrap(people["Kim"]?["id"] as? String), robins = try XCTUnwrap(people["Robin"]?["id"] as? String)
+            try await robin.call(.post, "/api/devices/code", [:], expect: 403)
+            try await robin.call(.get, "/api/devices", expect: 403)
+            try await owner.call(.post, "/api/devices/code", ["person": robins], expect: 403)
+
+            let phone = try await self.device(kim, server, name: "Kim", password: "a family password"), unused = try await self.code(kim)
+            let chat = try await phone.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"]) as? [String: Any]
+            try await owner.call(.patch, "/api/admin/people/\(kims)", ["role": "child"])
+            XCTAssertEqual(try devices.devices(), [])
+            try await phone.call(.get, "/api/chats", expect: 401)
+            try await phone.signIn("Kim", "a family password", expect: 401)
+            try await Remote(server).call(.post, "/api/devices", ["code": unused, "name": "Kim", "password": "a family password", "device": "X"], expect: 403)
+            let reply = try await kim.finishedReply(in: try XCTUnwrap(chat?["id"] as? String))
+            XCTAssertEqual(reply["state"] as? String, "stopped")
+            await fake.release()
+
+            // Even a device or a code that an interruption left behind is worth nothing.
+            let id = try XCTUnwrap(UUID(uuidString: kims)), left = try devices.enroll(code: try devices.makeCode(for: id).code, name: "Left")
+            let old = Remote(server)
+            old.secret = left.secret
+            try await old.signIn("Kim", "a family password", expect: 401)
+            let code = try devices.makeCode(for: id).code
+            try await Remote(server).call(.post, "/api/devices", ["code": code, "name": "Kim", "password": "a family password", "device": "X"], expect: 403)
         }
     }
 

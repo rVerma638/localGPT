@@ -24,12 +24,13 @@ enum PeopleRules {
         return actor.role == .owner || (actor.role == .admin && !person.role.managesHome)
     }
 
-    /// Only the owner makes admins, and nobody can make a second owner.
+    /// Only the owner makes admins, and nobody can make a second owner. Whether there are child accounts at all is up to
+    /// the server.
     static func grants(_ actor: Account, _ role: Role) -> Bool {
         switch role {
-        case .owner, .child: return false
+        case .owner: return false
         case .admin: return actor.role == .owner
-        case .member: return actor.role.managesHome
+        case .member, .child: return actor.role.managesHome
         }
     }
 }
@@ -248,7 +249,8 @@ extension HomeStore {
                 try set("recovery", to: "")
                 // The earlier owner knows the backup code, so it must not open what is backed up from now on. The new
                 // owner makes their own, and until then there is no backup that they could open.
-                try db.execute("DELETE FROM setting WHERE name IN ('backupCode', 'lastBackup')")
+                // Automatic backups end too, because the earlier owner chose where they go.
+                try db.execute("DELETE FROM setting WHERE name IN ('backupCode', 'lastBackup', 'backupPlan', 'backupShelf')")
                 try endStrayLinks()
                 let owner = try active(admin)
                 try note(.tookOver, by: owner)
@@ -259,8 +261,9 @@ extension HomeStore {
 
     // MARK: Your own account
 
-    func isActive(_ id: UUID) throws -> Bool {
-        try db.locked { try !db.rows("SELECT 1 FROM account WHERE id = ? AND status = 'active'", [.text(id.uuidString)], read: { _ in true }).isEmpty }
+    /// Other devices are for adults only, until parents can decide about a child's.
+    func canUseDevices(_ id: UUID) throws -> Bool {
+        try db.locked { try !db.rows("SELECT 1 FROM account WHERE id = ? AND status = 'active' AND role != 'child'", [.text(id.uuidString)], read: { _ in true }).isEmpty }
     }
 
     func hasPassword(_ password: PasswordHash, id: UUID) throws -> Bool {

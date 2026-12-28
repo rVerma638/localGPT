@@ -130,13 +130,13 @@ public final class Library: Sendable {
     public func sources() throws -> [KnowledgeSource] {
         try db.locked {
             try db.rows("""
-            SELECT s.id, s.kind, s.title, s.fingerprint, o.bytes FROM source s
+            SELECT s.id, s.kind, s.title, s.fingerprint, o.bytes, s.length FROM source s
             JOIN original o ON o.source_id = s.id WHERE s.kind IN ('note', 'fact') ORDER BY s.position
             """) { row in
                 guard let kind = KnowledgeSource.Kind(rawValue: row.text(1)),
                       let text = String(data: row.data(4), encoding: .utf8) else { throw LibraryError.unreadable }
                 return KnowledgeSource(id: try row.uuid(0), kind: kind, title: row.text(2),
-                                       text: text, fingerprint: row.text(3))
+                                       text: text, fingerprint: row.text(3), length: row.int(5))
             }
         }
     }
@@ -215,6 +215,23 @@ public final class Library: Sendable {
             try db.transaction {
                 try db.execute("DELETE FROM source WHERE id = ?", [.text(id.uuidString)])
                 guard db.changes == 1 else { throw LibraryError.missing }
+            }
+        }
+    }
+
+    /// Copies a source from another library under a new ID, with the same passages, so that citations still fit. Adds
+    /// nothing when that ID is here already. Its bytes are read back and compared before the copy is kept.
+    package func copy(_ id: UUID, from other: Library, as new: UUID) throws {
+        guard let entry = try other.entries().first(where: { $0.id == id }) else { throw LibraryError.missing }
+        let bytes = try other.original(of: id)
+        let passages = try other.passages(of: id).map { PassageDraft(place: $0.place, heading: $0.heading, text: $0.text) }
+        try db.locked {
+            try db.transaction {
+                guard try db.rows("SELECT 1 FROM source WHERE id = ?", [.text(new.uuidString)], read: { _ in true }).isEmpty else { return }
+                try insert(id: new, kind: entry.kind, title: entry.title, fingerprint: entry.fingerprint, bytes: bytes,
+                           length: entry.length, unread: entry.unreadPages, passages: passages, position: nil)
+                let saved = try db.rows("SELECT bytes FROM original WHERE source_id = ?", [.text(new.uuidString)]) { $0.data(0) }
+                guard saved == [bytes] else { throw LibraryError.unreadable }
             }
         }
     }
@@ -333,11 +350,29 @@ enum SearchTerms {
     static func match(_ query: String) -> String? {
         guard query.utf8.count <= Library.queryByteLimit else { return nil }
         var seen = Set<String>()
-        let terms = query.lowercased()
+        let terms = plain(query.lowercased())
             .split { !$0.isLetter && !$0.isNumber && $0 != "-" }
             .map(String.init)
             .filter { $0.contains { $0.isLetter || $0.isNumber } && !commonWords.contains($0) && seen.insert($0).inserted }
         guard !terms.isEmpty else { return nil }
-        return terms.map { "\"\($0)\"" }.joined(separator: " OR ")
+        // A long question has enough whole words, and every spelling costs a lookup.
+        return (terms + terms.filter(isWord).prefix(16).flatMap(spellings)).map { "\"\($0)\"" }.joined(separator: " OR ")
+    }
+
+    private static let joined = [("ffi", "\u{FB03}"), ("ffl", "\u{FB04}"), ("ff", "\u{FB00}"), ("fi", "\u{FB01}"), ("fl", "\u{FB02}")]
+
+    /// The words as someone types them, when they were copied from a PDF or a web page.
+    private static func plain(_ text: String) -> String {
+        joined.reduce(text.replacingOccurrences(of: "\u{AD}", with: "")) { $0.replacingOccurrences(of: $1.1, with: $1.0) }
+    }
+
+    private static func isWord(_ term: String) -> Bool { term.count <= 30 && term.allSatisfy(\.isLetter) }
+
+    /// Other ways a printed page writes a word: with joined letters, or divided over two lines. The index reads the two
+    /// parts of a divided word as two words in a row.
+    private static func spellings(_ word: String) -> [String] {
+        let printed = joined.reduce(word) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+        let divided = word.count < 6 ? [] : (2...word.count - 2).map { "\(word.prefix($0)) \(word.dropFirst($0))" }
+        return (printed == word ? [] : [printed]) + divided
     }
 }

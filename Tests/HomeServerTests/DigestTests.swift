@@ -151,7 +151,9 @@ final class DigestTests: HomeTestCase {
             let before = try store.runs(of: person).count
             for step in 0..<72 { try store.runDue(now: midnight.addingTimeInterval(Double(step) * 300)) }
             XCTAssertEqual(try store.runs(of: person).count, before + 1)
+            XCTAssertEqual(try store.runs(of: person).first?.zone, "America/New_York")
             for schedule in try store.schedules(of: person) { try store.deleteSchedule(schedule.id, of: person) }
+            XCTAssertNil(try store.runs(of: person).first?.zone, "it goes with the schedule")
         }
     }
 
