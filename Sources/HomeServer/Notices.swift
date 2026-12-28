@@ -51,7 +51,7 @@ extension ChatStore {
 }
 
 extension HomeServer {
-    /// Newest first. Results someone asked for themselves aren't news to them.
+    /// Newest first. What someone asked for, tried again or stopped themselves isn't news to them.
     private func notices(for person: Account) throws -> (new: [ResultNotice], existing: [ResultNotice.Kind: Set<Int>]) {
         guard person.role.canChat else { return ([], [:]) }
         let chats = try store.chats(of: person), opened = try chats.opened()
@@ -59,12 +59,12 @@ extension HomeServer {
         var new = digests.filter { $0.scheduled && $0.finished >= opened.since && !opened.has(.digest, $0.id) }.map {
             (at: $0.finished, notice: ResultNotice(kind: .digest, id: $0.id, name: $0.name, due: $0.due, done: $0.problem.isEmpty, chat: nil))
         }
-        let waiting = questions.filter { $0.started >= opened.since && !opened.has(.question, $0.id) }
+        let waiting = questions.filter { $0.started >= opened.since && $0.retryOf == nil && !opened.has(.question, $0.id) }
         if !waiting.isEmpty {
             let known = try self.known(in: chats)
             for run in waiting {
                 let end = try outcome(of: run, in: chats, known: known)
-                guard end.status != .running, end.status != .deleted else { continue }
+                guard ![.running, .deleted, .cancelled, .stopped].contains(end.status) else { continue }
                 new.append((run.started, ResultNotice(kind: .question, id: run.id, name: run.name, due: run.due, done: end.status == .done, chat: end.chat?.id)))
             }
         }

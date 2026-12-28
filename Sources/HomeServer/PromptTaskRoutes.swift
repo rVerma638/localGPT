@@ -45,6 +45,8 @@ extension HomeServer {
         case running
         /// Nothing was sent.
         case skipped
+        /// Its person took it back before it was sent.
+        case cancelled
         /// Home stopped at the moment of sending.
         case uncertain
         /// Its chat was deleted, so how it ended isn't known any more.
@@ -65,6 +67,13 @@ extension HomeServer {
         let source: Source?
         /// Why there is no whole answer, in our own words. Never a provider's.
         let problem: String
+        let outcome: PromptRun.Outcome
+        /// Whether asking for it again is safe, or may repeat what the provider already did. Nil when it isn't offered.
+        let retry: PromptRun.Retry?
+        let retryOf: Int?
+        let retriedBy: Int?
+        /// It is being sent or answered.
+        let canCancel: Bool
     }
 
     private struct TasksView: Encodable {
@@ -81,13 +90,15 @@ extension HomeServer {
     func outcome(of run: PromptRun, in chats: ChatStore, known: [UUID: ChatSummary]) throws -> (chat: ChatSummary?, reply: ChatMessage?, status: RunStatus) {
         let chat = run.chat.flatMap { known[$0] }
         let reply = try chat.flatMap { try chats.messages(in: $0.id).first { $0.role == "assistant" } }
-        let status: RunStatus = switch reply?.state {
-        case .done: .done
-        case .failed: .failed
-        case .stopped: .stopped
-        case .pending: .running
-        case nil where run.isUncertain: .uncertain
-        case nil: run.chat != nil ? .deleted : run.problem.isEmpty ? .running : .skipped
+        let status: RunStatus = switch (reply?.state, run.outcome) {
+        case (.done, _): .done
+        case (.failed, _): .failed
+        case (.stopped, _): .stopped
+        case (.pending, _), (nil, .sending): .running
+        case (nil, .sent): .deleted
+        case (nil, .blocked), (nil, .missed): .skipped
+        case (nil, .cancelled): .cancelled
+        case (nil, .unknown): .uncertain
         }
         return (chat, reply, status)
     }
@@ -118,7 +129,9 @@ extension HomeServer {
                 return RunView(id: run.id, name: run.name, due: run.due, started: run.started, chat: chat?.id, state: reply?.state, status: status,
                                source: chat.map { source($0.providerName, $0.model, $0.files) }
                                    ?? tasks.first { $0.id == run.task }.map { source($0.provider, $0.choice.model, $0.files) },
-                               problem: run.problem.isEmpty ? reply?.note ?? "" : run.problem)
+                               problem: run.problem.isEmpty ? reply?.note ?? "" : run.problem,
+                               outcome: run.outcome, retry: runsPromptTasks ? run.retry(state: reply?.state) : nil, retryOf: run.retryOf, retriedBy: run.retriedBy,
+                               canCancel: run.outcome == .sending || reply?.state == .pending)
             }))
     }
 
@@ -151,8 +164,7 @@ extension HomeServer {
             // One person's trouble must not hold up the others.
             guard let run = try? store.claim(task, for: person, due: due, now: now) else { continue }
             do {
-                let chat = try await send(task, for: person, clock: clock)
-                try? store.taskSent(run, chat: chat)
+                try await begin(task, run: run, for: person, clock: clock)
             } catch {
                 // It failed before anything was sent.
                 let problem = (error as? LocalizedError)?.errorDescription ?? HomeError.storage.localizedDescription
@@ -162,13 +174,33 @@ extension HomeServer {
                 case .monthlyLimit, .taskLimit: try? store.taskBlocked(run, of: task, problem, stops: false)
                 // The task stays on, so that a yes is all it takes.
                 case .unapproved: try? store.taskBlocked(run, of: task, problem, stops: false)
+                case .cancelled: try? store.taskBlocked(run, of: task, problem, outcome: .cancelled, stops: false)
                 default: try? store.taskBlocked(run, of: task, problem, stops: true)
                 }
             }
         }
     }
 
-    private func send(_ task: PromptTask, for person: UUID, clock: @escaping @Sendable () -> Date) async throws -> UUID {
+    private func begin(_ task: PromptTask, run: Int, again: Bool = false, for person: UUID, clock: @escaping @Sendable () -> Date) async throws {
+        let chat = try await send(task, run: run, again: again, for: person, clock: clock)
+        if (try? store.taskSent(run, chat: chat)) == true { await replies.stop(chat) }
+    }
+
+    /// Only a person asks for a run again. Home itself never does.
+    private func runAgain(_ old: PromptRun, for person: UUID) async throws {
+        guard let (task, run) = try store.claimRetry(of: old, for: person, now: Date()) else { return }
+        do { try await begin(task, run: run, again: true, for: person, clock: { Date() }) } catch {
+            if error as? HomeError == ReplyCenter.full {
+                try? store.releaseRetry(run)
+                throw error
+            }
+            // It says why in the list, and can be asked for again from there.
+            try store.taskBlocked(run, of: task, (error as? LocalizedError)?.errorDescription ?? HomeError.storage.localizedDescription,
+                                  outcome: error as? HomeError == .cancelled ? .cancelled : .blocked, stops: false)
+        }
+    }
+
+    private func send(_ task: PromptTask, run: Int, again: Bool, for person: UUID, clock: @escaping @Sendable () -> Date) async throws -> UUID {
         let store = self.store
         let account = try store.db.locked { try store.active(person) }
         let (provider, model) = try proven(task.choice)
@@ -176,19 +208,28 @@ extension HomeServer {
         let instructions = ChatInstructions.forSend(text: try store.instructions(), at: clock(), in: zone)
         let bill = ReplyBill(reserve: { bytes, output in
             // Right before sending, on the actor that also stops a person's replies.
-            try store.checkStillWanted(task, for: person)
+            try store.checkStillWanted(task, for: person, again: again)
+            try store.checkNotCancelled(run)
             _ = try self.proven(task.choice)
             try self.checkApproval(of: task.id, for: person, now: clock())
             return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output, task: task, now: clock())
         }, settle: { try? store.settle($0, $1) }, refusal: {
             // Saving the chat can wait for a backup, and the approval can end meanwhile.
-            do { try self.checkApproval(of: task.id, for: person, now: clock()) } catch { return (error as? HomeError ?? .storage).localizedDescription }
+            do {
+                try store.checkNotCancelled(run)
+                try self.checkApproval(of: task.id, for: person, now: clock())
+            } catch { return (error as? HomeError ?? .storage).localizedDescription }
             return nil
         })
         return try await replies.start(person: person, store: try store.chats(of: account), chat: nil, prompt: task.prompt,
                                        about: task.files.isEmpty ? nil : try question(about: task.files, for: account),
                                        client: ProviderClient(provider: provider), model: model, instructions: instructions, bill: bill,
                                        onSign: { try? store.record($0, for: model.id, of: provider) }).id
+    }
+
+    private static func run(_ context: BasicRequestContext) throws -> Int {
+        guard let id = context.parameters.get("id").flatMap({ Int($0) }) else { throw HomeError.missing("This run is no longer listed.") }
+        return id
     }
 
     func addPromptTasks(to router: Router<BasicRequestContext>) {
@@ -269,6 +310,33 @@ extension HomeServer {
         router.delete("/api/tasks/:id/approval") { request, context in
             let person = try self.reader(request)
             try self.store.setApproval(nil, of: try Self.id(context), for: person.id)
+            return try self.tasksView(person)
+        }
+
+        // Both can be sent twice without doing anything twice.
+        router.post("/api/task-runs/:id/cancel") { request, context in
+            let person = try self.reader(request)
+            if let chat = try self.store.cancelTaskRun(try Self.run(context), of: person.id) { await self.replies.stop(chat) }
+            return try self.tasksView(person)
+        }
+        struct Again: Decodable {
+            /// The person was told that the provider may have it already.
+            let acceptRepeat: Bool
+        }
+        router.post("/api/task-runs/:id/retry") { request, context in
+            _ = try self.reader(request)
+            let form = try await Self.body(Again.self, request)
+            let person = try self.reader(request)
+            let run = try self.store.taskRun(try Self.run(context), of: person.id)
+            guard self.runsPromptTasks else { throw Self.notYet }
+            guard run.retriedBy == nil else { return try self.tasksView(person) }
+            let chats = try self.store.chats(of: person)
+            let state = try run.chat.flatMap { try? chats.messages(in: $0).first { $0.role == "assistant" }?.state }
+            guard let retry = run.retry(state: state) else { throw HomeError.busy("This run can’t be tried again.") }
+            guard retry == .safe || form.acceptRepeat else {
+                throw HomeError.busy("The provider may have received this question already, and may charge for it again. Confirm that you want to send it once more.")
+            }
+            try await self.runAgain(run, for: person.id)
             return try self.tasksView(person)
         }
 

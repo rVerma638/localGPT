@@ -2,6 +2,26 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 036 · Pausing, cancelling and trying again
+
+**26 December 2026 · [#40](https://github.com/rVerma638/localGPT/issues/40), on a branch.** Adds to ADR 026 to 029. Scheduled questions stay turned off in every build.
+
+- **Pause and resume** are the switch that a task already has. Resuming starts with the next slot from now. A pause also keeps a run back that hasn't been sent yet. An answer that has begun goes on until it is cancelled.
+- **Cancel** ends one run and leaves the task on. Before sending, nothing is sent. After that the reply is stopped, and the provider may still charge.
+- **How a run ended is written once,** as `outcome`: `sent`, `blocked`, `cancelled`, `missed` or `unknown`. A second click or a late answer changes nothing. For a sent run, its chat says how the answer went.
+- **Home never tries again by itself.** Only a person does. `retry` says `safe` when nothing was sent, or `mayRepeat` when the provider may have the question already. The second needs `acceptRepeat`, so the page has to say so first.
+- **Trying again makes a new run** that sends right away, with the same approval, model, limit and file checks as any other. The old one stays in the list as it was. It can be tried again only once, so more clicks do nothing. If the new one is blocked, that one can be tried in turn.
+- A paused or removed task can't be tried again. When three replies are already in progress, the request is refused and nothing is used up.
+
+| Address | Body |
+|---|---|
+| `POST /api/task-runs/:id/cancel` | |
+| `POST /api/task-runs/:id/retry` | `{acceptRepeat}` |
+
+Both answer like `GET /api/tasks`, whose runs now also have `outcome`, `retry`, `retryOf`, `retriedBy` and `canCancel`. After a lost connection, the page can ask for the list again, or send the same request again.
+
+home.v1.db moves to version 14, one way.
+
 ## ADR 035 · Personal memory
 
 **26 December 2026 · [#35](https://github.com/rVerma638/localGPT/issues/35), on a branch.** Adds to ADR 033. It changes one rule of the facts: until now they were sent only when chosen for a chat.
@@ -116,7 +136,7 @@ home.v1.db moves to version 12, one way.
 
 **26 December 2026 · [#47](https://github.com/rVerma638/localGPT/issues/47), on a branch.** Notices stay inside Home. Nothing goes to the Mac's or a phone's notification center, where others could read it.
 
-- **New means made by Home itself and not opened yet.** That is a scheduled digest, or a scheduled question that is over, whether it worked or not. A digest run by hand isn't news.
+- **New means made by Home itself and not opened yet.** That is a scheduled digest, or a scheduled question that is over, whether it worked or not. What someone did themselves isn't news: a digest run by hand, and a question they stopped, cancelled or tried again.
 - **Opening it marks it,** and so does opening its chat from anywhere, or reading that chat while the answer finishes. Seeing it in a list doesn't.
 - **What was opened is kept in the person's own chat file,** so it holds in every browser, after a restart and in a backup, and nobody else can tell. A notice holds a name and a time, and none of the result.
 - **Results from before the upgrade don't count as new.**
@@ -128,7 +148,7 @@ Chat files move to version 6, one way. home.v1.db keeps its version.
 
 **26 December 2026 · [#38](https://github.com/rVerma638/localGPT/issues/38), on a branch.** Shows the tasks of ADR 026 to 029 on the Digests page, beside digest results. Tasks stay turned off, so neither app shows any of it yet.
 
-- **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
+- **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), cancelled (taken back before it was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
 - **The reason is always Home's own sentence.** It is the one saved with the run, or the note under its reply. Neither holds a provider's words.
 - **The source is the provider, the model and the names of the chosen files,** with a count of files that are gone. It comes from the run's chat, or from its task when nothing was sent. When both are gone, it is left out.
 - **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
