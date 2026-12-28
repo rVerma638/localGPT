@@ -92,6 +92,16 @@ The other addresses take the project's `id`:
 - `GET` and `POST /api/files?project=<id>`, and `project` in `POST /api/facts` and `POST /api/files/search`. Without it, project files are left out. A project's file has `project` beside `entry` and `shared`.
 - `/api/files/:id` and `/api/facts/:id` work without it.
 
+### On the page
+
+**Added for [#30](https://github.com/rVerma638/localGPT/issues/30), on a branch.**
+
+- **One place decides what is in view.** The menu shows the project someone is in. The chat list, new chats, file choices and search all follow it. Opening a chat goes to its project. A reload comes back to it.
+- **Search stays in the project.** `filter.project` in `POST /api/chats/search` limits it, and answers 404 to anyone who isn't in the project. Outside a project, search covers all of a person's chats and names the project of each.
+- **Removal clears the page.** The page asks for its projects every ten seconds, when its window is used again, and when the server refuses something in a project or a reply there breaks off. Then the open chat, project page, file, results and unsent text of that project go. Until it asks, what was already on the screen stays there.
+- **Names stay out of the browser's history.** The tab says "Files, people and settings" instead of the project's name.
+- **A folder name is the person's own,** so renaming a folder reaches chats with that folder in all their projects, and the page says so. Chats hidden by a removal keep theirs.
+
 ## ADR 029 · Approval for tasks
 
 **26 December 2026 · [#50](https://github.com/rVerma638/localGPT/issues/50), on a branch.** Completes the conditions in ADR 026. Tasks still stay turned off in every build, until the owner decides to turn them on and the page can show them.
@@ -126,6 +136,7 @@ Chat files move to version 6, one way. home.v1.db keeps its version.
 
 - **One word per run, chosen by the server:** completed, in progress, stopped, failed, skipped (nothing was sent), cancelled (taken back before it was sent), not known (Home stopped while sending), or chat deleted. The page only translates it.
 - **The reason is always Home's own sentence.** It is the one saved with the run, or the note under its reply. Neither holds a provider's words.
+- **A run's time is said in the time zone of its question or digest schedule,** as the schedule itself says it, so both lists, the New list and every link name the same time ([#134](https://github.com/rVerma638/localGPT/issues/134)). The zone is named when the browser is in another one. It isn't kept with the run. When the question or schedule is removed, the time is the browser's, with the name of that zone.
 - **The source is the provider, the model and the names of the chosen files,** with a count of files that are gone. It comes from the run's chat, or from its task when nothing was sent. When both are gone, it is left out.
 - **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
 - **A question without a valid approval says so,** because its runs are skipped. There is no form for a new question and no button to approve one yet. Both belong with the decision to turn tasks on.

@@ -57,6 +57,8 @@ extension HomeServer {
         let id: Int
         let name: String
         let due: Date
+        /// The time zone of its task. Nil when that was removed.
+        let zone: String?
         let started: Date
         /// Nil when nothing was sent, or when its chat was deleted.
         let chat: UUID?
@@ -126,7 +128,7 @@ extension HomeServer {
             },
             runs: try store.taskRuns(of: person.id).prefix(30).map { run in
                 let (chat, reply, status) = try outcome(of: run, in: chats, known: known)
-                return RunView(id: run.id, name: run.name, due: run.due, started: run.started, chat: chat?.id, state: reply?.state, status: status,
+                return RunView(id: run.id, name: run.name, due: run.due, zone: run.zone, started: run.started, chat: chat?.id, state: reply?.state, status: status,
                                source: chat.map { source($0.providerName, $0.model, $0.files) }
                                    ?? tasks.first { $0.id == run.task }.map { source($0.provider, $0.choice.model, $0.files) },
                                problem: run.problem.isEmpty ? reply?.note ?? "" : run.problem,
