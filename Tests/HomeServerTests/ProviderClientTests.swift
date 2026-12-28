@@ -58,23 +58,25 @@ final class ProviderClientTests: XCTestCase {
 
     func testEachProviderGetsItsOwnRequest() throws {
         let messages = [Message(role: "user", text: "Hi"), Message(role: "assistant", text: "Hello"), Message(role: "user", text: "Bye")]
-        let openAI = try client(.openAI).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: nil), messages: messages, instructions: "Be kind.")
+        let openAI = try client(.openAI).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: nil), messages: messages, instructions: "Be kind.", output: 900)
         XCTAssertEqual(openAI.url?.absoluteString, "https://api.openai.com/v1/responses")
         XCTAssertEqual(openAI.value(forHTTPHeaderField: "Authorization"), "Bearer secret-key-1234")
         XCTAssertEqual(try body(openAI)["store"] as? Bool, false)
         XCTAssertEqual(try body(openAI)["instructions"] as? String, "Be kind.")
         XCTAssertEqual((try body(openAI)["input"] as? [[String: String]])?.map { $0["content"] }, ["Hi", "Hello", "Bye"])
 
-        let anthropic = try client(.anthropic).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: 8000), messages: messages, instructions: "Be kind.")
+        let anthropic = try client(.anthropic).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: 8000), messages: messages, instructions: "Be kind.", output: 900)
         XCTAssertEqual(anthropic.url?.absoluteString, "https://api.anthropic.com/v1/messages")
         XCTAssertEqual(anthropic.value(forHTTPHeaderField: "x-api-key"), "secret-key-1234")
         XCTAssertNil(anthropic.value(forHTTPHeaderField: "Authorization"))
-        XCTAssertEqual(try body(anthropic)["max_tokens"] as? Int, 8000)
+        XCTAssertEqual(try body(openAI)["max_output_tokens"] as? Int, 900)
+        XCTAssertEqual(try client(.anthropic).outputLimit(of: ProviderModel(id: "m", label: "M", maxOutput: 8000)), 8000, "never more than the model allows")
         XCTAssertEqual(try body(anthropic)["system"] as? String, "Be kind.")
 
-        let compatible = try client(.compatible).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: nil), messages: messages, instructions: "Be kind.")
+        let compatible = try client(.compatible).replyRequest(model: ProviderModel(id: "m", label: "M", maxOutput: nil), messages: messages, instructions: "Be kind.", output: 900)
         XCTAssertEqual(compatible.url?.absoluteString, "https://example.com/v1/chat/completions")
         XCTAssertEqual((try body(compatible)["messages"] as? [[String: String]])?.map { $0["role"] }, ["system", "user", "assistant", "user"])
+        for request in [anthropic, compatible] { XCTAssertEqual(try body(request)["max_tokens"] as? Int, 900) }
         for request in [openAI, anthropic, compatible] {
             XCTAssertFalse(String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("secret-key"))
         }

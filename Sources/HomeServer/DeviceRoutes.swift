@@ -40,7 +40,7 @@ extension HomeServer {
         for chat in devices?.chats(startedOn: ids) ?? [] { await replies.stop(chat) }
     }
 
-    /// Call it when a person's access has been turned off.
+    /// Call it when a person's access has been turned off, or when they have become a child.
     func removeDevices(of person: UUID) async throws {
         guard let devices else { return }
         try devices.removeCode(of: person)
@@ -95,17 +95,15 @@ extension HomeServer {
             let expires: Date
         }
         router.post("/api/devices/code") { request, _ in
-            _ = try self.account(request)
+            _ = try self.reader(request)
             let form = try await Self.body(NewCode.self, request)
-            let actor = try self.account(request), devices = try self.trial(), settings = try devices.settings()
+            let actor = try self.reader(request), devices = try self.trial(), settings = try devices.settings()
             guard settings.on else { throw HomeError.invalid("Turn on access from other devices first.") }
             let person = form.person ?? actor.id
             if person != actor.id {
                 guard let found = try self.store.people().first(where: { $0.id == person }), found.status == .active,
                       PeopleRules.manages(actor, Account(id: found.id, name: found.name, role: found.role)) else { throw HomeError.notAllowed }
                 guard found.role.canChat else { throw HomeError.childChat }
-            } else {
-                guard actor.role.canChat else { throw HomeError.childChat }
             }
             let made = try devices.makeCode(for: person)
             return try Self.json(Code(link: settings.address + "/#device=" + made.code, expires: made.expires))
@@ -135,7 +133,7 @@ extension HomeServer {
             // The password is checked even when the name is wrong, so timing doesn't tell whose code it is.
             let matches = try saved.password.matches(form.password)
             guard matches, try self.store.account(named: form.name.trimmingCharacters(in: .whitespacesAndNewlines))?.account.id == holder,
-                  saved.status == .active else { throw DeviceAccess.wrongCode }
+                  saved.status == .active, saved.account.role.canChat else { throw DeviceAccess.wrongCode }
             await self.signIns.succeeded(person.name)
             let made = try devices.enroll(code: form.code, name: label)
             do {
@@ -150,14 +148,14 @@ extension HomeServer {
         }
 
         router.get("/api/devices") { request, _ in
-            let account = try self.account(request)
+            let account = try self.reader(request)
             let names = Dictionary(uniqueKeysWithValues: try self.store.people().map { ($0.id, $0.name) })
             return try Self.json(try self.trial().devices().filter { $0.person == account.id || account.role.managesHome }.map {
                 DeviceView(device: $0, person: names[$0.person] ?? "", isYours: $0.person == account.id, isThis: $0.id == DeviceAccess.current?.id)
             })
         }
         router.delete("/api/devices/:id") { request, context in
-            let account = try self.account(request), devices = try self.trial(), id = try Self.id(context)
+            let account = try self.reader(request), devices = try self.trial(), id = try Self.id(context)
             guard let device = try devices.devices().first(where: { $0.id == id }), device.person == account.id || account.role.managesHome else {
                 throw HomeError.missing("This device was already removed.")
             }

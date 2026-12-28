@@ -21,7 +21,7 @@ enum ProviderSign: Sendable {
         // A chat's refusal can be about what it asked, so only a test decides.
         case .testFailed(.denied): return .notFound
         // A plain rejection isn't enough. Some providers send it for a spending limit too.
-        case .testFailed(.unsupported), .testFailed(.tooLong): return .incompatible
+        case .testFailed(.unsupported), .testFailed(.tooLong), .testFailed(.format): return .incompatible
         case .failed, .testFailed: return nil
         }
     }
@@ -81,6 +81,33 @@ struct ProviderHealth: Codable, Equatable {
     }
 }
 
+/// Whether a model can be chosen, and what is known about it. Being listed by a provider only makes it `unknown`.
+enum ModelStanding: String, Encodable {
+    /// It answered here.
+    case working
+    /// It hasn't been tried with this key.
+    case unknown
+    /// The provider didn't offer it to this account when it was last used.
+    case unavailable
+    /// A test showed that it can't take or give a plain message.
+    case unsupported
+    /// An admin turned it off, or never turned it on.
+    case off
+    /// It isn't in the provider's models any more, or the provider was removed.
+    case removed
+
+    init(_ model: ProviderModel?) {
+        guard let model else { self = .removed; return }
+        guard model.enabled else { self = .off; return }
+        switch model.trial {
+        case .untried: self = .unknown
+        case .answered: self = .working
+        case .notFound: self = .unavailable
+        case .incompatible: self = .unsupported
+        }
+    }
+}
+
 struct ModelChoice: Codable, Equatable {
     let provider: UUID
     let model: String
@@ -92,12 +119,12 @@ extension HomeStore {
     private static func preferenceName(_ person: UUID) -> String { "model/" + person.uuidString }
 
     /// Call it inside `locked`.
-    private func saved<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
+    func saved<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
         try setting(name).flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
     }
 
     /// Call it inside `locked`.
-    private func save(_ value: some Encodable, _ name: String) throws {
+    func save(_ value: some Encodable, _ name: String) throws {
         try set(name, to: String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
     }
 

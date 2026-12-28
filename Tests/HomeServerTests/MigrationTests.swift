@@ -132,7 +132,77 @@ enum PastVersions {
         INSERT INTO run VALUES (1, '\(kim)', '\(schedule)', 'Week', 1767268800, 1767268801, '[]', '[]', '');
         """, obstacle: ("CREATE INDEX run_person ON setting(name)", "DROP INDEX run_person")),
         // Only the number changes. Chat files moved to their version 3.
-        Step(sql: "PRAGMA user_version = 7;")
+        Step(sql: "PRAGMA user_version = 7;"),
+        // One change and its number. Nothing can stand in its way from version 1, which has no usage yet.
+        Step(sql: """
+        ALTER TABLE usage ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version = 8;
+        """, rows: "UPDATE usage SET held = 40 WHERE id = 1;"),
+        Step(sql: """
+        ALTER TABLE usage ADD COLUMN provider_id TEXT NOT NULL DEFAULT '';
+        UPDATE usage SET provider_id = (SELECT id FROM provider WHERE name = usage.provider)
+            WHERE (SELECT count(*) FROM provider WHERE name = usage.provider) = 1;
+        CREATE TABLE rate(
+            provider_id TEXT NOT NULL, model TEXT NOT NULL, entered INTEGER NOT NULL, currency TEXT NOT NULL,
+            input TEXT NOT NULL, output TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider_id, model)
+        );
+        PRAGMA user_version = 9;
+        """, rows: "INSERT INTO rate VALUES ('\(provider)', 'small', 1767268800, 'USD', '1', '2', 'made up');",
+             obstacle: ("CREATE TABLE rate(x)", "DROP TABLE rate")),
+        Step(sql: """
+        CREATE TABLE task(
+            id TEXT PRIMARY KEY NOT NULL, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, prompt TEXT NOT NULL, provider_id TEXT NOT NULL, provider TEXT NOT NULL,
+            model TEXT NOT NULL, files TEXT NOT NULL, timing TEXT NOT NULL, first INTEGER NOT NULL, processed INTEGER,
+            state TEXT NOT NULL CHECK(state IN ('active', 'paused', 'stopped', 'done', 'missed', 'failed'))
+        );
+        CREATE TABLE task_run(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            task_id TEXT REFERENCES task(id) ON DELETE SET NULL, name TEXT NOT NULL,
+            due INTEGER NOT NULL, started INTEGER NOT NULL, chat TEXT NOT NULL, problem TEXT NOT NULL, UNIQUE(task_id, due)
+        );
+        CREATE INDEX task_run_person ON task_run(account_id, id);
+        PRAGMA user_version = 10;
+        """, rows: "INSERT INTO task_run VALUES (1, '\(kim)', NULL, 'Morning', 1767268800, 1767268801, '', 'Made up.');",
+             obstacle: ("CREATE INDEX task_run_person ON setting(name)", "DROP INDEX task_run_person")),
+        Step(sql: """
+        ALTER TABLE usage ADD COLUMN task_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE task ADD COLUMN budget TEXT NOT NULL DEFAULT '{"tokens":0}';
+        CREATE INDEX usage_task ON usage(account_id, task_id, at);
+        PRAGMA user_version = 11;
+        """, rows: "UPDATE usage SET task_id = 'made up' WHERE id = 1;",
+             obstacle: ("CREATE INDEX usage_task ON setting(name)", "DROP INDEX usage_task")),
+        Step(sql: """
+        CREATE TABLE approval(
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+            scope TEXT NOT NULL, given INTEGER NOT NULL, expires INTEGER NOT NULL
+        );
+        PRAGMA user_version = 12;
+        """, obstacle: ("CREATE TABLE approval(x)", "DROP TABLE approval")),
+        Step(sql: """
+        CREATE TABLE project(
+            id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE project_member(
+            project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            manager INTEGER NOT NULL, PRIMARY KEY(project_id, account_id)
+        );
+        CREATE TABLE project_chat(
+            chat_id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE
+        );
+        CREATE INDEX project_chat_person ON project_chat(account_id);
+        PRAGMA user_version = 13;
+        """, obstacle: ("CREATE INDEX project_chat_person ON setting(name)", "DROP INDEX project_chat_person")),
+        Step(sql: """
+        ALTER TABLE task_run ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+        ALTER TABLE task_run ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE task_run ADD COLUMN retry_of INTEGER;
+        CREATE UNIQUE INDEX task_run_retry ON task_run(retry_of);
+        PRAGMA user_version = 14;
+        """, rows: "UPDATE task_run SET outcome = 'blocked';",
+             obstacle: ("CREATE INDEX task_run_retry ON setting(name)", "DROP INDEX task_run_retry"))
     ]
 
     static let chats: [Step] = [
@@ -164,7 +234,21 @@ enum PastVersions {
         ALTER TABLE chat ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE chat ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 3;
-        """, rows: "UPDATE chat SET pinned = 1;", obstacle: ("ALTER TABLE chat ADD COLUMN archived INTEGER", "ALTER TABLE chat DROP COLUMN archived"))
+        """, rows: "UPDATE chat SET pinned = 1;", obstacle: ("ALTER TABLE chat ADD COLUMN archived INTEGER", "ALTER TABLE chat DROP COLUMN archived")),
+        // home.v1.db keeps its version. A build from before this refuses the chats, and changes nothing in them.
+        Step(sql: """
+        ALTER TABLE chat ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+        PRAGMA user_version = 4;
+        """, rows: "UPDATE chat SET folder = 'Trips';", obstacle: ("ALTER TABLE chat ADD COLUMN folder TEXT", "ALTER TABLE chat DROP COLUMN folder")),
+        Step(sql: """
+        CREATE TABLE template(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL);
+        PRAGMA user_version = 5;
+        """, rows: "INSERT INTO template VALUES ('\(digest)', 'Weekly plan', 'Plan dinners for');", obstacle: ("CREATE TABLE template(x)", "DROP TABLE template")),
+        Step(sql: """
+        CREATE TABLE opened(kind TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(kind, value));
+        INSERT INTO opened VALUES ('since', 1767268800);
+        PRAGMA user_version = 6;
+        """, rows: "INSERT INTO opened VALUES ('digest', 1);", obstacle: ("CREATE TABLE opened(x)", "DROP TABLE opened"))
     ]
 }
 

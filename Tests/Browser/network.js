@@ -85,7 +85,7 @@ const everything = (person) => person.page.evaluate(() => [document.title, docum
   ...Object.entries(sessionStorage).flat(), ...Object.entries(localStorage).flat()].join("\n"));
 
 /// A workflow with other devices allowed, and a network to them.
-function setting(name, body) {
+function setting(name, body, options) {
   workflow(name, async (home) => {
     const network = new Network();
     try {
@@ -94,7 +94,7 @@ function setting(name, body) {
       home.device = (name, options) => home.person(name, { ...network.browser, ...options });
       await body(home, network);
     } finally { network.stop(); }
-  }, { devices: true });
+  }, { devices: true, ...options });
 }
 
 /// Makes a link on the Mac.

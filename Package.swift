@@ -16,10 +16,10 @@ let package = Package(
                             .embedInCode("web/manifest.webmanifest"), .embedInCode("web/icon-180.png"), .embedInCode("web/icon-192.png"), .embedInCode("web/icon-512.png")]),
         .executableTarget(name: "HomeApp", dependencies: ["ChatCore", "HomeServer"]),
         // For Tests/Browser only. Neither app contains it.
-        .executableTarget(name: "HomeTestServer", dependencies: ["HomeServer"]),
+        .executableTarget(name: "HomeTestServer", dependencies: ["ChatCore", "HomeServer"]),
         .testTarget(name: "ChatCoreTests", dependencies: ["ChatCore", "Desktop"]),
         .testTarget(name: "HomeServerTests", dependencies: [
-            "HomeServer", .product(name: "HummingbirdTesting", package: "hummingbird")
+            "HomeServer", "HomeTestServer", .product(name: "HummingbirdTesting", package: "hummingbird")
         ])
     ]
 )
