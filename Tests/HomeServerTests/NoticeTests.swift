@@ -105,6 +105,25 @@ final class NoticeTests: HomeTestCase {
             XCTAssertNil(news.first?["chat"])
             news = try await self.open(owner, news)
             XCTAssertTrue(news.isEmpty)
+
+            // What its person did themselves isn't news: a run tried again, one cancelled before it was sent, and one stopped after that.
+            let id = try XCTUnwrap(try server.store.account(named: "Sam")).account.id, first = try XCTUnwrap(try server.store.taskRuns(of: id).first)
+            try await owner.call(.post, "/api/task-runs/\(first.id)/retry", ["acceptRepeat": false])
+            XCTAssertEqual(try server.store.taskRuns(of: id).first?.retryOf, first.id)
+            try await ask("Taken back", "Hello")
+            let task = try XCTUnwrap(try server.store.tasks(of: id).first { $0.name == "Taken back" })
+            let run = try XCTUnwrap(try server.store.claim(task, for: id, due: now, now: now.addingTimeInterval(63)))
+            try await owner.call(.post, "/api/task-runs/\(run)/cancel", [:])
+            try server.store.taskBlocked(run, of: task, HomeError.cancelled.localizedDescription, outcome: .cancelled, stops: false)
+            try await ask("Stopped", "please wait")
+            try await server.runDueTasks(now: now.addingTimeInterval(64))
+            let answering = try XCTUnwrap(try server.store.taskRuns(of: id).first)
+            XCTAssertEqual(answering.name, "Stopped")
+            try await owner.call(.post, "/api/task-runs/\(answering.id)/cancel", [:])
+            await fake.release()
+            try await Task.sleep(for: .milliseconds(100))
+            news = try await self.new(owner)
+            XCTAssertTrue(news.isEmpty, "\(news)")
         }
     }
 
