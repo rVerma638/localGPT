@@ -68,6 +68,15 @@ extension HomeStore {
     /// Schedules that localGPT.app may still be running. Call it inside `locked`.
     func awaitingHandoff(of person: UUID) throws -> Set<UUID> { try saved(Set<UUID>.self, Self.handoffName(person)) ?? [] }
 
+    /// Call it inside a transaction.
+    func endHandoff(of schedule: UUID, for person: UUID, _ state: DigestSchedule.State, processed: Date?) throws {
+        try save(try awaitingHandoff(of: person).subtracting([schedule]), Self.handoffName(person))
+        try db.execute("UPDATE schedule SET state = ?, processed = \(processed == nil ? "NULL" : "?") WHERE id = ?",
+                       [.text(state.rawValue)] + (processed.map { [.int(Self.seconds($0))] } ?? []) + [.text(schedule.uuidString)])
+    }
+
+    func desktopSchedules(_ source: DesktopSource) throws -> [DesktopContents.Schedule] { try reading(source) { $0.contents.schedules } }
+
     func migrationContents(_ source: DesktopSource) throws -> MigrationContents {
         try reading(source) { reader in
             let found = reader.contents
