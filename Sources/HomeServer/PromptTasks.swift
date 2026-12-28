@@ -28,7 +28,27 @@ struct PromptTask: Equatable {
 }
 
 struct PromptRun: Equatable {
+    /// Written once, and never changed after that.
+    enum Outcome: String, Encodable {
+        case sending = ""
+        /// It has a chat, which says how the answer went.
+        case sent
+        /// Nothing was sent.
+        case blocked, cancelled, missed
+        /// Home stopped at the wrong moment, so the provider may have it.
+        case unknown
+    }
+
+    enum Retry: String, Encodable {
+        /// Nothing was sent the first time.
+        case safe
+        /// The provider may have received it and may charge again, so a person has to accept that.
+        case mayRepeat
+    }
+
     let id: Int
+    /// Nil when it was removed.
+    let task: UUID?
     let name: String
     let due: Date
     let started: Date
@@ -36,6 +56,21 @@ struct PromptRun: Equatable {
     let chat: UUID?
     /// Why there is no answer. Empty while it is being sent.
     let problem: String
+    let outcome: Outcome
+    /// The run that this one repeats, and the one that repeats it.
+    let retryOf: Int?
+    let retriedBy: Int?
+
+    /// Nil when it can't be tried again. `state` is how its answer ended.
+    func retry(state: ChatMessage.State?) -> Retry? {
+        guard task != nil, retriedBy == nil else { return nil }
+        switch outcome {
+        case .blocked, .cancelled, .missed: return .safe
+        case .unknown: return .mayRepeat
+        case .sent: return state == .failed || state == .stopped ? .mayRepeat : nil
+        case .sending: return nil
+        }
+    }
 }
 
 /// Tasks and their runs. A slot is used up before anything is sent, so a crash can lose a run but never repeat one.
@@ -118,11 +153,58 @@ extension HomeStore {
 
     func taskRuns(of person: UUID) throws -> [PromptRun] {
         try db.locked {
-            try db.rows("SELECT id, name, due, started, chat, problem FROM task_run WHERE account_id = ? ORDER BY id DESC", [.text(person.uuidString)]) {
-                PromptRun(id: $0.int(0), name: $0.text(1), due: Self.date($0.int(2)), started: Self.date($0.int(3)),
-                          chat: UUID(uuidString: $0.text(4)), problem: $0.text(5))
+            try db.rows("""
+            SELECT r.id, r.name, r.due, r.started, r.chat, r.problem, coalesce(r.task_id, ''), r.outcome, coalesce(r.retry_of, 0), coalesce(n.id, 0)
+            FROM task_run r LEFT JOIN task_run n ON n.retry_of = r.id WHERE r.account_id = ? ORDER BY r.id DESC
+            """, [.text(person.uuidString)]) {
+                guard let outcome = PromptRun.Outcome(rawValue: $0.text(7)) else { throw HomeError.storage }
+                return PromptRun(id: $0.int(0), task: UUID(uuidString: $0.text(6)), name: $0.text(1), due: Self.date($0.int(2)), started: Self.date($0.int(3)),
+                                 chat: UUID(uuidString: $0.text(4)), problem: $0.text(5), outcome: outcome,
+                                 retryOf: $0.int(8) == 0 ? nil : $0.int(8), retriedBy: $0.int(9) == 0 ? nil : $0.int(9))
             }
         }
+    }
+
+    func taskRun(_ id: Int, of person: UUID) throws -> PromptRun {
+        guard let run = try taskRuns(of: person).first(where: { $0.id == id }) else { throw HomeError.missing("This run is no longer listed.") }
+        return run
+    }
+
+    /// A run that the person asks for again, right now. The same one can be asked for only once, so nil means that
+    /// another click was first. Its time is made up, and never that of a slot, which are all on whole minutes.
+    func claimRetry(of run: PromptRun, for person: UUID, now: Date) throws -> (task: PromptTask, run: Int)? {
+        try db.locked {
+            try db.transaction {
+                guard try active(person).role.canChat else { throw HomeError.childChat }
+                guard let id = run.task else { throw Self.goneTask }
+                let task = try ownTask(id, of: person)
+                guard task.state != .stopped, task.state != .paused else { throw HomeError.busy("This task is paused. Turn it on again first.") }
+                guard try db.rows("SELECT 1 FROM task_run WHERE retry_of = ?", [.int(run.id)], read: { _ in true }).isEmpty else { return nil }
+                var due = Self.seconds(now)
+                while try due % 60 == 0 || !db.rows("SELECT 1 FROM task_run WHERE task_id = ? AND due = ?", [.text(id.uuidString), .int(due)], read: { _ in true }).isEmpty { due += 1 }
+                let new = try insertRun(of: task, for: person, due: Self.date(due), now: now, problem: "")
+                try db.execute("UPDATE task_run SET retry_of = ? WHERE id = ?", [.int(run.id), .int(new)])
+                return (task, new)
+            }
+        }
+    }
+
+    /// Asks a run that is being sent not to be. Returns its chat when it has one already, whose reply has to stop.
+    func cancelTaskRun(_ id: Int, of person: UUID) throws -> UUID? {
+        try db.locked {
+            try db.execute("UPDATE task_run SET cancelled = 1 WHERE id = ? AND account_id = ? AND outcome = ''", [.int(id), .text(person.uuidString)])
+        }
+        // One that gets its chat in between sees the wish itself.
+        return try taskRun(id, of: person).chat
+    }
+
+    func checkNotCancelled(_ run: Int) throws {
+        guard try db.locked({ try isCancelled(run) }) == false else { throw HomeError.cancelled }
+    }
+
+    /// Call it inside `locked`.
+    private func isCancelled(_ run: Int) throws -> Bool {
+        try db.rows("SELECT cancelled FROM task_run WHERE id = ?", [.int(run)]) { $0.int(0) == 1 }.first ?? false
     }
 
     /// Tasks with a slot that is due, and who they belong to. Slots that are too long ago get one entry together, so a
@@ -161,15 +243,15 @@ extension HomeStore {
         try db.transaction {
             guard try move(task, to: task.timing.repeats ? .active : .missed, processed: slot) else { return }
             let which = count == 1 ? "This run was" : count < Recurrence.countLimit ? "\(count) runs up to this one were" : "Many runs up to this one were"
-            _ = try insertRun(of: task, for: person, due: slot, now: now,
+            _ = try insertRun(of: task, for: person, due: slot, now: now, outcome: .missed,
                               problem: which + " missed. Home was off or asleep, or your access was off. Nothing was sent.")
         }
     }
 
     /// Call it inside a transaction.
-    private func insertRun(of task: PromptTask, for person: UUID, due: Date, now: Date, problem: String) throws -> Int {
-        try db.execute("INSERT INTO task_run(account_id, task_id, name, due, started, chat, problem) VALUES (?, ?, ?, ?, ?, '', ?)",
-                       [.text(person.uuidString), .text(task.id.uuidString), .text(task.name), .int(Self.seconds(due)), .int(Self.seconds(now)), .text(problem)])
+    private func insertRun(of task: PromptTask, for person: UUID, due: Date, now: Date, outcome: PromptRun.Outcome = .sending, problem: String) throws -> Int {
+        try db.execute("INSERT INTO task_run(account_id, task_id, name, due, started, chat, problem, outcome) VALUES (?, ?, ?, ?, ?, '', ?, ?)",
+                       [.text(person.uuidString), .text(task.id.uuidString), .text(task.name), .int(Self.seconds(due)), .int(Self.seconds(now)), .text(problem), .text(outcome.rawValue)])
         let run = try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]
         try db.execute("""
         DELETE FROM task_run WHERE account_id = ? AND id NOT IN (SELECT id FROM task_run WHERE account_id = ? ORDER BY id DESC LIMIT \(Self.taskRunCount))
@@ -188,25 +270,29 @@ extension HomeStore {
         }
     }
 
-    /// Asked last, just before a run is sent.
-    func checkStillWanted(_ task: PromptTask, for person: UUID) throws {
+    /// Asked last, just before a run is sent. A run that someone asked for again works for a task that ended by itself too.
+    func checkStillWanted(_ task: PromptTask, for person: UUID, again: Bool) throws {
         try db.locked {
             guard try active(person).role.canChat else { throw HomeError.childChat }
-            guard let now = try savedTasks(of: person).first(where: { $0.id == task.id }), [.active, .done].contains(now.state) else {
+            guard let now = try savedTasks(of: person).first(where: { $0.id == task.id }), ([.active, .done] + (again ? [.failed, .missed] : [])).contains(now.state) else {
                 throw HomeError.busy("The task was stopped before this run was sent.")
             }
         }
     }
 
-    func taskSent(_ run: Int, chat: UUID) throws {
-        try db.locked { try db.execute("UPDATE task_run SET chat = ? WHERE id = ?", [.text(chat.uuidString), .int(run)]) }
+    /// Returns whether it was cancelled in the meantime. Then the reply that has just begun has to stop.
+    func taskSent(_ run: Int, chat: UUID) throws -> Bool {
+        try db.locked {
+            try db.execute("UPDATE task_run SET chat = ?, outcome = 'sent' WHERE id = ? AND outcome = ''", [.text(chat.uuidString), .int(run)])
+            return try isCancelled(run)
+        }
     }
 
     /// Nothing was sent. `stops` is for a reason that someone has to settle first, so the task doesn't fail again and again.
-    func taskBlocked(_ run: Int, of task: PromptTask, _ problem: String, stops: Bool) throws {
+    func taskBlocked(_ run: Int, of task: PromptTask, _ problem: String, outcome: PromptRun.Outcome = .blocked, stops: Bool) throws {
         try db.locked {
             try db.transaction {
-                try db.execute("UPDATE task_run SET problem = ? WHERE id = ?", [.text(problem), .int(run)])
+                try db.execute("UPDATE task_run SET problem = ?, outcome = ? WHERE id = ? AND outcome = ''", [.text(problem), .text(outcome.rawValue), .int(run)])
                 if stops { try db.execute("UPDATE task SET state = 'failed' WHERE id = ? AND state IN ('active', 'done')", [.text(task.id.uuidString)]) }
             }
         }
@@ -225,8 +311,13 @@ extension HomeStore {
         }
     }
 
+    /// Forgets a run that was asked for again, when it couldn't start and nothing was sent.
+    func releaseRetry(_ run: Int) throws {
+        try db.locked { try db.execute("DELETE FROM task_run WHERE id = ? AND outcome = ''", [.int(run)]) }
+    }
+
     /// Runs that were being sent when Home stopped. Call it once, before the first run.
     func endInterruptedTaskRuns() throws {
-        try db.locked { try db.execute("UPDATE task_run SET problem = ? WHERE chat = '' AND problem = ''", [.text(Self.uncertain)]) }
+        try db.locked { try db.execute("UPDATE task_run SET problem = ?, outcome = 'unknown' WHERE outcome = ''", [.text(Self.uncertain)]) }
     }
 }
