@@ -178,7 +178,23 @@ enum PastVersions {
             scope TEXT NOT NULL, given INTEGER NOT NULL, expires INTEGER NOT NULL
         );
         PRAGMA user_version = 12;
-        """, obstacle: ("CREATE TABLE approval(x)", "DROP TABLE approval"))
+        """, obstacle: ("CREATE TABLE approval(x)", "DROP TABLE approval")),
+        Step(sql: """
+        CREATE TABLE project(
+            id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE project_member(
+            project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            manager INTEGER NOT NULL, PRIMARY KEY(project_id, account_id)
+        );
+        CREATE TABLE project_chat(
+            chat_id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE
+        );
+        CREATE INDEX project_chat_person ON project_chat(account_id);
+        PRAGMA user_version = 13;
+        """, obstacle: ("CREATE INDEX project_chat_person ON setting(name)", "DROP INDEX project_chat_person"))
     ]
 
     static let chats: [Step] = [
