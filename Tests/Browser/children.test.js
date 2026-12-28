@@ -1,4 +1,5 @@
 // A child's own page. No app offers child accounts, so only these workflows and the server's tests turn them on.
+const fs = require("node:fs");
 const { assert, eventually, workflow } = require("./helper");
 
 const helpline = (person) => person.page.getByRole("complementary", { name: "Helpline" });
@@ -18,7 +19,7 @@ workflow("A child reads that parents can read the chats, and what else they see"
   await child.text("You’re talking with an AI. It isn’t a person, and it can be wrong.").waitFor();
   await child.text("Your parents can read your chats.").waitFor();
   assert.equal(await child.button(/Ask files/).count(), 0);
-  for (const name of ["Files and facts", "Digests", "People", "Providers and models"]) assert.equal(await child.button(name).count(), 0, name);
+  for (const name of ["Files and facts", "Projects", "Digests", "People", "Providers and models", "Templates", "Try the offline demo"]) assert.equal(await child.button(name).count(), 0, name);
 
   await child.button("More about that").click();
   await page.getByRole("heading", { level: 1, name: "Your rules" }).waitFor();
@@ -117,6 +118,10 @@ workflow("A question for a parent is held, allowed once and asked again", async 
   await child.text("Home wrote this, not the AI.").waitFor();
   assert.deepEqual(home.provider.requests, [], "nothing was answered");
   assert.equal(await child.button("Send again").count(), 0);
+  // A saved copy says so too.
+  await page.getByLabel("Chat options").click();
+  const [file] = await Promise.all([page.waitForEvent("download"), child.button("Export as Markdown").click()]);
+  assert.match(fs.readFileSync(await file.path(), "utf8"), /## Reply\n\nThat’s a good one to ask a parent about[\s\S]*\n\n> Home wrote this, not the AI\./);
   await child.send("Why is the sky blue?");
   await child.text("Hello from the stand-in.").waitFor();
 
