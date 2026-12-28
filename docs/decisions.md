@@ -92,6 +92,16 @@ The other addresses take the project's `id`:
 - `GET` and `POST /api/files?project=<id>`, and `project` in `POST /api/facts` and `POST /api/files/search`. Without it, project files are left out. A project's file has `project` beside `entry` and `shared`.
 - `/api/files/:id` and `/api/facts/:id` work without it.
 
+### On the page
+
+**Added for [#30](https://github.com/rVerma638/localGPT/issues/30), on a branch.**
+
+- **One place decides what is in view.** The menu shows the project someone is in. The chat list, new chats, file choices and search all follow it. Opening a chat goes to its project. A reload comes back to it.
+- **Search stays in the project.** `filter.project` in `POST /api/chats/search` limits it, and answers 404 to anyone who isn't in the project. Outside a project, search covers all of a person's chats and names the project of each.
+- **Removal clears the page.** The page asks for its projects every ten seconds, when its window is used again, and when the server refuses something in a project or a reply there breaks off. Then the open chat, project page, file, results and unsent text of that project go. Until it asks, what was already on the screen stays there.
+- **Names stay out of the browser's history.** The tab says "Files, people and settings" instead of the project's name.
+- **A folder name is the person's own,** so renaming a folder reaches chats with that folder in all their projects, and the page says so. Chats hidden by a removal keep theirs.
+
 ## ADR 029 · Approval for tasks
 
 **26 December 2026 · [#50](https://github.com/rVerma638/localGPT/issues/50), on a branch.** Completes the conditions in ADR 026. Tasks still stay turned off in every build, until the owner decides to turn them on and the page can show them.

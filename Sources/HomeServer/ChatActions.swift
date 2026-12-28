@@ -8,6 +8,8 @@ struct ChatFilter: Decodable, Equatable {
     var model: String?
     var after: Int?
     var before: Int?
+    /// Only chats of this project, for someone who is in it.
+    var project: UUID?
 }
 
 /// Where a search found its words.
@@ -18,6 +20,8 @@ struct ChatMatch: Encodable, Equatable {
     /// Nil when only the title matches.
     var message: Int?
     var excerpt = ""
+    /// The project the chat is in, if there is one.
+    var project: UUID?
 }
 
 extension ChatStore {
@@ -40,7 +44,7 @@ extension ChatStore {
     /// A name that differs only in case is the same folder, so it takes the spelling already there. Call it inside `locked`.
     private func spelling(of folder: String) throws -> String {
         guard !folder.isEmpty else { return folder }
-        return try db.rows("SELECT DISTINCT folder FROM chat WHERE folder != ''") { $0.text(0) }
+        return try allChats().map(\.folder)
             .first { $0.compare(folder, options: .caseInsensitive) == .orderedSame } ?? folder
     }
 
@@ -66,10 +70,12 @@ extension ChatStore {
         let new = try Self.folder(new)
         return try db.locked {
             try db.transaction {
+                // Only chats this person can see. One from a project they were removed from stays as it was.
+                let chats = try allChats().filter { !old.isEmpty && $0.folder == old }
+                guard !chats.isEmpty else { throw HomeError.missing("This folder has no chats any more.") }
                 // Another spelling of the same name is a change of its own.
-                let same = new.compare(old, options: .caseInsensitive) == .orderedSame
-                try db.execute("UPDATE chat SET folder = ? WHERE folder = ? AND folder != ''", [.text(same ? new : try spelling(of: new)), .text(old)])
-                guard db.changes > 0 else { throw HomeError.missing("This folder has no chats any more.") }
+                let same = new.compare(old, options: .caseInsensitive) == .orderedSame, name = same ? new : try spelling(of: new)
+                for chat in chats { try db.execute("UPDATE chat SET folder = ? WHERE id = ?", [.text(name), .text(chat.id.uuidString)]) }
                 return try allChats()
             }
         }
@@ -94,13 +100,15 @@ extension ChatStore {
             }
             return try Array(allChats().compactMap { chat in
                 guard current.contains(chat.id), filter.provider == nil || filter.provider == chat.providerID,
-                      filter.model == nil || filter.model == chat.model else { return nil }
-                if words.isEmpty { return ChatMatch(chat: chat.id, title: chat.title, archived: chat.archived) }
-                if let match = found[chat.id] {
-                    return ChatMatch(chat: chat.id, title: chat.title, archived: chat.archived, message: match.message, excerpt: match.excerpt)
+                      filter.model == nil || filter.model == chat.model, filter.project == nil || filter.project == chat.project else { return nil }
+                var match = ChatMatch(chat: chat.id, title: chat.title, archived: chat.archived, project: chat.project)
+                if words.isEmpty { return match }
+                if let place = found[chat.id] {
+                    match.message = place.message
+                    match.excerpt = place.excerpt
+                    return match
                 }
-                return Self.excerpt(of: chat.title, around: words) == nil ? nil
-                    : ChatMatch(chat: chat.id, title: chat.title, archived: chat.archived)
+                return Self.excerpt(of: chat.title, around: words) == nil ? nil : match
             }.prefix(limit))
         }
     }
@@ -156,7 +164,9 @@ extension HomeServer {
             _ = try self.account(request)
             let form = try await Self.body(Search.self, request)
             guard form.text.count <= 500 else { throw HomeError.invalid("Search for fewer words.") }
-            return try Self.json(try self.store.chats(of: try self.account(request)).search(form.text, in: form.filter ?? ChatFilter()))
+            let person = try self.account(request)
+            if let project = form.filter?.project { try self.store.checkMember(person.id, of: project) }
+            return try Self.json(try self.store.chats(of: person).search(form.text, in: form.filter ?? ChatFilter()))
         }
     }
 }
