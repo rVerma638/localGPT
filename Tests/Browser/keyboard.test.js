@@ -38,7 +38,7 @@ async function nextKey(person) {
     // Two buttons in a row. Safari goes to fields and summaries with either key.
     await person.button("Files and facts").focus();
     await person.page.keyboard.press(key);
-    if ((await look(person.page))?.name.startsWith("Digests")) return key;
+    if ((await look(person.page))?.name === "Projects") return key;
   }
   throw new Error("No key goes to the buttons.");
 }
@@ -46,10 +46,13 @@ async function nextKey(person) {
 /// Goes on with the keyboard until it is on the control with this name.
 async function reach(person, key, name) {
   const passed = [];
-  for (let presses = 0; presses < 90; presses++) {
+  for (let presses = 0, last; presses < 90; presses++) {
     const now = await look(person.page);
     if (now && (typeof name === "string" ? now.name === name : name.test(now.name))) return;
     passed.push(now?.name.slice(0, 30));
+    // A busy page can stand still for a moment, and would use up all the presses.
+    if (now && now.stop === last) await sleep(50);
+    last = now?.stop;
     await person.page.keyboard.press(key);
   }
   throw new Error(`The keyboard didn’t get to ${name}. It passed ${passed.join(" | ")}`);
@@ -102,11 +105,13 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
   await owner.reload();
   await owner.button("Picnic", owner.chatList).waitFor();
   const key = await nextKey(owner);
+  await owner.api("POST", "/projects", { name: "Garden" });
+  await owner.goTo("Projects");
   // From every page, because one run on a Mac should tell all there is to fix.
   const problems = [];
   for (const width of [1200, 390]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const name of ["New chat", "Files and facts", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"]) {
+    for (const name of ["New chat", "Files and facts", "Projects", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"]) {
       await owner.goTo(name);
       if (name === "New chat") {
         // By keyboard, so that something has the focus. Safari gives none to a clicked button, and without a toolbar
