@@ -43,6 +43,11 @@ struct ChildRules: Codable, Equatable {
     var born: Birthday?
     /// Whether the child can delete their own chats. A parent may want to look back on them.
     var deletesChats = false
+    /// The only models the child can ask, each picked by a parent. Their provider needs a parent's yes as well.
+    var models: [ModelChoice] = []
+    /// Whether models that search the web by themselves may be used. Home gives no model a web search of its own, and
+    /// one that it gets later has to ask this first.
+    var internet = false
 
     init() {}
 
@@ -51,6 +56,8 @@ struct ChildRules: Codable, Equatable {
         let saved = try decoder.container(keyedBy: CodingKeys.self), standard = ChildRules()
         born = try saved.decodeIfPresent(Birthday.self, forKey: .born)
         deletesChats = try saved.decodeIfPresent(Bool.self, forKey: .deletesChats) ?? standard.deletesChats
+        models = try saved.decodeIfPresent([ModelChoice].self, forKey: .models) ?? standard.models
+        internet = try saved.decodeIfPresent(Bool.self, forKey: .internet) ?? standard.internet
     }
 }
 
