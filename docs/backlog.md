@@ -21,7 +21,7 @@ localGPT Home is the one app developed from here on ([ADR 014](decisions.md)). I
 | 2a · People | Invitations, roles, turning access off, passwords, and a printed code that lets an admin take over from the owner. **On a branch.** | A second person joins with a one-time link and can't open the owner's chats. Turning off their access ends their sessions and replies. |
 | 2b · Always on, other devices | A service that runs whenever someone is logged in to the Mac, **on a branch**, and a private encrypted connection for other devices, [proposed](household-access.md) and not built. The server and the browser stay separate, so the server can move to another Mac. | A second person signs in from another device after the Mac restarts and logs in, with no window open. |
 | 3 · Usage and safety | Usage and monthly limits per person, an activity log, backup and restore, **on a branch**. The demo model, whose page button is still missing. | A message over the limit is not sent. A backup restored on a clean account opens the same chats, with no signed-in sessions. |
-| 4 · Children | Child accounts run by a parent, with the controls below. | A child reaches only the models and hours a parent allowed, and a parent sees what was asked. No child message goes to a provider whose terms don't allow it. |
+| 4 · Children | Child accounts run by a parent, with the controls below. | A child reaches only the models and hours a parent allowed, and a parent sees what was asked. No child message goes to a provider that no parent has confirmed for children. |
 | 5 · Knowledge | Private and shared files, search, cited answers, approved facts and memory. **On a branch.** | Two people ask about the same shared file and open the cited page. A private file never appears in the other person's search, answers or citations. |
 | 6 · Digests and schedules | Saved digests, schedules that run once, daily or weekly, and Activity with history and results. **On a branch.** | A person schedules a digest, closes the browser and returns to one completed run with cited results. Restarting the service at any point does not run it twice. |
 | 7 · Move from localGPT.app | An optional, explicit move of chats, files, facts, digests, schedules and settings. | Counts and contents match on a synthetic copy and the original is unchanged. Each moved schedule is active in only one app, also after an interrupted move. |
@@ -29,14 +29,9 @@ localGPT Home is the one app developed from here on ([ADR 014](decisions.md)). I
 
 ### Children and parental controls
 
-Home will support children under 13, so step 4 is firm. No child uses the app before it is done. The account data already has a child role that nobody can be given, that sees no models and that the server won't let chat ([ADR 015](decisions.md)).
+Home will support children under 13, so step 4 is firm. No child uses the app before it is done and reviewed. The controls, and who decided what, are in [children.md](children.md). Parents can change every one of them.
 
-The controls below are proposed. The owner settles the details before step 4 is built.
-
-- **A parent runs the account.** An admin creates it and sets the password. A child can't invite people or change settings.
-- **Controls.** Allowed models, hours, a daily limit, instructions that suit the age, no web links or files unless allowed, and a pause button.
-- **Openness.** Parents can read a child's chats, and the child's page says so. Deleting a chat doesn't hide it from a parent.
-- **Providers.** Each provider is off for children until an admin confirms its terms. Checked on 24 December 2026, and to be checked again before release:
+Each provider is off for children until a parent has seen a warning about its terms and confirmed. What the terms say was checked on 24 December 2026, and is to be checked again before release:
 
 | Provider | What its published terms say | For children under 13 |
 |---|---|---|

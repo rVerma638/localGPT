@@ -14,6 +14,7 @@ extension HomeServer {
     private struct PeopleView: Encodable {
         let people: [PersonView]
         let canInviteAdmins: Bool
+        let canInviteChildren: Bool
         /// The secret part of a new link, sent once to the admin who asked for it.
         var link: String?
         var linkFor: UUID?
@@ -27,6 +28,7 @@ extension HomeServer {
                               canChangeRole: manages && actor.role == .owner)
         }
         return try Self.json(PeopleView(people: people, canInviteAdmins: PeopleRules.grants(actor, .admin),
+                                        canInviteChildren: childAccounts,
                                         link: link?.link, linkFor: link?.id))
     }
 
@@ -60,6 +62,7 @@ extension HomeServer {
         router.post("/api/admin/people") { request, _ in
             let form = try await self.adminForm(Invitation.self, request)
             let actor = try self.admin(request)
+            try self.checkChildAccounts(form.role)
             let link = try self.store.invite(name: try ProviderRules.name(form.name), role: form.role, by: actor.id)
             return try self.peopleView(for: actor, link: link)
         }
@@ -72,7 +75,12 @@ extension HomeServer {
             let form = try await self.adminForm(Change.self, request)
             let actor = try self.admin(request)
             let id = try Self.id(context)
-            if let role = form.role { try self.store.setRole(role, of: id, by: actor.id) }
+            try self.checkChildAccounts(form.role)
+            if let role = form.role {
+                try self.store.setRole(role, of: id, by: actor.id)
+                // What an adult had asked for doesn't go on for a child.
+                if role == .child { await self.replies.stopAll(of: id) }
+            }
             if let access = form.access {
                 try self.store.setAccess(access, of: id, by: actor.id)
                 // The change is saved first, so no new reply can start after these are stopped.

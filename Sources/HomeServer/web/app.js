@@ -1112,7 +1112,7 @@ async function openChat(id, message, project = state.project, demo) {
   } else {
     compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && !demo && swapped, input,
       about?.panel, templates.panel,
-      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, templates.button), button)));
+      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, state.account.role !== "child" && templates.button), button)));
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -2997,11 +2997,12 @@ function usageSection(person, take) {
     problem, person.canLimit && form);
 }
 
+const roleWords = { admin: "an admin", member: "a member", child: "a child" };
 const sentences = {
   setUp: () => "set up this home", signedIn: () => "signed in", joined: () => "joined",
-  invited: (who, role) => `invited ${who} as ${role === "admin" ? "an admin" : "a member"}`, linkMade: (who) => `made a new link for ${who}`,
+  invited: (who, role) => `invited ${who} as ${roleWords[role]}`, linkMade: (who) => `made a new link for ${who}`,
   invitationCancelled: (who) => `cancelled ${who}’s invitation`, passwordReplaced: () => "set a new password with a link", passwordChanged: () => "changed their password",
-  accessOff: (who) => `turned off ${who}’s access`, accessOn: (who) => `turned on ${who}’s access`, roleChanged: (who, role) => `made ${who} ${role === "admin" ? "an admin" : "a member"}`,
+  accessOff: (who) => `turned off ${who}’s access`, accessOn: (who) => `turned on ${who}’s access`, roleChanged: (who, role) => `made ${who} ${roleWords[role]}`,
   limitChanged: (who, tokens) => tokens === "" ? `removed ${who}’s monthly limit` : `set ${who}’s monthly limit to ${amount(Number(tokens))}`,
   backupCodeShown: (_, detail) => detail ? "made a new backup code" : "looked at the backup code", backupMade: () => "downloaded a backup",
   backupKept: () => "has a new automatic backup", backupPlanChanged: () => "changed the automatic backups", backupPlanEnded: () => "turned off automatic backups",
@@ -3014,6 +3015,7 @@ const sentences = {
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
+  childRulesChanged: (who) => `changed the rules for ${who}`,
 };
 const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;
 

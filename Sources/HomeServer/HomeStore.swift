@@ -4,7 +4,7 @@ import Foundation
 
 enum Role: String, Codable {
     case owner, admin, member
-    /// Reserved. Nobody can be given this role yet, and it can't chat, until there are parental controls and
+    /// Nobody can be given this role in the apps yet, and it can't chat, until there are parental controls and
     /// providers whose terms allow it.
     case child
 

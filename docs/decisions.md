@@ -2,6 +2,26 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 040 · Children's accounts and their rules
+
+**27 December 2026 · [#49](https://github.com/rVerma638/localGPT/issues/49), on a branch.** Replaces the note about children in ADR 015. The rules themselves are in [children.md](children.md). Child accounts stay turned off in every app.
+
+- **Defaults, not locks.** The owner decided that parents can change every control. Each child starts with the defaults and has rules of their own.
+- **Parents are the owner and admins,** the people who already manage accounts. A child account belongs to all of them, so there is no separate link between a parent and a child.
+- **Closed unless listed.** A child is refused everywhere except at the few addresses that `ChildTests` lists. A new address refuses children without anyone thinking of it.
+- **Read anew at each request,** so a change counts at once.
+- **A setting that an earlier build didn't know gets its default.** A page changes only the settings it names, so an older page can't reset a newer one.
+- **The child sees only what concerns them.** The birthday, and later the topics, are for parents.
+- **An adult can be made a child account by the owner.** Replies in progress stop, and files, projects and schedules are kept but closed.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/rules` | anyone signed in | `{rules: {deletesChats}}`, empty for adults |
+| `GET /api/admin/people/:id/rules` | parents | `{id, name, rules, defaults, age}` |
+| `PATCH /api/admin/people/:id/rules` | parents | any of `{born: {year, month, day}, deletesChats}`. `born: {}` takes the birthday away |
+
+`GET /api/admin/people` says `canInviteChildren`. An invitation takes `role: "child"` when it is true. Rules are kept as a setting, so the database version stays.
+
 ## ADR 036 · Pausing, cancelling and trying again
 
 **26 December 2026 · [#40](https://github.com/rVerma638/localGPT/issues/40), on a branch.** Adds to ADR 026 to 029. Scheduled questions stay turned off in every build.
