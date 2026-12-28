@@ -32,6 +32,18 @@ final class ProjectTests: HomeTestCase {
         return (list["files"] as? [[String: Any]] ?? []).compactMap { ($0["entry"] as? [String: Any])?["title"] as? String }.sorted()
     }
 
+    /// The files of each collection.
+    private func collections(_ browser: Browser, in project: String) async throws -> [String: [String]] {
+        let list = try await browser.object(.get, "/api/files?project=\(project)")
+        return Dictionary(uniqueKeysWithValues: (list["collections"] as? [[String: Any]] ?? []).map { ($0["name"] as? String ?? "", $0["files"] as? [String] ?? []) })
+    }
+
+    private func collection(_ browser: Browser, _ name: String, _ files: [String], in project: String) async throws -> String {
+        let list = try await browser.object(.post, "/api/projects/\(project)/collections", ["name": name, "files": files])
+        let made = (list["collections"] as? [[String: Any]] ?? []).first { $0["name"] as? String == name.trimmingCharacters(in: .whitespaces) }
+        return try XCTUnwrap(made?["id"] as? String)
+    }
+
     private func ask(_ browser: Browser, _ provider: String, _ text: String, in project: String, files: [String] = []) async throws -> String {
         let chat = try await browser.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": text, "project": project, "files": files])
         XCTAssertEqual((chat["project"] as? String)?.lowercased(), project.lowercased())
@@ -44,6 +56,50 @@ final class ProjectTests: HomeTestCase {
 
     private func id(_ name: String, _ server: HomeServer) throws -> UUID { try XCTUnwrap(try server.store.account(named: name)).account.id }
 
+    /// Search and folders see a project's chats only while their person is in it.
+    func testSearchAndFoldersFollowTheProject() async throws {
+        try await withHome { owner, _, _, provider in
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            let garden = try await self.project(owner, "Garden"), attic = try await self.project(owner, "Attic")
+            var list = try await owner.call(.post, "/api/projects/\(garden)/members", ["name": "Kim"]) as? [[String: Any]] ?? []
+            let members = try XCTUnwrap(list.first { $0["id"] as? String == garden }?["members"] as? [[String: Any]])
+            let member = try XCTUnwrap(members.first { $0["name"] as? String == "Kim" }?["id"] as? String)
+            let inside = try await self.ask(kim, provider, "Where is the heron?", in: garden)
+            _ = try await kim.finishedReply(in: inside)
+            let chat = try await kim.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "Draw a heron"])
+            let outside = try XCTUnwrap(chat["id"] as? String)
+            _ = try await kim.finishedReply(in: outside)
+            for id in [inside, outside] { try await kim.call(.patch, "/api/chats/\(id)", ["folder": "Birds"]) }
+            func find(_ filter: [String: Any], _ text: String = "heron") async throws -> [String] {
+                let found = try await kim.call(.post, "/api/chats/search", ["text": text, "filter": filter]) as? [[String: Any]] ?? []
+                for match in found { XCTAssertEqual(match["project"] as? String, match["chat"] as? String == inside ? garden : nil) }
+                return found.compactMap { $0["chat"] as? String }
+            }
+            var found = try await find([:])
+            XCTAssertEqual(Set(found), [inside, outside])
+            found = try await find(["project": garden])
+            XCTAssertEqual(found, [inside])
+            found = try await find(["project": garden, "model": "small", "provider": provider], "")
+            XCTAssertEqual(found, [inside], "together with another filter, and without words")
+            found = try await find(["project": garden, "model": "large"])
+            XCTAssertEqual(found, [])
+            for other in [attic, UUID().uuidString] { try await kim.call(.post, "/api/chats/search", ["text": "heron", "filter": ["project": other]], expect: 404) }
+
+            try await owner.call(.delete, "/api/projects/\(garden)/members/\(member)")
+            found = try await find([:])
+            XCTAssertEqual(found, [outside])
+            try await kim.call(.post, "/api/chats/search", ["text": "heron", "filter": ["project": garden]], expect: 404)
+            // The folder is renamed for what Kim can see, and the hidden chat stays as it was.
+            list = try await kim.call(.put, "/api/folders", ["from": "Birds", "to": "Drawings"]) as? [[String: Any]] ?? []
+            XCTAssertEqual(list.map { $0["folder"] as? String }, ["Drawings"])
+            try await kim.call(.put, "/api/folders", ["from": "Birds", "to": "Other"], expect: 404)
+            try await owner.call(.post, "/api/projects/\(garden)/members", ["name": "Kim"])
+            let back = try await kim.call(.get, "/api/chats") as? [[String: Any]] ?? []
+            XCTAssertEqual(back.first { $0["id"] as? String == inside }?["folder"] as? String, "Birds")
+        }
+    }
+
     /// Two projects with one manager each, and an owner and an admin who are in neither.
     func testNobodyOutsideReadsOrChangesAProject() async throws {
         try await withHome { owner, server, fake, provider in
@@ -54,6 +110,7 @@ final class ProjectTests: HomeTestCase {
             let garden = try await self.project(kim, "Garden"), attic = try await self.project(robin, "Attic")
             let heron = try await self.fact(kim, "Pond", "The heron comes at dawn.", in: garden)
             let trunk = try await self.fact(robin, "Trunk", "The trunk key is behind the clock.", in: attic)
+            let birds = try await self.collection(kim, "Waders", [heron], in: garden)
             let chat = try await self.ask(kim, provider, "Where is the heron?", in: garden, files: [heron])
             _ = try await kim.finishedReply(in: chat)
             let sent = await fake.requests.last ?? ""
@@ -70,6 +127,9 @@ final class ProjectTests: HomeTestCase {
                 try await outsider.call(.put, "/api/projects/\(garden)/members/\(kimID)", ["manager": false], expect: 404)
                 try await outsider.call(.delete, "/api/projects/\(garden)/members/\(kimID)", expect: 404)
                 try await outsider.call(.get, "/api/files?project=\(garden)", expect: 404)
+                try await outsider.call(.post, "/api/projects/\(garden)/collections", ["name": "Mine"], expect: 404)
+                try await outsider.call(.patch, "/api/projects/\(garden)/collections/\(birds)", ["name": "Mine", "remove": [heron]], expect: 404)
+                try await outsider.call(.delete, "/api/projects/\(garden)/collections/\(birds)", expect: 404)
                 _ = try await outsider.add("Mine.txt", Data("Mine".utf8), project: garden, expect: 404)
                 try await outsider.call(.post, "/api/facts", ["title": "Mine", "text": "Mine", "project": garden], expect: 404)
                 try await outsider.call(.post, "/api/files/search", ["text": "heron", "project": garden], expect: 404)
@@ -85,7 +145,7 @@ final class ProjectTests: HomeTestCase {
                 try await outsider.call(.get, "/api/projects")
                 try await outsider.call(.get, "/api/files")
                 try await outsider.call(.post, "/api/files/search", ["text": "heron"])
-                for text in ["Garden", "Pond", "dawn"] { XCTAssertFalse(outsider.received.contains(text), text) }
+                for text in ["Garden", "Pond", "dawn", "Waders"] { XCTAssertFalse(outsider.received.contains(text), text) }
             }
             try await robin.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "heron", "project": attic, "files": [heron]], expect: 404)
             for path in ["/api/admin/activity", "/api/admin/usage", "/api/admin/people"] { try await owner.call(.get, path) }
@@ -127,6 +187,82 @@ final class ProjectTests: HomeTestCase {
             XCTAssertEqual([there, plain], [0, 0])
             try await owner.call(.get, "/api/files?project=garden", expect: 404)
             try await owner.call(.post, "/api/facts", ["title": "A", "text": "B", "shared": true, "project": garden], expect: 400)
+        }
+    }
+
+    /// A collection sorts files and never decides who may read them.
+    func testCollectionsSortAProjectsFiles() async throws {
+        try await withHome { owner, server, _, _ in
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            let garden = try await self.project(owner, "Garden"), attic = try await self.project(owner, "Attic")
+            try await owner.call(.post, "/api/projects/\(garden)/members", ["name": "Kim"])
+            let pond = try await self.fact(owner, "Pond", "The heron comes at dawn.", in: garden), gate = try await self.fact(owner, "Gate", "The heron sits on the gate.", in: garden)
+            let trunk = try await self.fact(owner, "Trunk", "A stuffed heron.", in: attic), own = try await self.fact(owner, "Mine", "My heron book.")
+            let path = "/api/projects/\(garden)/collections"
+            func sorted(_ browser: Browser) async throws -> [String: [String]] { try await self.collections(browser, in: garden) }
+
+            // Anyone in the project may sort. Two people who do so at once keep each other's changes.
+            let birds = try await self.collection(kim, " Waders ", [pond, pond], in: garden)
+            try await owner.call(.patch, "\(path)/\(birds)", ["add": [gate]])
+            try await kim.call(.patch, "\(path)/\(birds)", ["name": "Birds", "remove": [pond]])
+            var now = try await sorted(owner)
+            XCTAssertEqual(now, ["Birds": [gate]])
+            try await kim.call(.patch, "\(path)/\(birds)", ["add": [pond]])
+            _ = try await self.collection(kim, "Locks", [gate], in: garden)
+            now = try await sorted(kim)
+            XCTAssertEqual(now, ["Birds": [gate, pond], "Locks": [gate]], "a file can be in more than one")
+
+            // Refused, and nothing changes: a name twice, no name, and files from elsewhere.
+            try await kim.call(.post, path, ["name": "BIRDS"], expect: 409)
+            try await kim.call(.patch, "\(path)/\(birds)", ["name": "locks"], expect: 409)
+            try await kim.call(.post, path, ["name": " "], expect: 400)
+            for file in [trunk, own, UUID().uuidString] {
+                try await owner.call(.post, path, ["name": "Mixed", "files": [pond, file]], expect: 404)
+                try await owner.call(.patch, "\(path)/\(birds)", ["name": "Mixed", "add": [file]], expect: 404)
+            }
+            try await owner.call(.patch, "/api/projects/\(attic)/collections/\(birds)", ["name": "Mixed"], expect: 404)
+            try await owner.call(.delete, "/api/projects/\(attic)/collections/\(birds)", expect: 404)
+            now = try await sorted(owner)
+            XCTAssertEqual(now, ["Birds": [gate, pond], "Locks": [gate]])
+            let elsewhere = try await self.collections(owner, in: attic), plain = try await owner.object(.get, "/api/files")
+            XCTAssertEqual(elsewhere, [:])
+            XCTAssertNil(plain["collections"])
+
+            // A removed file leaves its collections. A corrected fact stays.
+            try await owner.call(.put, "/api/facts/\(pond)", ["title": "Pond", "text": "The heron comes at noon."])
+            try await owner.call(.delete, "/api/files/\(gate)")
+            now = try await sorted(kim)
+            XCTAssertEqual(now, ["Birds": [pond], "Locks": []])
+
+            // Without a collection its files are still there.
+            try await kim.call(.delete, "\(path)/\(birds)")
+            try await kim.call(.delete, "\(path)/\(birds)", expect: 404)
+            let left = try await self.titles(kim, in: garden)
+            XCTAssertEqual(left, ["Pond"])
+            now = try await sorted(owner)
+            XCTAssertEqual(now, ["Locks": []])
+
+            // Out of the project, out of its collections, and deleting the project leaves nothing of them.
+            try await owner.call(.delete, "/api/projects/\(garden)/members/\(try self.id("Kim", server))")
+            kim.received = ""
+            try await kim.call(.get, "/api/files?project=\(garden)", expect: 404)
+            try await kim.call(.post, path, ["name": "Mine"], expect: 404)
+            XCTAssertFalse(kim.received.contains("Locks"))
+            try await owner.call(.delete, "/api/projects/\(garden)")
+            let project = try XCTUnwrap(UUID(uuidString: garden))
+            XCTAssertNil(try server.store.db.locked { try server.store.setting(HomeStore.collectionsName(project)) })
+        }
+    }
+
+    func testAProjectHasRoomForFiftyCollections() async throws {
+        try await withHome { owner, _, _, _ in
+            let garden = try await self.project(owner, "Garden")
+            for number in 1...50 { _ = try await self.collection(owner, "Box \(number)", [], in: garden) }
+            try await owner.call(.post, "/api/projects/\(garden)/collections", ["name": "Box 51"], expect: 409)
+            let list = try await owner.object(.get, "/api/files?project=\(garden)")
+            let names = (list["collections"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            XCTAssertEqual(names, (1...50).map { "Box \($0)" }, "in the order people count")
         }
     }
 
@@ -356,6 +492,8 @@ final class ProjectTests: HomeTestCase {
         let sam = try store.createOwner(name: "Sam", password: password)
         let garden = try store.addProject("Garden", by: sam.id)
         try store.library(ofProject: garden).add(try KnowledgeSource(kind: .fact, title: "Pond", bytes: Data("The heron comes at dawn.".utf8)))
+        let pond = try XCTUnwrap(try store.library(ofProject: garden).entries().first?.id), box = FileCollection(id: UUID(), name: "Birds", files: [pond])
+        try store.changeCollections(of: garden, by: sam.id) { all, _ in all.append(box) }
         let chat = try store.chats(of: sam, startingIn: garden).create(provider: UUID(), named: "Fake", model: "small", prompt: "Hi")
         let code = try store.backupCode(for: sam.id, password: password, replace: false)
         let made = try store.prepareBackup(for: sam.id)
@@ -369,6 +507,8 @@ final class ProjectTests: HomeTestCase {
         let restored = try HomeStore.prepareRestore(file, code: code, in: target, key: Data(repeating: 9, count: 32)).install()
         XCTAssertEqual(try restored.projects(of: sam.id).map(\.name), ["Garden"])
         XCTAssertEqual(try restored.library(ofProject: garden).entries().map(\.title), ["Pond"])
+        XCTAssertEqual(try restored.collections(of: garden, for: sam.id), [box])
+        XCTAssertThrowsError(try restored.collections(of: garden, for: UUID()))
         XCTAssertEqual(try restored.chats(of: sam).chats().map(\.project), [garden])
         XCTAssertEqual(try restored.chats(of: sam).chats().map(\.id), [chat.id])
         XCTAssertThrowsError(try restored.checkMember(UUID(), of: garden))

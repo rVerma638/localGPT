@@ -31,6 +31,8 @@ struct DigestRun: Equatable {
     let name: String
     /// When it was due, which is earlier than `finished` after the Mac slept.
     let due: Date
+    /// The time zone of its schedule. Nil when someone ran it by hand, or when the schedule was removed.
+    let zone: String?
     let finished: Date
     let scheduled: Bool
     /// Places in the texts, never their words, so a removed file leaves nothing behind.
@@ -179,9 +181,12 @@ extension HomeStore {
 
     func runs(of person: UUID) throws -> [DigestRun] {
         try db.locked {
-            try db.rows("SELECT id, name, due, finished, schedule_id IS NOT NULL, citations, problem FROM run WHERE account_id = ? ORDER BY id DESC",
-                        [.text(person.uuidString)]) {
-                DigestRun(id: $0.int(0), name: $0.text(1), due: Self.date($0.int(2)), finished: Self.date($0.int(3)), scheduled: $0.int(4) == 1,
+            try db.rows("""
+            SELECT r.id, r.name, r.due, r.finished, r.schedule_id IS NOT NULL, r.citations, r.problem, s.timing
+            FROM run r LEFT JOIN schedule s ON s.id = r.schedule_id WHERE r.account_id = ? ORDER BY r.id DESC
+            """, [.text(person.uuidString)]) {
+                DigestRun(id: $0.int(0), name: $0.text(1), due: Self.date($0.int(2)),
+                          zone: $0.data(7).isEmpty ? nil : try JSONDecoder().decode(ScheduleTiming.self, from: $0.data(7)).zoneID, finished: Self.date($0.int(3)), scheduled: $0.int(4) == 1,
                           citations: try JSONDecoder().decode([KnowledgeMatch].self, from: $0.data(5)), problem: $0.text(6))
             }
         }
@@ -200,7 +205,7 @@ extension HomeStore {
                 try library.entries().first { $0.id == id && Self.canDigest($0) }.map { (library, $0) }
             }).first else { return ([], "A file this digest covers was removed. Edit the digest to leave it out.") }
             notes.append(KnowledgeSource(id: id, kind: .note, title: entry.title,
-                                         text: String(decoding: try library.original(of: id), as: UTF8.self), fingerprint: entry.fingerprint))
+                                         text: String(decoding: try library.original(of: id), as: UTF8.self), fingerprint: entry.fingerprint, length: entry.length))
             if notes.count == 1 { try reading() }
         }
         // Reading takes time, and a text can be removed meanwhile. Then there is no result to save, and the next round
