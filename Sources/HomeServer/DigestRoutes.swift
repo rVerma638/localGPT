@@ -8,8 +8,11 @@ extension HomeServer {
     func runSchedules() async {
         try? store.endInterruptedTaskRuns()
         while !Task.isCancelled {
-            try? store.runDue()
-            try? await runDueTasks()
+            var failed = false
+            do { try store.runDue() } catch { failed = true }
+            // Trouble with digests must not hold up the questions.
+            do { try await runDueTasks() } catch { failed = true }
+            pulse.looked(failed: failed)
             try? await Task.sleep(for: .seconds(5))
         }
     }

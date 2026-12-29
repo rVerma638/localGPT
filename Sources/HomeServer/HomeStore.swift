@@ -4,11 +4,11 @@ import Foundation
 
 enum Role: String, Codable {
     case owner, admin, member
-    /// Reserved. Nobody can be given this role yet, and it can't chat, until there are parental controls and
-    /// providers whose terms allow it.
+    /// Nobody can be given this role in the apps yet.
     case child
 
     var managesHome: Bool { self == .owner || self == .admin }
+    /// Everything an adult can do without being asked twice. A child's rules say what they can do instead.
     var canChat: Bool { self != .child }
 }
 
@@ -400,10 +400,11 @@ final class HomeStore: @unchecked Sendable {
         return Provider(id: try row.uuid(0), name: row.text(1), kind: kind, address: address, key: row.text(4))
     }
 
-    func providers() throws -> [Provider] {
-        try db.locked {
-            try db.rows("SELECT id, name, kind, address, secret FROM provider ORDER BY position", read: Self.provider)
-        }
+    func providers() throws -> [Provider] { try db.locked { try savedProviders() } }
+
+    /// Call it inside `locked`.
+    func savedProviders() throws -> [Provider] {
+        try db.rows("SELECT id, name, kind, address, secret FROM provider ORDER BY position", read: Self.provider)
     }
 
     func provider(_ id: UUID) throws -> Provider {
@@ -436,6 +437,8 @@ final class HomeStore: @unchecked Sendable {
                 if new.key != old.key {
                     try db.execute("UPDATE model SET answered = 0 WHERE provider_id = ?", [.text(old.id.uuidString)])
                     try forgetHealth(of: old.id)
+                    // Another key can be another account, with other terms.
+                    try forgetTerms(of: old.id)
                 }
             }
         }
@@ -446,18 +449,20 @@ final class HomeStore: @unchecked Sendable {
             try db.execute("DELETE FROM provider WHERE id = ?", [.text(id.uuidString)])
             guard db.changes == 1 else { throw HomeError.missing("This provider has been removed.") }
             try forgetHealth(of: id)
+            try forgetTerms(of: id)
         }
     }
 
-    func models(of provider: UUID) throws -> [ProviderModel] {
-        try db.locked {
-            try db.rows("SELECT id, label, max_output, enabled, source, answered FROM model WHERE provider_id = ? ORDER BY label, id",
-                        [.text(provider.uuidString)]) {
-                let canChat = ProviderRules.canChat($0.text(0))
-                return ProviderModel(id: $0.text(0), label: $0.text(1), maxOutput: $0.int(2) > 0 ? $0.int(2) : nil,
-                                     enabled: $0.int(3) == 1 && canChat, source: .init(rawValue: $0.text(4)) ?? .listed,
-                                     canChat: canChat, trial: .init(rawValue: $0.int(5)) ?? .untried)
-            }
+    func models(of provider: UUID) throws -> [ProviderModel] { try db.locked { try savedModels(of: provider) } }
+
+    /// Call it inside `locked`.
+    func savedModels(of provider: UUID) throws -> [ProviderModel] {
+        try db.rows("SELECT id, label, max_output, enabled, source, answered FROM model WHERE provider_id = ? ORDER BY label, id",
+                    [.text(provider.uuidString)]) {
+            let canChat = ProviderRules.canChat($0.text(0))
+            return ProviderModel(id: $0.text(0), label: $0.text(1), maxOutput: $0.int(2) > 0 ? $0.int(2) : nil,
+                                 enabled: $0.int(3) == 1 && canChat, source: .init(rawValue: $0.text(4)) ?? .listed,
+                                 canChat: canChat, trial: .init(rawValue: $0.int(5)) ?? .untried)
         }
     }
 

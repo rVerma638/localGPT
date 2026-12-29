@@ -6,6 +6,7 @@ import HomeServer
 // Usage: HomeTestServer <existing folder> <port> [desktop] [tasks]
 // With "desktop" it also makes invented localGPT.app data in the folder, for the preview of a move.
 // With "tasks" it asks scheduled questions, which both apps leave off.
+// HOME_TEST_CHILDREN=1 allows child accounts, which no app does yet.
 
 func refuse(_ reason: String) -> Never {
     FileHandle.standardError.write(Data((reason + "\n").utf8))
@@ -36,7 +37,8 @@ if extras.contains("desktop") {
 
 // Synthetic and public. It protects nothing.
 let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port, desktop: desktop,
-                                       runsPromptTasks: extras.contains("tasks"))
+                                       runsPromptTasks: extras.contains("tasks"),
+                                       childAccounts: ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1")
 let entrance = try server.entrance().absoluteString
 try await server.run {
     print("ready " + entrance)

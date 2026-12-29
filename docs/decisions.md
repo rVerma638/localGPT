@@ -2,6 +2,47 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 041 · Which models a child can ask
+
+**27 December 2026 · [#51](https://github.com/rVerma638/localGPT/issues/51), on a branch.** Adds to ADR 040. Child accounts stay turned off in every app.
+
+- **Three yeses.** A model answers a child only when a parent confirmed its provider for children, a parent picked that model for this child, and it is on in this home. Nothing takes its place when one is missing.
+- **A warning, not a block.** Before confirming, a parent reads a short note about what the provider's terms say on children, with a link and the day it was checked. For a provider that Home doesn't know, the note says that. The page sends back the note's fingerprint, so a changed note asks for another yes. So does another key, which can belong to an account with other terms.
+- **The confirmation is the home's, the pick is the child's.** All children share the provider's account, and each has models of their own.
+- **Checked where a message is booked,** in one step with the limits, and once more right before it is sent. Every way of asking goes through there. Scheduled questions are refused for children altogether.
+- **Internet.** Home gives no model a web search. Some models search by themselves, and those are refused until a parent turns internet on. Only their names give them away, so a parent who picks an unusual model should check. Home can't see what a model does at its provider.
+- **The child isn't told** which other models there are, or why one is closed.
+
+| Address | Body or answer |
+|---|---|
+| `GET` and `PATCH /api/admin/people/:id/rules` | also `models: [{provider, model}]`, all of them each time, and `internet`. The answer adds `providers: [{id, name, terms: {advice, says, link, checked}, fingerprint, confirmed: {by, at}, models: [{id, label, searchesWeb}]}]` |
+| `PUT /api/admin/providers/:id/children` | `{fingerprint}` confirms the note. 409 means that it changed |
+| `DELETE /api/admin/providers/:id/children` | stops the provider for all children. Their picks stay |
+
+`advice` is `against`, `withCare`, `unknown` or `atHome`. `GET /api/rules` adds `internet`. Both are kept as settings, so the database version stays.
+
+**Sources,** read on 24 December 2026. The notes on Google, OpenAI and Anthropic were compared on 27 December 2026 with recent copies of the pages, OpenAI's from 25 December, and nothing relevant had changed. NVIDIA's terms were not read again. Links are in the [plan](backlog.md). Read all four again before child accounts are turned on.
+
+## ADR 040 · Children's accounts and their rules
+
+**27 December 2026 · [#49](https://github.com/rVerma638/localGPT/issues/49), on a branch.** Replaces the note about children in ADR 015. The rules themselves are in [children.md](children.md). Child accounts stay turned off in every app.
+
+- **Defaults, not locks.** The owner decided that parents can change every control. Each child starts with the defaults and has rules of their own.
+- **Parents are the owner and admins,** the people who already manage accounts. A child account belongs to all of them, so there is no separate link between a parent and a child.
+- **Closed unless listed.** A child is refused everywhere except at the few addresses that `ChildTests` lists. A new address refuses children without anyone thinking of it.
+- **Read anew at each request,** so a change counts at once.
+- **A setting that an earlier build didn't know gets its default.** A page changes only the settings it names, so an older page can't reset a newer one.
+- **The child sees only what concerns them.** The birthday, and later the topics, are for parents.
+- **An adult can be made a child account by the owner.** Replies in progress stop, and files, projects and schedules are kept but closed.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/rules` | anyone signed in | `{rules: {deletesChats}}`, empty for adults |
+| `GET /api/admin/people/:id/rules` | parents | `{id, name, rules, defaults, age}` |
+| `PATCH /api/admin/people/:id/rules` | parents | any of `{born: {year, month, day}, deletesChats}`. `born: {}` takes the birthday away |
+
+`GET /api/admin/people` says `canInviteChildren`. An invitation takes `role: "child"` when it is true. Rules are kept as a setting, so the database version stays.
+
 ## ADR 036 · Pausing, cancelling and trying again
 
 **26 December 2026 · [#40](https://github.com/rVerma638/localGPT/issues/40), on a branch.** Adds to ADR 026 to 029. Scheduled questions stay turned off in every build.
@@ -376,6 +417,17 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Facts are chosen like files.** They are never sent unasked and never written by a model. A corrected fact keeps its place in chats, and the next question uses the new words. An old citation says that the fact has changed since.
 - **Backups include every library.** home.v1.db moves to version 5 and each chat file to version 2, one way.
 - **Not covered.** Scans, other file types, search by meaning, and importing from localGPT.app, which is step 7. The proposed "dream" process that would tidy knowledge in the background stays a proposal.
+
+## ADR 032 · Diagnostics without private details
+
+**26 December 2026 · [#58](https://github.com/rVerma638/localGPT/issues/58), on a branch, pending checks on the owner's Mac.** Someone who helps with a problem needs to know how Home is doing, not what is in it.
+
+- **Nothing typed by a person can get in.** The report holds numbers, dates, yes or no, and words from fixed lists. It has no field for free text, so names, addresses, model names, folder paths and error messages have no place to go. The build is kept only as a number.
+- **What it says.** Build, macOS version, processor and running time. Database version, count and size, and whether space is low. For each provider its kind, last problem, models turned on and days since a reply. The age of the last backup. Whether the scheduler looks, what is overdue, and how recent runs went.
+- **Seen before it is saved.** The server returns the report with the exact words to pass on. The page shows those words and saves the same ones to a file when the owner chooses to. No address sends them anywhere, and asking changes nothing and contacts no provider.
+- **For the owner only,** like backups.
+- **Automatic backups count** (ADR 025). They set the same date as one made by hand.
+- **Not covered.** Crash logs, checking every database for damage, and counts of scheduled questions (ADR 026), which are turned off. If looking for them fails, the scheduler still says so.
 
 ## ADR 017 · Limits, activity and backup
 

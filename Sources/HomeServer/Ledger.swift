@@ -36,6 +36,7 @@ struct HomeEvent: Encodable, Equatable {
         case backupCodeShown, backupMade, restored, backupKept, backupPlanChanged, backupPlanEnded
         case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged, rateChanged, rateRemoved
         case sharedAdded, sharedChanged, sharedRemoved
+        case childRulesChanged, childProviderOn, childProviderOff
     }
 
     let at: Date
@@ -102,6 +103,7 @@ extension HomeStore {
             try db.transaction {
                 // Read here, because waiting for the database can take us into the next month.
                 let now = clock()
+                try checkChild(person, ModelChoice(provider: provider.id, model: model), scheduled: task != nil)
                 let estimate = Self.tokens(inBytes: bytes)
                 var output = output
                 if let limit = try limit(of: person) {

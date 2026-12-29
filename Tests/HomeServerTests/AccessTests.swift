@@ -10,9 +10,9 @@ import XCTest
 
 /// Checks every address of the server, so a new one can't miss the rules by accident.
 final class AccessTests: HomeTestCase {
-    private enum Level { case anyone, signedIn, admin, owner }
+    enum Level { case anyone, signedIn, admin, owner }
 
-    private struct Route {
+    struct Route {
         let level: Level
         let method: HTTPRequest.Method
         let path: String
@@ -29,10 +29,10 @@ final class AccessTests: HomeTestCase {
         }
     }
 
-    private static let some = UUID().uuidString
+    static let some = UUID().uuidString
 
     /// Add each new address here with who may use it. `testEveryAddressIsListed` fails until it is.
-    private static let routes: [Route] = [
+    static let routes: [Route] = [
         Route(.anyone, .get, "/api/state"), Route(.anyone, .get, "/api/presence/:challenge"), Route(.anyone, .post, "/api/setup"),
         Route(.anyone, .post, "/api/session"), Route(.anyone, .delete, "/api/session"), Route(.anyone, .post, "/api/join"),
         Route(.anyone, .post, "/api/join/check"), Route(.anyone, .post, "/api/restore"),
@@ -64,7 +64,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .post, "/api/tasks/preview", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
         Route(.signedIn, .post, "/api/tasks/:id/approval", ["scope": "made up", "days": 30]), Route(.signedIn, .delete, "/api/tasks/:id/approval"),
         Route(.signedIn, .patch, "/api/tasks/:id", ["active": false]), Route(.signedIn, .delete, "/api/tasks/:id"),
-        Route(.signedIn, .get, "/api/demo"),
+        Route(.signedIn, .get, "/api/demo"), Route(.signedIn, .get, "/api/rules"),
         Route(.signedIn, .post, "/api/task-runs/:id/cancel"), Route(.signedIn, .post, "/api/task-runs/:id/retry", ["acceptRepeat": true]),
         Route(.signedIn, .get, "/api/memory"), Route(.signedIn, .put, "/api/memory", ["on": true]),
         Route(.signedIn, .put, "/api/memory/facts/:id", ["remember": true, "fingerprint": "made up"]),
@@ -79,11 +79,13 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .get, "/api/admin/people"), Route(.admin, .post, "/api/admin/people", ["name": "Pat", "role": "member"]),
         Route(.admin, .patch, "/api/admin/people/:id", ["access": false]), Route(.admin, .post, "/api/admin/people/:id/link"),
         Route(.admin, .delete, "/api/admin/people/:id"), Route(.admin, .put, "/api/admin/people/:id/limit", ["tokens": 5]),
+        Route(.admin, .get, "/api/admin/people/:id/rules"), Route(.admin, .patch, "/api/admin/people/:id/rules", ["deletesChats": true]),
         Route(.admin, .get, "/api/admin/usage"), Route(.admin, .get, "/api/admin/activity"), Route(.admin, .get, "/api/admin/providers"),
         Route(.admin, .post, "/api/admin/providers", ["name": "New", "kind": "compatible", "address": "http://127.0.0.1:9/v1", "key": "synthetic-key-0000"]),
         Route(.admin, .patch, "/api/admin/providers/:id", ["name": "Renamed"]), Route(.admin, .delete, "/api/admin/providers/:id"),
         Route(.admin, .post, "/api/admin/providers/:id/refresh"), Route(.admin, .post, "/api/admin/providers/:id/test", ["model": "small"]),
         Route(.admin, .put, "/api/admin/providers/:id/models", ["model": "large", "enabled": true]),
+        Route(.admin, .put, "/api/admin/providers/:id/children", ["fingerprint": "made up"]), Route(.admin, .delete, "/api/admin/providers/:id/children"),
         Route(.admin, .get, "/api/admin/rates"),
         Route(.admin, .put, "/api/admin/providers/:id/rates", ["model": "small", "rate": ["currency": "USD", "input": "1", "output": "2", "source": "made up"]]),
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),
@@ -92,7 +94,8 @@ final class AccessTests: HomeTestCase {
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup/plan"), Route(.owner, .put, "/api/backup/plan", ["folder": "/nowhere", "every": "day", "keep": 3]),
-        Route(.owner, .delete, "/api/backup/plan"), Route(.owner, .post, "/api/backup/plan/run")
+        Route(.owner, .delete, "/api/backup/plan"), Route(.owner, .post, "/api/backup/plan/run"),
+        Route(.owner, .get, "/api/diagnostics")
     ]
 
     func testEveryAddressIsListed() throws {

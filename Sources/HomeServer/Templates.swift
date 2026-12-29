@@ -71,21 +71,21 @@ extension HomeServer {
             let text: String
         }
         router.get("/api/templates") { request, _ in
-            try Self.json(try self.store.chats(of: try self.account(request)).templates())
+            try Self.json(try self.store.chats(of: try self.reader(request)).templates())
         }
         router.post("/api/templates") { request, _ in
-            _ = try self.account(request)
+            _ = try self.reader(request)
             let form = try await Self.body(Form.self, request)
             // Access is checked again, because a slow request could outlast it.
-            return try Self.json(try self.store.chats(of: try self.account(request)).addTemplate(name: form.name, text: form.text))
+            return try Self.json(try self.store.chats(of: try self.reader(request)).addTemplate(name: form.name, text: form.text))
         }
         router.put("/api/templates/:id") { request, context in
-            _ = try self.account(request)
+            _ = try self.reader(request)
             let form = try await Self.body(Form.self, request)
-            return try Self.json(try self.store.chats(of: try self.account(request)).changeTemplate(try Self.id(context), name: form.name, text: form.text))
+            return try Self.json(try self.store.chats(of: try self.reader(request)).changeTemplate(try Self.id(context), name: form.name, text: form.text))
         }
         router.delete("/api/templates/:id") { request, context in
-            try Self.json(try self.store.chats(of: try self.account(request)).removeTemplate(try Self.id(context)))
+            try Self.json(try self.store.chats(of: try self.reader(request)).removeTemplate(try Self.id(context)))
         }
     }
 }
