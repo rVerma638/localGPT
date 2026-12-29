@@ -3137,6 +3137,7 @@ const sentences = {
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
+  childProviderOn: (name) => `allowed ${name} for children`, childProviderOff: (name) => `stopped ${name} for children`,
   childRulesChanged: (who) => `changed the rules for ${who}`,
 };
 const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;

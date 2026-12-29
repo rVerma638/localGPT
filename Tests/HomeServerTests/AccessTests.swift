@@ -86,6 +86,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .patch, "/api/admin/providers/:id", ["name": "Renamed"]), Route(.admin, .delete, "/api/admin/providers/:id"),
         Route(.admin, .post, "/api/admin/providers/:id/refresh"), Route(.admin, .post, "/api/admin/providers/:id/test", ["model": "small"]),
         Route(.admin, .put, "/api/admin/providers/:id/models", ["model": "large", "enabled": true]),
+        Route(.admin, .put, "/api/admin/providers/:id/children", ["fingerprint": "made up"]), Route(.admin, .delete, "/api/admin/providers/:id/children"),
         Route(.admin, .get, "/api/admin/rates"),
         Route(.admin, .put, "/api/admin/providers/:id/rates", ["model": "small", "rate": ["currency": "USD", "input": "1", "output": "2", "source": "made up"]]),
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),

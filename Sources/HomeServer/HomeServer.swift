@@ -479,23 +479,32 @@ public final class HomeServer: Sendable {
         return (found, choice)
     }
 
+    /// Children can ask only in a build that has child accounts. What they may ask is up to their rules.
+    private func mayAsk(_ account: Account) -> Bool { account.role.canChat || childAccounts }
+
+    func checkMayAsk(_ account: Account) throws {
+        guard mayAsk(account) else { throw HomeError.childChat }
+    }
+
     private func addChats(to router: Router<BasicRequestContext>) {
         router.get("/api/models") { request, _ in
             let account = try self.account(request)
-            guard account.role.canChat else { return try Self.json([Choice]()) }
+            guard self.mayAsk(account) else { return try Self.json([Choice]()) }
             // A project's model isn't replaced by the person's own when it can't be used. They choose again.
             let suggested = try Self.project(request).flatMap { try self.store.settings(of: $0, for: account.id).model }
             let preferred = try suggested ?? self.store.preferredModel(of: account.id)
             var choices: [Choice] = [], gone: Choice?
             for provider in try self.store.providers() {
                 for model in try self.store.models(of: provider.id) {
+                    guard try self.store.mayUse(ModelChoice(provider: provider.id, model: model.id), account) else { continue }
                     let isPreferred = preferred == ModelChoice(provider: provider.id, model: model.id)
                     let choice = Choice(providerID: provider.id, provider: provider.name, model: model.id, label: model.label,
                                         trial: model.trial, preferred: isPreferred, available: model.enabled, standing: .init(model))
                     if model.enabled { choices.append(choice) } else if isPreferred { gone = choice }
                 }
             }
-            if let preferred, !choices.contains(where: \.preferred) {
+            // A child isn't told which models others have.
+            if let preferred, account.role.canChat, !choices.contains(where: \.preferred) {
                 // Its provider may be gone too, and then only its ID is left.
                 choices.append(gone ?? Choice(providerID: preferred.provider, provider: "", model: preferred.model, label: preferred.model,
                                               trial: .untried, preferred: true, available: false, standing: .removed))
@@ -510,8 +519,9 @@ public final class HomeServer: Sendable {
         router.put("/api/models/preferred") { request, _ in
             let form = try await Self.body(ModelChoice.self, request)
             let account = try self.account(request)
-            guard account.role.canChat else { throw HomeError.childChat }
+            try self.checkMayAsk(account)
             guard form.provider != Demo.id else { throw HomeError.invalid("The demo is chosen for one chat at a time.") }
+            guard try self.store.mayUse(form, account) else { throw HomeError.childModel }
             guard try self.usable(form.provider, form.model) != nil else {
                 throw try self.unavailable(form.provider, form.model)
             }
@@ -522,14 +532,15 @@ public final class HomeServer: Sendable {
             try Self.json(try self.store.chats(of: try self.account(request)).chats())
         }
         router.get("/api/chats/:id") { request, context in
-            let chats = try self.store.chats(of: try self.account(request))
+            let account = try self.account(request)
+            let chats = try self.store.chats(of: account)
             let chat = try chats.chat(try Self.id(context))
-            let model = try self.usable(chat.providerID, chat.model)?.1
-            let standing = chat.demo ? nil : ModelStanding(try self.store.models(of: chat.providerID).first { $0.id == chat.model })
+            let allowed = try chat.demo || self.store.mayUse(ModelChoice(provider: chat.providerID, model: chat.model), account)
+            let model = allowed ? try self.usable(chat.providerID, chat.model)?.1 : nil
+            let standing = chat.demo ? nil : allowed ? ModelStanding(try self.store.models(of: chat.providerID).first { $0.id == chat.model }) : .off
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
-                                          available: chat.demo || model != nil, notFound: model?.trial == .notFound, standing: standing,
-                                          files: try self.files(chat.files, for: try self.account(request), project: chat.project)
-                                              + self.chatFiles(chat.files, for: try self.account(request))))
+                                          available: chat.demo ? account.role.canChat : model != nil, notFound: model?.trial == .notFound, standing: standing,
+                                          files: try self.files(chat.files, for: account, project: chat.project) + self.chatFiles(chat.files, for: account)))
         }
         router.delete("/api/chats/:id") { request, context in
             let account = try self.account(request)
@@ -540,7 +551,7 @@ public final class HomeServer: Sendable {
             let used = try chats.usedFiles(in: chat.id)
             try chats.delete(chat.id)
             // The chat is gone either way. What is left of its files goes with the next chance.
-            try? self.store.clearChatFiles(of: account, used)
+            await self.replies.alone { try? self.store.clearChatFiles(of: account, used) }
             return Response(status: .noContent)
         }
 
@@ -559,6 +570,7 @@ public final class HomeServer: Sendable {
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
+            try self.checkMayAsk(account)
             let form = try await Self.body(Question.self, request)
             let text = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw HomeError.invalid("Write a message first.") }
@@ -570,8 +582,6 @@ public final class HomeServer: Sendable {
             let changed = form.files?.filter { listed.insert($0).inserted }
             let before = Set(chat?.files ?? [])
             if let changed { chat?.files = changed }
-            // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
-            defer { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } }
             let project = chat == nil ? form.project : chat?.project
             if let project { try self.store.checkMember(account.id, of: project) }
             if let chat { try self.checkSources(of: chat, in: chats, for: account) }
@@ -588,10 +598,12 @@ public final class HomeServer: Sendable {
                         if let project { try self.store.checkMember(account.id, of: project) }
                     }))
             }
+            guard try self.store.mayUse(ModelChoice(provider: provider, model: model), account) else { throw HomeError.childModel }
             guard let (chosen, choice) = try self.usable(provider, model) else {
                 throw try self.unavailable(provider, model)
             }
             let files = chat?.files ?? form.files ?? []
+            guard account.role.canChat || files.isEmpty else { throw HomeError.childChat }
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             let instructions = ChatInstructions.forSend(text: ChatInstructions.joined(
                 home: try self.store.instructions(),
@@ -600,6 +612,8 @@ public final class HomeServer: Sendable {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), choosing: chat == nil ? nil : changed,
+                    // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
+                    afterwards: { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } },
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id, project: project),
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) }))

@@ -19,42 +19,44 @@ extension HomeStore {
         }
     }
 
-    /// Saves a file for a chat. The same file again is the one that is there, under the name it had first.
+    /// Saves a file for a chat. The same file again is another one, because the two can be in questions that aren't sent yet,
+    /// and taking one out must leave the other.
     func addChatFile(_ content: FileImport.Content, for person: Account, now: Date = Date()) throws -> LibraryEntry {
-        try clearChatFiles(of: person, now: now)
         let library = try opening { try openLibrary(named: Self.chatFilesFile(person.id)) }
-        let fingerprint: String
-        switch content {
-        case .note(let note): fingerprint = note.fingerprint
-        case .document(let document): fingerprint = document.fingerprint
-        }
-        func saved() throws -> LibraryEntry? { try library.entries().first { $0.fingerprint == fingerprint } }
-        if try saved() == nil {
-            switch content {
-            case .note(let note): try library.add(note)
-            case .document(let document): try library.add(document)
-            }
-        }
-        guard let entry = try saved() else { throw HomeError.storage }
+        let id: UUID
+        if case .note(let note) = content { id = note.id } else { id = UUID() }
+        // First, so a clean-up in another tab never sees the file without it.
         try library.db.locked {
-            try library.db.execute("CREATE TABLE IF NOT EXISTS waiting(id TEXT PRIMARY KEY NOT NULL REFERENCES source(id) ON DELETE CASCADE, since INTEGER NOT NULL)")
-            try library.db.execute("INSERT OR REPLACE INTO waiting VALUES (?, ?)", [.text(entry.id.uuidString), .int(Int(now.timeIntervalSince1970))])
+            try library.db.execute(Self.waiting)
+            try library.db.execute("INSERT INTO waiting VALUES (?, ?)", [.text(id.uuidString), .int(Int(now.timeIntervalSince1970))])
         }
+        switch content {
+        case .note(let note): try library.add(note)
+        case .document(let document): try library.add(document, as: id)
+        }
+        guard let entry = try library.entries().first(where: { $0.id == id }) else { throw HomeError.storage }
         return entry
     }
 
-    /// Removes what no chat uses: the ones in `ids`, and any that waited too long for a question.
+    private static let waiting = "CREATE TABLE IF NOT EXISTS waiting(id TEXT PRIMARY KEY NOT NULL, since INTEGER NOT NULL)"
+
+    /// Removes what no chat uses: the ones in `ids`, and any that waited too long for a question. Run it where questions are
+    /// accepted (`ReplyCenter.alone`), so that none can begin to use a file between the look and the removal.
     func clearChatFiles(of person: Account, _ ids: Set<UUID> = [], now: Date = Date()) throws {
         guard let library = try chatFiles(of: person.id) else { return }
+        let limit = CipherDatabase.Value.int(Int((now - Self.unsentLifetime).timeIntervalSince1970))
+        // The files before what is recent, so one that is added meanwhile isn't in the list.
+        let entries = try library.entries()
+        let recent = try library.db.locked {
+            try library.db.execute(Self.waiting)
+            return Set(try library.db.rows("SELECT id FROM waiting WHERE since > ?", [limit]) { try $0.uuid(0) })
+        }
         // One database after the other, because a backup is the only one that may hold two.
         let used = try chats(of: person).usedFiles()
-        let recent = try library.db.locked {
-            guard try !library.db.rows("SELECT 1 FROM sqlite_master WHERE name = 'waiting'", read: { _ in true }).isEmpty else { return Set<UUID>() }
-            return Set(try library.db.rows("SELECT id FROM waiting WHERE since > ?", [.int(Int((now - Self.unsentLifetime).timeIntervalSince1970))]) { try $0.uuid(0) })
-        }
-        for entry in try library.entries() where !used.contains(entry.id) && (ids.contains(entry.id) || !recent.contains(entry.id)) {
+        for entry in entries where !used.contains(entry.id) && (ids.contains(entry.id) || !recent.contains(entry.id)) {
             do { try library.delete(entry.id) } catch LibraryError.missing {}
         }
+        try library.db.locked { try library.db.execute("DELETE FROM waiting WHERE since <= ?", [limit]) }
     }
 }
 
@@ -93,6 +95,7 @@ extension HomeServer {
         // The body is the file itself, as for a person's own files. It goes to no provider before a question is sent.
         router.post("/api/chat-files") { request, _ in
             let person = try self.reader(request)
+            await self.replies.alone { try? self.store.clearChatFiles(of: person) }
             return try await self.receiving(request, from: person) { content, bytes, _ in
                 // Someone's access can change while a large file arrives.
                 let person = try self.reader(request)
@@ -104,7 +107,7 @@ extension HomeServer {
         router.delete("/api/chat-files/:id") { request, context in
             let person = try self.reader(request), id = try Self.id(context)
             guard try !self.chatFiles([id], for: person).isEmpty else { throw Self.removed }
-            try self.store.clearChatFiles(of: person, [id])
+            try await self.replies.alone { try self.store.clearChatFiles(of: person, [id]) }
             return Response(status: .noContent)
         }
     }

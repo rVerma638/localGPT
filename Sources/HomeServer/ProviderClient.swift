@@ -376,7 +376,7 @@ enum ProviderRules {
         return name
     }
 
-    private static func isThisMac(_ url: URL) -> Bool {
+    static func isThisMac(_ url: URL) -> Bool {
         ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
     }
 
