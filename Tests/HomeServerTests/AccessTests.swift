@@ -43,7 +43,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .get, "/api/models"), Route(.signedIn, .get, "/api/chats"), Route(.signedIn, .get, "/api/chats/:id"),
         Route(.signedIn, .patch, "/api/chats/:id", ["title": "Changed", "pinned": true]), Route(.signedIn, .post, "/api/chats/search", ["text": "wombat"]),
         Route(.owner, .get, "/api/migration"), Route(.owner, .post, "/api/migration/preview", [:]),
-        Route(.owner, .post, "/api/migration/contents", [:]), Route(.owner, .post, "/api/migration/import", [:]),
+        Route(.owner, .post, "/api/migration/schedules/:id", [:]), Route(.owner, .post, "/api/migration/contents", [:]), Route(.owner, .post, "/api/migration/import", [:]),
         Route(.signedIn, .put, "/api/folders", ["from": "Trips", "to": "Travel"]),
         Route(.signedIn, .get, "/api/notices"), Route(.signedIn, .post, "/api/notices/opened", ["results": [["kind": "digest", "id": 1]]]),
         Route(.signedIn, .get, "/api/templates"), Route(.signedIn, .post, "/api/templates", ["name": "Added", "text": "Added"]),
@@ -87,6 +87,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .patch, "/api/admin/providers/:id", ["name": "Renamed"]), Route(.admin, .delete, "/api/admin/providers/:id"),
         Route(.admin, .post, "/api/admin/providers/:id/refresh"), Route(.admin, .post, "/api/admin/providers/:id/test", ["model": "small"]),
         Route(.admin, .put, "/api/admin/providers/:id/models", ["model": "large", "enabled": true]),
+        Route(.admin, .put, "/api/admin/providers/:id/children", ["fingerprint": "made up"]), Route(.admin, .delete, "/api/admin/providers/:id/children"),
         Route(.admin, .get, "/api/admin/rates"),
         Route(.admin, .put, "/api/admin/providers/:id/rates", ["model": "small", "rate": ["currency": "USD", "input": "1", "output": "2", "source": "made up"]]),
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),
@@ -96,7 +97,8 @@ final class AccessTests: HomeTestCase {
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup/plan"), Route(.owner, .put, "/api/backup/plan", ["folder": "/nowhere", "every": "day", "keep": 3]),
-        Route(.owner, .delete, "/api/backup/plan"), Route(.owner, .post, "/api/backup/plan/run")
+        Route(.owner, .delete, "/api/backup/plan"), Route(.owner, .post, "/api/backup/plan/run"),
+        Route(.owner, .get, "/api/diagnostics")
     ]
 
     func testEveryAddressIsListed() throws {

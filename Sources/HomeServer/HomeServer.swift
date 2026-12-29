@@ -17,6 +17,8 @@ public final class HomeServer: Sendable {
     let imports = ImportDesk()
     let modelTests = ModelTestDesk()
     let backups = BackupDesk()
+    let pulse = SchedulerPulse()
+    let started = Date()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
     /// Proves that whoever sets up the owner account opened the page from the app on this Mac.
@@ -33,7 +35,7 @@ public final class HomeServer: Sendable {
     /// Whether children can have accounts. No app turns this on until the rules for them are finished and reviewed.
     let childAccounts: Bool
     private let mainKey: Data
-    private let build: String
+    let build: String
     private let port: Int
     let desktop: DesktopSource?
     /// Held for as long as this object lives.
@@ -143,6 +145,7 @@ public final class HomeServer: Sendable {
         addBackupPlan(to: router)
         addMigration(to: router)
         addMigrationImport(to: router)
+        addScheduleHandoff(to: router)
         addChats(to: router)
         addChatActions(to: router)
         addTemplates(to: router)
@@ -153,6 +156,7 @@ public final class HomeServer: Sendable {
         addMemory(to: router)
         addDigests(to: router)
         addPromptTasks(to: router)
+        addDiagnostics(to: router)
         return router
     }
 
@@ -498,23 +502,32 @@ public final class HomeServer: Sendable {
         return (found, choice)
     }
 
+    /// Children can ask only in a build that has child accounts. What they may ask is up to their rules.
+    private func mayAsk(_ account: Account) -> Bool { account.role.canChat || childAccounts }
+
+    func checkMayAsk(_ account: Account) throws {
+        guard mayAsk(account) else { throw HomeError.childChat }
+    }
+
     private func addChats(to router: Router<BasicRequestContext>) {
         router.get("/api/models") { request, _ in
             let account = try self.account(request)
-            guard account.role.canChat else { return try Self.json([Choice]()) }
+            guard self.mayAsk(account) else { return try Self.json([Choice]()) }
             // A project's model isn't replaced by the person's own when it can't be used. They choose again.
             let suggested = try Self.project(request).flatMap { try self.store.settings(of: $0, for: account.id).model }
             let preferred = try suggested ?? self.store.preferredModel(of: account.id)
             var choices: [Choice] = [], gone: Choice?
             for provider in try self.store.providers() {
                 for model in try self.store.models(of: provider.id) {
+                    guard try self.store.mayUse(ModelChoice(provider: provider.id, model: model.id), account) else { continue }
                     let isPreferred = preferred == ModelChoice(provider: provider.id, model: model.id)
                     let choice = Choice(providerID: provider.id, provider: provider.name, model: model.id, label: model.label,
                                         trial: model.trial, preferred: isPreferred, available: model.enabled, standing: .init(model))
                     if model.enabled { choices.append(choice) } else if isPreferred { gone = choice }
                 }
             }
-            if let preferred, !choices.contains(where: \.preferred) {
+            // A child isn't told which models others have.
+            if let preferred, account.role.canChat, !choices.contains(where: \.preferred) {
                 // Its provider may be gone too, and then only its ID is left.
                 choices.append(gone ?? Choice(providerID: preferred.provider, provider: "", model: preferred.model, label: preferred.model,
                                               trial: .untried, preferred: true, available: false, standing: .removed))
@@ -529,8 +542,9 @@ public final class HomeServer: Sendable {
         router.put("/api/models/preferred") { request, _ in
             let form = try await Self.body(ModelChoice.self, request)
             let account = try self.account(request)
-            guard account.role.canChat else { throw HomeError.childChat }
+            try self.checkMayAsk(account)
             guard form.provider != Demo.id else { throw HomeError.invalid("The demo is chosen for one chat at a time.") }
+            guard try self.store.mayUse(form, account) else { throw HomeError.childModel }
             guard try self.usable(form.provider, form.model) != nil else {
                 throw try self.unavailable(form.provider, form.model)
             }
@@ -541,13 +555,15 @@ public final class HomeServer: Sendable {
             try Self.json(try self.store.chats(of: try self.account(request)).chats())
         }
         router.get("/api/chats/:id") { request, context in
-            let chats = try self.store.chats(of: try self.account(request))
+            let account = try self.account(request)
+            let chats = try self.store.chats(of: account)
             let chat = try chats.chat(try Self.id(context))
-            let model = try self.usable(chat.providerID, chat.model)?.1
-            let standing = chat.demo ? nil : ModelStanding(try self.store.models(of: chat.providerID).first { $0.id == chat.model })
+            let allowed = try chat.demo || self.store.mayUse(ModelChoice(provider: chat.providerID, model: chat.model), account)
+            let model = allowed ? try self.usable(chat.providerID, chat.model)?.1 : nil
+            let standing = chat.demo ? nil : allowed ? ModelStanding(try self.store.models(of: chat.providerID).first { $0.id == chat.model }) : .off
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
-                                          available: chat.demo || model != nil, notFound: model?.trial == .notFound, standing: standing,
-                                          files: try self.files(chat.files, for: try self.account(request), project: chat.project)))
+                                          available: chat.demo ? account.role.canChat : model != nil, notFound: model?.trial == .notFound, standing: standing,
+                                          files: try self.files(chat.files, for: account, project: chat.project)))
         }
         router.delete("/api/chats/:id") { request, context in
             let account = try self.account(request)
@@ -573,6 +589,7 @@ public final class HomeServer: Sendable {
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
+            try self.checkMayAsk(account)
             let form = try await Self.body(Question.self, request)
             let text = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw HomeError.invalid("Write a message first.") }
@@ -595,10 +612,12 @@ public final class HomeServer: Sendable {
                         if let project { try self.store.checkMember(account.id, of: project) }
                     }))
             }
+            guard try self.store.mayUse(ModelChoice(provider: provider, model: model), account) else { throw HomeError.childModel }
             guard let (chosen, choice) = try self.usable(provider, model) else {
                 throw try self.unavailable(provider, model)
             }
             let files = chat?.files ?? form.files ?? []
+            guard account.role.canChat || files.isEmpty else { throw HomeError.childChat }
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             let instructions = ChatInstructions.forSend(text: ChatInstructions.joined(
                 home: try self.store.instructions(),

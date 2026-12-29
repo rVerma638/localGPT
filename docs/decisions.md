@@ -2,6 +2,27 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 041 · Which models a child can ask
+
+**27 December 2026 · [#51](https://github.com/rVerma638/localGPT/issues/51), on a branch.** Adds to ADR 040. Child accounts stay turned off in every app.
+
+- **Three yeses.** A model answers a child only when a parent confirmed its provider for children, a parent picked that model for this child, and it is on in this home. Nothing takes its place when one is missing.
+- **A warning, not a block.** Before confirming, a parent reads a short note about what the provider's terms say on children, with a link and the day it was checked. For a provider that Home doesn't know, the note says that. The page sends back the note's fingerprint, so a changed note asks for another yes. So does another key, which can belong to an account with other terms.
+- **The confirmation is the home's, the pick is the child's.** All children share the provider's account, and each has models of their own.
+- **Checked where a message is booked,** in one step with the limits, and once more right before it is sent. Every way of asking goes through there. Scheduled questions are refused for children altogether.
+- **Internet.** Home gives no model a web search. Some models search by themselves, and those are refused until a parent turns internet on. Only their names give them away, so a parent who picks an unusual model should check. Home can't see what a model does at its provider.
+- **The child isn't told** which other models there are, or why one is closed.
+
+| Address | Body or answer |
+|---|---|
+| `GET` and `PATCH /api/admin/people/:id/rules` | also `models: [{provider, model}]`, all of them each time, and `internet`. The answer adds `providers: [{id, name, terms: {advice, says, link, checked}, fingerprint, confirmed: {by, at}, models: [{id, label, searchesWeb}]}]` |
+| `PUT /api/admin/providers/:id/children` | `{fingerprint}` confirms the note. 409 means that it changed |
+| `DELETE /api/admin/providers/:id/children` | stops the provider for all children. Their picks stay |
+
+`advice` is `against`, `withCare`, `unknown` or `atHome`. `GET /api/rules` adds `internet`. Both are kept as settings, so the database version stays.
+
+**Sources,** read on 24 December 2026. The notes on Google, OpenAI and Anthropic were compared on 27 December 2026 with recent copies of the pages, OpenAI's from 25 December, and nothing relevant had changed. NVIDIA's terms were not read again. Links are in the [plan](backlog.md). Read all four again before child accounts are turned on.
+
 ## ADR 040 · Children's accounts and their rules
 
 **27 December 2026 · [#49](https://github.com/rVerma638/localGPT/issues/49), on a branch.** Replaces the note about children in ADR 015. The rules themselves are in [children.md](children.md). Child accounts stay turned off in every app.
@@ -42,6 +63,19 @@ Both answer like `GET /api/tasks`, whose runs now also have `outcome`, `retry`, 
 
 home.v1.db moves to version 14, one way.
 
+## ADR 038 · Handing schedules over
+
+**26 December 2026 · [#52](https://github.com/rVerma638/localGPT/issues/52), on a branch.** Adds to ADR 037. Like the import, it can't be started yet except by tests with invented data.
+
+- **One owner of a schedule at any time.** An imported schedule belongs to localGPT.app until the owner asks Home to take it over. Then the app is stopped first, and Home starts after that.
+- **The app's own rules do the stopping.** Whoever holds the file `control` decides, nothing is published once `stopped` exists, and a stopped schedule never starts again. Home writes that one empty file, and nothing else, in the app's folder.
+- **Home starts in one step,** right after the last slot the app has run. A slot that the app hadn't run yet can still run in Home within the hour.
+- **Cut off anywhere,** it is still the app's, or it is nobody's until the owner asks again. A slot can be missed that way, but not run twice.
+- **When in doubt, paused.** The app's worker holds a file open for as long as it lives, and only the real folder shows that. A copy of the folder, a worker that has ended or a missing file prove nothing, so Home changes nothing and says to stop the schedule in localGPT.app. That settles it.
+- **No way back.** To use the app again, stop the schedule in Home and make a new one there.
+
+`POST /api/migration/schedules/:id` takes Home's ID of the schedule, for the owner only, and answers like `GET /api/digests`. Schedules now have `awaitsHandoff` there. Results that the app made after the import come with another import.
+
 ## ADR 037 · Importing localGPT.app's data
 
 **26 December 2026 · [#48](https://github.com/rVerma638/localGPT/issues/48), on a branch.** Completes the first part of ADR 022. No one can start it yet: neither app names a source, so only tests with invented data reach it. The real app still needs a way to get the owner's permission.
@@ -54,7 +88,7 @@ home.v1.db moves to version 14, one way.
 - **Dates.** The app kept none for its chats. They stand together, in their order, at the time it last saved.
 - **Providers.** A chat goes to Home's OpenAI or NVIDIA provider. Without one it can only be read. Adding the provider and importing again settles that. Keys never come along.
 - **Unanswered questions** are kept, marked as such and never sent.
-- **Schedules arrive paused and stay so,** because localGPT.app may still run them. Turning one on is refused until the handoff ([#52](https://github.com/rVerma638/localGPT/issues/52)). Stopped ones stay stopped.
+- **Schedules arrive paused and stay so,** because localGPT.app may still run them. Turning one on is refused until the handoff (ADR 038). Stopped ones stay stopped.
 - **Shared instructions only when asked for,** because they apply to everyone.
 - **No room.** If the files don't fit, nothing is added. Digests, schedules and results beyond Home's limits are left out and counted, older ones first.
 
@@ -372,7 +406,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **A code is checked before the password,** so a stranger on the network can't guess passwords or make someone wait.
 - **Removing a device** ends its sessions and the replies it started. The person's other devices go on.
 - **Adults only.** A child gets no code and no device, and someone who becomes a child loses theirs. Whether a child may use another device is for the parents to decide later, with a rule of its own.
-- **Newer features stay on the Mac for now:** projects, templates, memory, notices, scheduled questions and the rules for children. The page for other devices ([#44](https://github.com/rVerma638/localGPT/issues/44)) decides which of them it needs. Automatic backups and the move from localGPT.app stay on the Mac by design.
+- **Newer features stay on the Mac for now:** projects, templates, memory, notices, scheduled questions, the health report and the rules and models for children. The page for other devices ([#44](https://github.com/rVerma638/localGPT/issues/44)) decides which of them it needs. Automatic backups and the move from localGPT.app stay on the Mac by design.
 
 | Request | Who | What it does |
 |---|---|---|
@@ -420,6 +454,17 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Facts are chosen like files.** They are never sent unasked and never written by a model. A corrected fact keeps its place in chats, and the next question uses the new words. An old citation says that the fact has changed since.
 - **Backups include every library.** home.v1.db moves to version 5 and each chat file to version 2, one way.
 - **Not covered.** Scans, other file types, search by meaning, and importing from localGPT.app, which is step 7. The proposed "dream" process that would tidy knowledge in the background stays a proposal.
+
+## ADR 032 · Diagnostics without private details
+
+**26 December 2026 · [#58](https://github.com/rVerma638/localGPT/issues/58), on a branch, pending checks on the owner's Mac.** Someone who helps with a problem needs to know how Home is doing, not what is in it.
+
+- **Nothing typed by a person can get in.** The report holds numbers, dates, yes or no, and words from fixed lists. It has no field for free text, so names, addresses, model names, folder paths and error messages have no place to go. The build is kept only as a number.
+- **What it says.** Build, macOS version, processor and running time. Database version, count and size, and whether space is low. For each provider its kind, last problem, models turned on and days since a reply. The age of the last backup. Whether the scheduler looks, what is overdue, and how recent runs went.
+- **Seen before it is saved.** The server returns the report with the exact words to pass on. The page shows those words and saves the same ones to a file when the owner chooses to. No address sends them anywhere, and asking changes nothing and contacts no provider.
+- **For the owner only,** like backups.
+- **Automatic backups count** (ADR 025). They set the same date as one made by hand.
+- **Not covered.** Crash logs, checking every database for damage, and counts of scheduled questions (ADR 026), which are turned off. If looking for them fails, the scheduler still says so.
 
 ## ADR 017 · Limits, activity and backup
 

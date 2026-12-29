@@ -192,11 +192,15 @@ final class DeviceAccessTests: HomeTestCase {
             "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
             "POST /api/admin/providers", "PATCH /api/admin/providers/:id", "DELETE /api/admin/providers/:id",
             "GET /api/admin/access", "PUT /api/admin/access", "POST /api/devices/code",
+            // The health report is for someone at the Mac.
+            "GET /api/diagnostics",
             // These would write files on the Mac or read another app's data there.
             "GET /api/backup/plan", "PUT /api/backup/plan", "DELETE /api/backup/plan", "POST /api/backup/plan/run",
             "GET /api/migration", "POST /api/migration/contents", "POST /api/migration/preview", "POST /api/migration/import",
+            "POST /api/migration/schedules/:id",
             // These came after the list was made. The page for other devices (#44) decides which of them it needs.
             "GET /api/rules", "GET /api/admin/people/:id/rules", "PATCH /api/admin/people/:id/rules",
+            "PUT /api/admin/providers/:id/children", "DELETE /api/admin/providers/:id/children",
             "GET /api/notices", "POST /api/notices/opened", "PUT /api/folders",
             "GET /api/templates", "POST /api/templates", "PUT /api/templates/:id", "DELETE /api/templates/:id",
             "GET /api/memory", "PUT /api/memory", "PUT /api/memory/facts/:id",
