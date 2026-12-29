@@ -3012,11 +3012,12 @@ const sentences = {
   keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
   rateChanged: (model, provider) => `changed the price of ${friendly(model)} from ${provider}`,
   rateRemoved: (model, provider) => `removed the price of ${friendly(model)} from ${provider}`,
+  devicesOn: (network) => `let other devices in through ${network}`, devicesOff: () => "turned off access from other devices",
+  deviceAdded: (device) => `added the device “${device}”`, deviceRemoved: (device) => `removed the device “${device}”`,
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
-  devicesOn: (network) => `let other devices in through ${network}`, devicesOff: () => "turned off access from other devices",
-  deviceAdded: (device) => `added the device “${device}”`, deviceRemoved: (device) => `removed the device “${device}”`,
+  childProviderOn: (name) => `allowed ${name} for children`, childProviderOff: (name) => `stopped ${name} for children`,
   childRulesChanged: (who) => `changed the rules for ${who}`,
 };
 const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;
