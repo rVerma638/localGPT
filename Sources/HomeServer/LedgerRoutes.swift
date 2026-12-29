@@ -70,12 +70,23 @@ extension HomeServer {
         let store = self.store
         return ReplyBill(reserve: { bytes, output in
             guard let now = Self.session(request).flatMap({ try? store.account(session: $0) }) else { throw HomeError.signIn }
-            guard now.role.canChat else { throw HomeError.childChat }
+            try self.checkMayAsk(now)
             if let project { try store.checkMember(account.id, of: project) }
             return try store.reserve(for: account.id, provider: provider, model: model, bytes: bytes, output: output)
         }, settle: { entry, outcome in
             // If this can't be saved, the estimate stays, so usage is never lost.
             try? store.settle(entry, outcome)
+        }, refusal: {
+            // Saving the chat can wait for a backup, and a parent can change the rules meanwhile.
+            do {
+                try store.db.locked { try store.checkChild(account.id, ModelChoice(provider: provider.id, model: model), scheduled: false) }
+            } catch HomeError.signIn {
+                // Turning access off stops the reply by itself, and says so.
+                return nil
+            } catch {
+                return (error as? HomeError ?? .storage).localizedDescription
+            }
+            return nil
         })
     }
 }
