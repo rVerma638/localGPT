@@ -69,8 +69,8 @@ actor ReplyCenter {
             bill.settle(booking.entry, .notServed)
             throw error
         }
-        accept(id, person: person, chat: chat.id)
         afterwards()
+        accept(id, person: person, chat: chat.id)
         running[chat.id] = Running(person: person, reply: reply, store: store, booking: (booking.entry, bill))
         running[chat.id]?.task = Task { [request] in
             if let refusal = bill.refusal() {
