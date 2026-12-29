@@ -1475,8 +1475,8 @@ function filePicker(turn, project, saved, problem) {
   const names = h("div", { className: "going" }, list, note, h("div", { role: "status" }, results));
   const takeOut = (view) => async () => {
     const at = [...list.children].findIndex((row) => row.dataset.id === view.entry.id);
-    // One that no question went with yet is removed from the home Mac, unless another chat here waits with it too.
-    if (view.onlyInChats && isNew(view) && ![state.asking, ...state.changing.values()].some((other) => other !== now() && other.files.has(view.entry.id))) {
+    // One that no question went with yet is removed from the home Mac. The server keeps it if another chat has it.
+    if (view.onlyInChats && isNew(view)) {
       await api("DELETE", "/chat-files/" + view.entry.id).catch((error) => { if (error.status !== 404) throw error; });
     }
     results.replaceChildren();
@@ -1530,13 +1530,13 @@ function filePicker(turn, project, saved, problem) {
       line.textContent = `Adding ${file.name}…`;
       drawFiles();
       try {
-        const view = await addFile("/chat-files", file, same), { entry } = view;
-        if (into.files.has(entry.id)) tellAbout(`${file.name} is already here${entry.title === file.name ? "" : ` as “${entry.title}”`}.`);
-        else {
-          arrived.push(file.name);
-          if (entry.title !== file.name) tellAbout(`${file.name} was here before as “${entry.title}”.`);
-        }
-        into.files.set(entry.id, view);
+        const view = await addFile("/chat-files", file, same), { id: arrivedAs, fingerprint } = view.entry;
+        // Each upload is a file of its own. The same content twice in one question would only be paid for twice.
+        const twin = [...into.files.values()].find(({ entry }) => entry.fingerprint === fingerprint)?.entry.title;
+        if (twin === undefined) { into.files.set(arrivedAs, view); arrived.push(file.name); continue; }
+        tellAbout(`${file.name} is already here${twin === file.name ? "" : ` as “${twin}”`}.`);
+        // If this fails, it goes within a day like any other that isn't sent.
+        api("DELETE", "/chat-files/" + arrivedAs).catch(() => {});
       } catch (error) { tellAbout(`${file.name}: ${error.message}`, "bad"); }
     }
     if (arrived.length) line.textContent = `Added ${arrived.length > 1 ? count(arrived.length, "file") : arrived[0]}. Nothing was sent.`; else line.remove();

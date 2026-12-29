@@ -28,8 +28,11 @@ workflow("A file is added to one chat, named before Send, and goes only with the
   await goes(owner, "Boiler.txt");
   await owner.text("Nothing is sent until you press Send.").waitFor();
   // The same file under another name is the one that is here.
+  const copied = page.waitForResponse("**/api/chat-files");
   await adding(owner).setInputFiles([{ ...boiler, name: "Copy.txt" }]);
   await owner.text("Copy.txt is already here as “Boiler.txt”.").waitFor();
+  const copy = (await (await copied).json()).entry.id;
+  await eventually("the copy is gone", async () => (await owner.api("GET", "/files/" + copy)).status === 404);
   await page.getByRole("checkbox", { name: /Bins/ }).check();
   await goes(owner, "Boiler.txt", "Bins.txt");
   await owner.picture("chat-files-new");
@@ -184,6 +187,34 @@ workflow("A file that is no longer someone’s to use stops the question, and no
   await owner.text("No files or facts yet.").waitFor();
   const { chat: { files: [id] } } = await kim.savedChat();
   assert.equal((await owner.api("GET", "/files/" + id)).status, 404);
+});
+
+workflow("The same file in two tabs is two files, so taking one out leaves the other", async (home) => {
+  const owner = await home.furnish(), other = await home.person("Sam");
+  await other.signIn();
+  await other.newChatPage.waitFor();
+  await owner.goTo("New chat");
+  for (const tab of [owner, other]) {
+    await tab.button("Ask files").click();
+    await adding(tab).setInputFiles([boiler]);
+    await goes(tab, "Boiler.txt");
+  }
+  await owner.button("Take out Boiler.txt").click();
+  await goes(owner);
+  await other.send("What is the boiler code?");
+  await other.page.getByLabel("Sources").waitFor();
+  assert.ok(home.provider.requests.at(-1).includes("The boiler code is 4417."));
+
+  // Deleting that chat leaves a file that was added again since.
+  await owner.button("Ask files").click();
+  await adding(owner).setInputFiles([boiler]);
+  await goes(owner, "Boiler.txt");
+  await other.page.getByLabel("Chat options").click();
+  await other.pressTwice("Delete", "Delete for good?");
+  await other.newChatPage.waitFor();
+  await owner.send("Which boiler code is it?");
+  await owner.page.getByLabel("Sources").waitFor();
+  assert.ok(home.provider.requests.at(-1).includes("The boiler code is 4417."));
 });
 
 workflow("Files above Send fit a small phone, in light and dark", async (home) => {
