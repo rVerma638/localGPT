@@ -37,11 +37,15 @@ actor ReplyCenter {
     private var accepted: [(person: UUID, id: String, chat: UUID)] = []
     private static let acceptedLimit = 500
 
+    /// Runs something while no question can be accepted.
+    func alone<T: Sendable>(_ body: @Sendable () throws -> T) rethrows -> T { try body() }
+
     func isRunning(_ chat: UUID) -> Bool { running[chat] != nil }
 
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
-    /// `chosen` replaces the files of a chat that exists already, once the question is accepted.
+    /// `chosen` replaces the files of a chat that exists already, once the question is accepted. `afterwards` runs then.
     func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, choosing chosen: [UUID]? = nil,
+               afterwards: @Sendable () -> Void = {},
                remembering memory: @Sendable () throws -> String = { "" }, client: ProviderClient,
                model: ProviderModel, instructions: String,
                bill: ReplyBill, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
@@ -66,6 +70,7 @@ actor ReplyCenter {
             throw error
         }
         accept(id, person: person, chat: chat.id)
+        afterwards()
         running[chat.id] = Running(person: person, reply: reply, store: store, booking: (booking.entry, bill))
         running[chat.id]?.task = Task { [request] in
             if let refusal = bill.refusal() {

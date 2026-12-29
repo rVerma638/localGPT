@@ -551,7 +551,7 @@ public final class HomeServer: Sendable {
             let used = try chats.usedFiles(in: chat.id)
             try chats.delete(chat.id)
             // The chat is gone either way. What is left of its files goes with the next chance.
-            try? self.store.clearChatFiles(of: account, used)
+            await self.replies.alone { try? self.store.clearChatFiles(of: account, used) }
             return Response(status: .noContent)
         }
 
@@ -582,8 +582,6 @@ public final class HomeServer: Sendable {
             let changed = form.files?.filter { listed.insert($0).inserted }
             let before = Set(chat?.files ?? [])
             if let changed { chat?.files = changed }
-            // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
-            defer { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } }
             let project = chat == nil ? form.project : chat?.project
             if let project { try self.store.checkMember(account.id, of: project) }
             if let chat { try self.checkSources(of: chat, in: chats, for: account) }
@@ -614,6 +612,8 @@ public final class HomeServer: Sendable {
                 return try Self.json(try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), choosing: chat == nil ? nil : changed,
+                    // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
+                    afterwards: { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } },
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id, project: project),
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) }))

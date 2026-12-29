@@ -401,7 +401,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **A chat's files can change.** `files` in a question replaces the chat's list from that question on, in the same step that saves the question. A refused question changes nothing. Without `files` the chat keeps its list.
 - **Earlier answers stay.** Taking a file out doesn't take back what was said about it, and the conversation so far still goes along with later questions. So the rule of [ADR 018](#adr-018--knowledge-in-home) holds for every file that the chat lists or an answer in it was given as a source: if one was removed, or is no longer this person's to use, the chat can be read but not continued. Leaving that file out doesn't change this.
 - **A file goes with its last chat.** It stays while a chat lists it or an answer cites it, also in a chat of a project that the person is out of now. One that was never sent goes when the page takes it out. Otherwise it goes the next time the person adds a file or deletes a chat, once it is a day old.
-- **The same file twice is saved once,** under the name it had first.
+- **The same file twice is two files.** Each can be in a question that isn't sent yet, for example in two tabs, so taking one out or deleting its chat leaves the other. Clean-up runs where questions are accepted, so it can't remove a file whose question is just being sent.
 - **Backups include these files.** Limits and file types are those of Files and facts, and count separately. No database version changes.
 
 | Request | What it does |

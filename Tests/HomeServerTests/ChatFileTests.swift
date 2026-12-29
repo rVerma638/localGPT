@@ -1,5 +1,7 @@
 import ChatCore
 import Foundation
+import HummingbirdTesting
+import NIOCore
 import XCTest
 @testable import HomeServer
 
@@ -25,6 +27,18 @@ final class ChatFileTests: HomeTestCase {
         let reply = try await browser.finishedReply(in: id)
         XCTAssertEqual(reply["state"] as? String, "done")
         return id
+    }
+
+    /// The chat, or nil if the question was refused because a file is gone.
+    private func trySending(_ browser: Browser, _ form: [String: Any]) async throws -> String? {
+        let response = try await browser.client.execute(uri: "/api/messages", method: .post, headers: [
+            .authorization: "Bearer " + (browser.session ?? ""), .origin: "http://localhost", .contentType: "application/json"
+        ], body: ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: form))) { $0 }
+        guard response.status == .ok else {
+            XCTAssertEqual(response.status, .notFound)
+            return nil
+        }
+        return (try JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: Any])?["id"] as? String
     }
 
     private func titles(_ browser: Browser, _ chat: String) async throws -> [String] {
@@ -151,11 +165,58 @@ final class ChatFileTests: HomeTestCase {
         }
     }
 
-    /// The same file in two chats is saved once, and stays until both are gone.
+    /// Two tabs hold the same file in questions that aren't sent yet. What one does must not reach the other.
+    func testTheSameFileInTwoDraftsIsTwoFiles() async throws {
+        try await withHome { owner, server, fake, provider in
+            for content in [self.gate, Data(String(repeating: "The gate opens with the wombat key.\n", count: 40_000).utf8)] {
+                let first = try await self.attach(owner, "Gate.txt", content), second = try await self.attach(owner, "Copy.txt", content)
+                XCTAssertNotEqual(first, second)
+                try await owner.call(.delete, "/api/chat-files/\(first)", expect: 204)
+                let chat = try await self.ask(owner, provider, "Which wombat key?", files: [second])
+                let sent = await fake.requests, names = try await self.titles(owner, chat)
+                XCTAssertTrue(sent.last?.contains("The gate opens") == true)
+                XCTAssertEqual(names, ["Copy.txt"], "under the name it was added with")
+                try await owner.call(.delete, "/api/chats/\(chat)", expect: 204)
+            }
+            XCTAssertEqual(try self.left(server), [])
+        }
+    }
+
+    func testDeletingAChatLeavesTheSameFileInADraft() async throws {
+        try await withHome { owner, server, _, provider in
+            let old = try await self.attach(owner, "Gate.txt", self.gate), chat = try await self.ask(owner, provider, "Which wombat key?", files: [old])
+            let again = try await self.attach(owner, "Gate.txt", self.gate)
+            try await owner.call(.delete, "/api/chats/\(chat)", expect: 204)
+            try await owner.call(.get, "/api/files/\(old)", expect: 404)
+            let next = try await self.ask(owner, provider, "Which wombat key?", files: [again]), names = try await self.titles(owner, next)
+            XCTAssertEqual(names, ["Gate.txt"])
+        }
+    }
+
+    /// A file that waited long is cleared away while its question is sent. Either the question goes and the file stays, or neither.
+    func testAFileIsNeverClearedFromUnderItsQuestion() async throws {
+        try await withHome { owner, server, _, provider in
+            let sam = try XCTUnwrap(try server.store.account(named: "Sam")).account
+            for turn in 0..<20 {
+                let file = try server.store.addChatFile(try FileImport.content(title: "Old.txt", bytes: self.gate), for: sam, now: Date(timeIntervalSinceNow: -HomeStore.unsentLifetime * 2))
+                async let cleared: Void = {
+                    try await Task.sleep(for: .milliseconds(turn % 5))
+                    try await server.replies.alone { try server.store.clearChatFiles(of: sam) }
+                }()
+                let chat = try await self.trySending(owner, ["provider": provider, "model": "small", "text": "Which wombat key?", "files": [file.id.uuidString]])
+                try await cleared
+                XCTAssertEqual(try server.store.chatFiles(of: sam.id)?.entries().contains { $0.id == file.id }, chat != nil)
+                guard let chat else { continue }
+                _ = try await owner.finishedReply(in: chat)
+                try await owner.call(.delete, "/api/chats/\(chat)", expect: 204)
+            }
+        }
+    }
+
+    /// Two chats can also list one file, when a question is asked again in a new chat. It stays until both are gone.
     func testTwoChatsShareAFile() async throws {
         try await withHome { owner, server, _, provider in
-            let first = try await self.attach(owner, "Gate.txt", self.gate), second = try await self.attach(owner, "Copy.txt", self.gate)
-            XCTAssertEqual(first, second)
+            let first = try await self.attach(owner, "Gate.txt", self.gate)
             let one = try await self.ask(owner, provider, "Which wombat key?", files: [first]), two = try await self.ask(owner, provider, "Which wombat key?", files: [first])
             try await owner.call(.delete, "/api/chats/\(one)", expect: 204)
             XCTAssertEqual(try self.left(server), ["Gate.txt"])
