@@ -73,7 +73,7 @@ localGPT Home is a separate app for a household. It runs a small server on this 
 1. It turns Home off and copies its data to `~/Library/Application Support/localGPT Home copies`.
 2. It tries the upgrade on another copy and compares every saved row. If one was changed or lost, it stops and installs nothing. A reply that was cut off is marked as failed, as always after a restart.
 
-The app is replaced only after that. If the script is interrupted, it puts the earlier app back, at once or the next time you run it. It refuses to start while a backup is being restored, or if the data folder is or holds a link to another place.
+The app is replaced only after that. If the script is interrupted, run it again. It puts the earlier app back or finishes, and keeps anything it has to replace in the copies folder. It refuses to start while a backup is being restored, or if the data folder is or holds a link to another place.
 
 An upgrade of the data can't be undone, so earlier builds refuse to open it afterwards. `bash scripts/install-home.sh --back` returns to the app and data from before the last update, and keeps the newer ones beside the copies. The copies open only with the key in this Mac's login Keychain, so they don't replace a backup.
 

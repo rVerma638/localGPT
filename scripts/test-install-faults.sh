@@ -63,7 +63,8 @@ settled() { # Nothing half done is left
     for item in "$applications/localGPT Home.app" "$data"; do
         [[ -z "$(find "$(dirname "$item")" -maxdepth 1 -name "$(basename "$item").*.*")" ]] || wrong "$1: something was left beside $item"
     done
-    [[ ! -e "$copies/swapping" ]] || wrong "$1: a swap was left open"
+    # Only a finished one may wait for the next run, which opens Home.
+    [[ ! -e "$copies/swapping" ]] || [[ "$(sed -n 2p "$copies/swapping")" == "done" && "${2:-}" != "end" ]] || wrong "$1: a swap was left open"
 }
 
 tried=0
@@ -92,8 +93,15 @@ for from in installed built; do for what in install back; do for how in fail kil
         grep -rqsx old "$root/mac/home" || wrong "$case: the older data is gone"
         # The next run puts things right by itself and gets to the end.
         if [[ "$what" == back && ! -e "$copies/last" ]]; then [[ "$(now)" == old/old ]] || wrong "$case: no way back is left"; continue; fi
+        # Without a journal, the new app counts as opened. That is the moment between removing the journal and opening it.
+        opened=no; if [[ ! -e "$copies/swapping" && "$(version "$applications/localGPT Home.app")" == new ]]; then opened=yes; fi
         install $option || wrong "$case: the next run failed"
-        settled "$case, next run"
+        settled "$case, next run" end
+        # The next install keeps the pair from before the interrupted one, or saves the same again.
+        if [[ "$what" == install && "$opened" == no ]]; then
+            kept="$(cat "$copies/last")"
+            [[ "$(cat "$kept/data/home.v1.db")" == old && "$(version "$kept/localGPT Home.app")" == old ]] || wrong "$case, next run: the way back leads elsewhere"
+        fi
         if [[ "$what" == back ]]; then [[ "$(now)" == old/old ]] || wrong "$case, next run: $(now)"; else [[ "$(now)" == new/new ]] || wrong "$case, next run: $(now)"; fi
     done
 done; done; done
@@ -141,13 +149,58 @@ for how in fail kill interrupt; do for option in "" --back; do for step in $(seq
 done; done; done
 # A journal that this script didn't write
 token=0123456789abcdef0123456789abcdef
-for text in "" "x" "$token|moving" "$token|moving|yes:$root/outside" "$token|moving|yes:$data/../other" "../../x|moving|yes:$data" "$token|other|yes:$data" "$token|done|yes:$data|yes:$data|yes:$data"; do
-    prepare installed; siblings make; mkdir "$copies"
-    printf '%s\n' "$text" | tr '|' '\n' > "$copies/swapping"
+app="$applications/localGPT Home.app"
+for text in "" "x" "$token|moving|end" "$token|moving|no:$data|end" "$token|moving|yes:$data|end" "$token|moving|no:$data" "$token|moving|no:$data|" \
+    "$token|moving|yes:$app" "$token|moving|yes:$app|no:$data" "$token|moving|yes:$app|yes:$app|end" "$token|moving|no:$data|no:$app|end" "$token|moving|no:$data|no:$data|end" \
+    "$token|moving|yes:$app|yes:$data|yes:$data|end" "$token|moving|yes:$root/outside|end" "$token|moving|yes:$app|yes:$data/../other|end" \
+    "../../x|moving|yes:$app|end" "$token|other|yes:$app|end" "$token|done|yes:$app|end|end" "$token|moving|yes:$app|end|x"; do for ending in '\n' ''; do
+    if [[ -z "$ending" && "$text" == "" ]]; then continue; fi
+    prepare installed; siblings make; mkdir "$copies"; echo "old, live" > "$data/home.v1.db"
+    { printf '%s' "$text" | tr '|' '\n'; printf "$ending"; } > "$copies/swapping"
     for option in "" --back; do refused "isn't a list that this script wrote" $option; siblings check "the journal \"$text\""; done
-    [[ -e "$copies/swapping" ]] || wrong "the journal \"$text\" is gone"
-done
+    [[ -e "$copies/swapping" && "$(cat "$data/home.v1.db")" == "old, live" ]] || wrong "the journal \"$text\" changed something"
+done; done
+# A whole last line without its line break is cut off too.
+prepare installed; mkdir "$copies"; printf '%s\nmoving\nno:%s\nend' "$token" "$app" > "$copies/swapping"; refused "isn't a list that this script wrote" --back
+# One in the right form, but false: what is in place is kept.
+for text in "no:$app" "yes:$app" "no:$app|no:$data" "yes:$app|no:$data" "no:$app|yes:$data" "yes:$app|yes:$data"; do for option in "" --back; do
+    prepare installed; mkdir "$copies"; echo "old, live" > "$data/home.v1.db"
+    printf '%s\nmoving\n%s\nend\n' "$token" "$text" | tr '|' '\n' > "$copies/swapping"
+    install $option || true
+    grep -rqsx "old, live" "$root/mac/home" || wrong "the false journal \"$text\" lost the live data"
+    find "$root/mac" -name version -exec cat {} + | grep -qx old || wrong "the false journal \"$text\" lost the live app"
+done; done
 echo "Left alone what it didn't make."
+
+# Killed at every step, and then someone opens whatever app is in Applications and uses it before the next run.
+used=0
+for option in "" --back; do for next in "" --back; do for step in $(seq 200); do
+    prepare installed
+    if [[ -n "$option" ]]; then install; echo "new, later" > "$data/home.v1.db"; fi
+    FAIL_AT=$step HOW=kill install $option || true
+    if (( $(cat "$root/count") < step )); then break; fi
+    # Between two moves there is no app to open.
+    added=no
+    if [[ -d "$app" ]]; then
+        added=yes
+        HOME="$root/mac/home" "$root/bin/open" "$app"
+        [[ ! -e "$root/mac/home/refused" ]] || wrong "$option at $step: an app that can't use the data was in place"
+        echo "$(version "$app"), live" > "$data/home.v1.db"
+        used=$((used + 1))
+    fi
+    status=0; install $next || status=$?
+    case="${option:-install} killed at $step, Home used, then ${next:-install}"
+    if (( status != 0 )); then grep -q "no earlier version" "$root/log" || wrong "$case"; fi
+    settled "$case" end
+    [[ "$(now)" == old/old || "$(now)" == new/new ]] || wrong "$case: $(now)"
+    if [[ "$added" == yes ]]; then grep -rqs ", live" "$root/mac/home" || wrong "$case: what was added is gone"; fi
+    if [[ -n "$option" ]]; then grep -rqsx "new, later" "$root/mac/home" || grep -rqsx "new, live" "$root/mac/home" || wrong "$case: the newer data is gone"; fi
+    if [[ -e "$copies/last" ]]; then
+        kept="$(cat "$copies/last")"
+        [[ "$(version "$kept/localGPT Home.app")" == "$(cut -d, -f1 "$kept/data/home.v1.db")" ]] || wrong "$case: the way back isn't a pair"
+    fi
+done; done; done
+echo "Kept what was added in Home after a kill, at $used points."
 
 prepare installed
 if SILENT=1 install; then wrong "an app that doesn't answer was reported as working"; fi
