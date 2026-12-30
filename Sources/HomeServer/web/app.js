@@ -1626,13 +1626,13 @@ const openDigests = () => openPage("digests", "Digests", async () => {
   const timer = setInterval(async () => {
     if (turn !== opening) { clearInterval(timer); return; }
     // An open form or a waiting question stays as it is.
-    if (asking || document.hidden || digests.querySelector("form") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
+    if (asking || document.hidden || digests.querySelector("form") || schedules.querySelector(".panel") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
     asking = true;
     const before = changes, next = await api("GET", "/digests").catch(() => null);
     await readNews().catch(() => {});
     if (turn === opening) await questions.refresh();
     asking = false;
-    if (next && before === changes && turn === opening && !digests.querySelector("form")) { view = next; draw(); }
+    if (next && before === changes && turn === opening && !digests.querySelector("form") && !schedules.querySelector(".panel")) { view = next; draw(); }
   }, 5000);
   const part = (title, ...content) => h("section", { className: "section" }, h("h2", {}, title), ...content);
   return [h("p", { className: "quiet" }, "A digest picks out the open checklist items in your texts, or their first lines. It’s made on the home Mac and sends nothing to a provider. Only you see yours."), news,
@@ -1951,11 +1951,32 @@ const stateName = { active: "", paused: "Paused after moving to this Mac", stopp
 function scheduleRow(schedule, take) {
   const problem = rowProblem();
   const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })), active ? "Schedule started." : "Schedule stopped.");
-  const again = ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
+  const theirs = schedule.awaitsHandoff, asking = h("div", {});
+  const over = theirs && state.account.role === "owner" && h("button", { type: "button", onclick: () => {
+    asking.replaceChildren(takeOverPanel(schedule, take, () => { asking.replaceChildren(); over.focus(); }));
+    asking.querySelector("h3").focus();
+  } }, "Take over…");
+  const again = !theirs && ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
   return h("li", { "data-row": schedule.id }, h("div", { className: "head" },
-    h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
-    h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"),
-      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem);
+    h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (theirs ? "Paused here. localGPT.app may still run it" : schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
+    h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"), over,
+      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem, asking);
+}
+
+/// The app's schedule ends for good, so this says so and asks for a yes of its own.
+function takeOverPanel(schedule, take, close) {
+  const problem = rowProblem();
+  const yes = h("button", { type: "button", className: "main", onclick: () => run(yes, problem, async () => {
+    const next = await api("POST", "/migration/schedules/" + schedule.id, {}), mine = next.schedules.find(({ id }) => id === schedule.id);
+    take(next);
+    tell(mine?.next ? `Home runs it now. Next: ${moment(mine.next, mine.timing.zone)}.` : "localGPT.app doesn’t run it any more. No run is left in Home either.");
+  }) }, "Stop it there, run it here");
+  return h("div", { className: "panel", role: "group", "aria-label": `Take over ${schedule.name}`, onkeydown: (event) => { if (event.key === "Escape") close(); } },
+    h("h3", { tabIndex: -1 }, "Take it over from localGPT.app?"),
+    h("ul", { className: "lines" }, h("li", {}, "localGPT.app stops this schedule for good. It can’t be started again there."),
+      h("li", {}, "Home goes on after the last run there, so no time runs twice. Home must be on then."),
+      h("li", {}, "If Home can’t tell whether localGPT.app still runs it, nothing changes, and it stays paused here.")),
+    problem, h("div", { className: "row" }, yes, h("button", { type: "button", onclick: close }, "Cancel")));
 }
 
 function digestRow(digest, files, take) {
@@ -2916,8 +2937,47 @@ const openUsage = () => openPage("usage", "Usage and activity", async () => {
   return [h("p", { className: "quiet" }, `Since ${new Date(view.month).toLocaleDateString(undefined, { day: "numeric", month: "long" })}. Providers charge by the token, and 1,000 tokens are about 750 English words. This page shows amounts, never messages.`),
     people, prices, h("section", { className: "section" }, h("h2", {}, "Activity"),
       h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
-        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))))))];
+        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })))))),
+    state.account.role === "owner" && h("section", { className: "section" }, h("h2", {}, "Something not working?"),
+      h("p", { className: "quiet" }, "A health report says how this home is doing, without anything private. You read it first, and then you can save it for someone who helps you."),
+      h("div", { className: "row" }, h("button", { type: "button", onclick: () => openHealth() }, "Make a health report")))].filter(Boolean);
 });
+
+/// How the home is doing, for the owner. The server made the words, and the file gets exactly the ones on the page.
+const openHealth = () => openPage("usage", "Health report", async () => {
+  const problem = rowProblem(), glance = h("ul", { className: "files" }), words = h("pre", { className: "report", tabIndex: 0, role: "group", "aria-label": "The whole report" }), made = h("p", { className: "quiet", role: "status" });
+  const read = async () => {
+    const { report, text } = await api("GET", "/diagnostics");
+    glance.replaceChildren(...glanceLines(report).map(([name, fine, what]) => h("li", {}, h("strong", {}, name), " ", h("span", { className: "badge " + (fine ? "good" : "bad") }, fine ? "Fine" : "Needs a look"), h("small", {}, what))));
+    words.textContent = text;
+    made.textContent = `Made ${new Date(report.made).toLocaleString(undefined, { dateStyle: "long", timeStyle: "medium" })}. It doesn’t change by itself.`;
+  };
+  await read();
+  const save = h("button", { type: "button", className: "main", onclick: () => {
+    saveFile(new Blob([words.textContent], { type: "text/plain" }), `localGPT Home health ${new Date().toLocaleDateString("sv")}.txt`);
+    tell("Saved as a file on this device. Home sent it to nobody.");
+  } }, "Save this report");
+  const again = h("button", { type: "button", onclick: () => run(again, problem, read, "The report is new.") }, "Make a new one");
+  return [h("p", { className: "quiet" }, "It holds numbers, dates and fixed words only. No names, chats, files, addresses or keys. Home sends it nowhere, and making it contacts no provider."),
+    h("section", { className: "section" }, h("h2", {}, "At a glance"), glance),
+    h("section", { className: "section" }, h("h2", {}, "The whole report"), h("p", { className: "quiet" }, "Read it before you pass it on. The file has exactly these words."), words, made, problem, h("div", { className: "row" }, save, again))];
+});
+
+const backupAge = { never: "No backup has been downloaded yet", recent: "Downloaded within the last week", aging: "The last one is more than a week old", old: "The last one is more than a month old" };
+const lookState = { working: "Home looks for due digests as it should", notStarted: "Home hasn’t looked for due digests yet", failing: "Home’s last look for due digests failed", stalled: "Home stopped looking for due digests" };
+const providerTrouble = { key: "turned its key down", billing: "wants its billing looked at", limit: "is limiting requests", unavailable: "wasn’t available", connection: "couldn’t be reached" };
+
+/// What the owner may want to act on, as a name, whether it's fine, and a sentence. It says less than the report, never more.
+function glanceLines({ service, storage, providers, backup, scheduler }) {
+  const hours = Math.floor(service.runningMinutes / 60);
+  const ill = providers.map(({ problem }, index) => problem && `Provider ${index + 1} ${providerTrouble[problem] ?? "had a problem"} last time`).filter(Boolean);
+  const late = [scheduler.failed > 0 && `${count(scheduler.failed, "schedule")} stopped by a problem`, scheduler.overdue > 0 && `${scheduler.overdue} overdue`, scheduler.runsWithProblem > 0 && `${count(scheduler.runsWithProblem, "run")} with a problem in the last week`].filter(Boolean);
+  return [["Home", true, `Running for ${hours ? count(hours, "hour") : count(service.runningMinutes, "minute")}`],
+    ["Space on the Mac", storage.space === "enough", { enough: "Enough is free", low: "Less than 5 GB is free", unknown: "It couldn’t be read" }[storage.space]],
+    ["Providers", providers.length > 0 && !ill.length, ill.length ? ill.join(". ") : providers.length ? `${count(providers.length, "provider")}, no known problem` : "None is added yet"],
+    ["Backup", backup.freshness === "recent", backupAge[backup.freshness]],
+    ["Digests", ["working", "notStarted"].includes(scheduler.state) && !late.length, [lookState[scheduler.state], ...late].join(". ")]];
+}
 
 /// Prices that an admin read somewhere and typed in. Home has none of its own. `changed` brings the estimates up to date.
 function priceSection(providers, rates, usage, changed) {
@@ -3187,7 +3247,7 @@ function moveSection() {
   } }, "Preview the move");
   return h("section", { className: "section" }, h("h2", {}, "Move from localGPT.app"),
     h("p", { className: "quiet" }, "See what would come to Home from localGPT.app on this Mac. Looking changes nothing here or there, and sends nothing to a provider."),
-    problem, h("div", { className: "row" }, show, cancel), result);
+    problem, h("div", { className: "row" }, show, cancel, h("button", { type: "button", onclick: () => openImport() }, "Choose what to bring over")), result);
 }
 
 function movePreview({ parts, unmatched, hasInstructions, problems }, close) {
@@ -3210,6 +3270,111 @@ function movePreview({ parts, unmatched, hasInstructions, problems }, close) {
       "Download a backup on this page before the move. Restored into a new Home, it brings everyone back to that moment.",
       "Or remove single chats, files and digests here. That doesn’t change localGPT.app."),
     h("div", { className: "row" }, h("button", { type: "button", onclick: close }, "Close preview")));
+}
+
+/// Copies what the owner chose from localGPT.app. Nothing is copied before the owner has read what it means.
+const openImport = () => openPage("backup", "Bring over from localGPT.app", async () => {
+  const [contents, backup] = await Promise.all([api("POST", "/migration/contents", {}), api("GET", "/backup")]);
+  const kinds = ["chats", "files", "facts", "digests"].filter((kind) => contents[kind].length);
+  if (!kinds.length && !contents.instructions) return [h("p", {}, "localGPT.app has nothing to bring over.")];
+  const chosen = Object.fromEntries(kinds.map((kind) => [kind, new Set(contents[kind].map(({ id }) => id))]));
+  const problem = rowProblem(), question = h("div", {}), page = h("div", {});
+
+  const group = (kind) => {
+    const picked = chosen[kind], title = h("summary", {}), all = h("button", { type: "button", onclick: () => {
+      const wanted = picked.size < contents[kind].length;
+      for (const box of boxes.querySelectorAll("input")) if (box.checked !== wanted) box.click();
+    } });
+    const draw = () => {
+      title.textContent = `${partNames[kind]}: ${picked.size} of ${contents[kind].length} chosen`;
+      all.textContent = picked.size < contents[kind].length ? "Choose all" : "Choose none";
+    };
+    const boxes = h("div", { className: "picks" }, contents[kind].map(({ id, title }) => h("label", { className: "check" },
+      h("input", { type: "checkbox", checked: true, onchange: (event) => { if (event.target.checked) picked.add(id); else picked.delete(id); draw(); } }), title || "Without a title")));
+    draw();
+    return h("details", { className: "group", "data-kind": kind }, title, h("div", { className: "row" }, all), boxes);
+  };
+  const extra = (label, checked, about) => {
+    const box = h("input", { type: "checkbox", checked });
+    return { box, node: h("div", { className: "group" }, h("label", { className: "check" }, box, label), h("div", { className: "quiet" }, about)) };
+  };
+  const schedules = extra("Schedules of the chosen digests, with their results", true, "Schedules arrive paused, so nothing runs in both apps. You can take each one over later, under Digests.");
+  const instructions = extra("Shared instructions", false, ["They apply to everyone here and replace the ones this home has now:", h("blockquote", {}, contents.instructions)]);
+
+  const next = h("button", { type: "submit", className: "main" }, "Bring over…");
+  const form = h("form", { oninput: () => question.replaceChildren(), onsubmit: (event) => {
+    event.preventDefault();
+    run(next, problem, async () => {
+      const choice = { ...Object.fromEntries(["chats", "files", "facts", "digests"].map((kind) => [kind, [...chosen[kind] ?? []]])),
+        schedules: schedules.box.checked, instructions: Boolean(contents.instructions) && instructions.box.checked };
+      if (!kinds.some((kind) => chosen[kind].size) && !choice.instructions) throw new Error("Choose something to bring over.");
+      question.replaceChildren(ask(choice));
+      question.querySelector("h3").focus();
+    });
+  } }, h("fieldset", { "aria-label": "What to bring over" }, kinds.map(group), kinds.includes("digests") && schedules.node, contents.instructions && instructions.node),
+  problem, h("div", { className: "row" }, next));
+
+  const ask = (choice) => {
+    const trouble = rowProblem(), some = kinds.filter((kind) => choice[kind].length);
+    const cancel = h("button", { type: "button", onclick: () => { question.replaceChildren(); next.focus(); } }, "Cancel");
+    const yes = h("button", { type: "button", className: "main", "data-busy": "Bringing it over…", onclick: () => run(yes, trouble, async () => {
+      const choices = form.querySelector("fieldset");
+      choices.disabled = next.disabled = cancel.disabled = true;
+      try {
+        const result = await api("POST", "/migration/import", choice);
+        const [digests, chats] = await Promise.all([api("GET", "/digests"), api("GET", "/chats")].map((answer) => answer.catch(() => null)));
+        if (!state.account) return;
+        // The new chats belong in the list, whichever page is open by now.
+        state.chats = [...state.chats, ...(chats ?? []).filter((chat) => !state.chats.some(({ id }) => id === chat.id))];
+        drawList(openNow());
+        if (!page.isConnected) { tell("What you chose from localGPT.app is here now."); return; }
+        page.replaceChildren(importResult(result, digests?.schedules.filter((schedule) => schedule.awaitsHandoff).length ?? 0));
+        page.querySelector("h2").focus();
+      } catch (error) {
+        // It’s saved in parts, so some of it can be here after a failure.
+        if (!error.status || error.status >= 500) throw new Error(error.message + " Some of it may be here already. Bring it over again to complete it. Nothing is added twice.");
+        throw error;
+      } finally { choices.disabled = next.disabled = cancel.disabled = false; }
+    }) }, "Bring these over");
+    const linked = (choice.chats.length || choice.digests.length) && ["files", "facts"].some((kind) => kinds.includes(kind) && choice[kind].length < contents[kind].length);
+    return h("div", { className: "panel", role: "group", "aria-label": "Bring these over", onkeydown: (event) => { if (event.key === "Escape" && !cancel.disabled) cancel.click(); } },
+      h("h3", { tabIndex: -1 }, "Copy this into your account?"),
+      h("p", {}, [...some.map((kind) => count(choice[kind].length, partNames[kind].slice(0, -1).toLowerCase())), choice.instructions && "the shared instructions"].filter(Boolean).join(", ") + "."),
+      h("ul", { className: "lines" }, [
+        some.length && `They go to your own account, ${state.account.name}. No one else sees them.`,
+        linked && "Files and facts that a chosen chat or digest uses come along, even if they aren’t chosen.",
+        choice.digests.length && choice.schedules && "The digests bring their schedules, paused, and their results.",
+        choice.instructions && "Everyone’s chats use the shared instructions from localGPT.app from then on.",
+        "What is here already stays as it is and isn’t added twice. Something you removed here comes back if it’s chosen.",
+        "This can’t be undone in one step. " + (backup.last ? `Your last backup is from ${new Date(backup.last).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : "No backup has been downloaded yet."),
+      ].filter(Boolean).map((line) => h("li", {}, line))),
+      trouble, h("div", { className: "row" }, yes, cancel));
+  };
+
+  page.replaceChildren(h("section", { className: "section" }, h("h2", {}, "1. Backup first"),
+    h("p", {}, "A backup is the only way to bring everyone back to how it is now. " + (backup.last ? "Last downloaded " + new Date(backup.last).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) + "." : "No backup has been downloaded yet.")),
+    h("div", { className: "row" }, h("button", { type: "button", onclick: () => openBackup() }, "Go to Backup"))),
+  h("section", { className: "section" }, h("h2", {}, "2. Choose what to bring over"),
+    h("p", { className: "quiet" }, "localGPT.app keeps everything. Home only copies, and sends nothing to a provider. Provider keys never come along."), form, question));
+  return [page];
+});
+
+function importResult({ parts, unmatched, instructions }, waiting) {
+  const shown = parts.filter(({ chosen }) => chosen), left = shown.some((part) => part.left);
+  const cell = (value) => h("td", { className: "right" }, value.toLocaleString());
+  const notes = [
+    left && "There was no room for some digests, schedules or results. Home leaves out older ones first. They are still in localGPT.app.",
+    unmatched > 0 && `${count(unmatched, "chat")} can be read but not continued, because Home has no provider for ${unmatched === 1 ? "it" : "them"}. After adding OpenAI or NVIDIA in Providers and models, bring the chats over again. Chats with the offline demo stay as they are.`,
+    waiting > 0 && `${count(waiting, "schedule")} ${waiting === 1 ? "is" : "are"} paused here, because localGPT.app may still run ${waiting === 1 ? "it" : "them"}. Under Digests you can take ${waiting === 1 ? "it" : "each one"} over.`,
+    instructions && "Everyone’s chats use the shared instructions from localGPT.app now.",
+    "localGPT.app still has everything.",
+  ].filter(Boolean);
+  return h("section", { className: "section" }, h("h2", { tabIndex: -1 }, parts.some(({ added }) => added) || instructions ? "Brought over" : "Everything was here already"),
+    shown.length > 0 && h("div", { className: "counts" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "What"), ["Chosen", "Added", "Here already", left && "No room"].filter(Boolean).map((title) => h("th", { scope: "col", className: "right" }, title)))),
+      h("tbody", {}, shown.map((part) => h("tr", {}, h("th", { scope: "row" }, partNames[part.kind]), cell(part.chosen), cell(part.added), cell(part.present), left && cell(part.left)))))),
+    h("ul", { className: "lines" }, notes.map((note) => h("li", {}, note))),
+    h("div", { className: "row" }, waiting > 0 && h("button", { type: "button", onclick: () => openDigests() }, "Go to Digests"), h("button", { type: "button", onclick: () => openImport() }, "Choose again")));
 }
 
 const openYou = () => openPage("you", "Your account", async () => {
