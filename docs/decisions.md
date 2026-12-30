@@ -428,6 +428,18 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
 
+## ADR 050 · Installing and updating Home
+
+**30 December 2026 · Pending the owner's Mac.** Updates are one-way for the data, and an app opened from the build folder upgraded it at once.
+
+- **One script.** `scripts/install-home.sh` builds, turns Home off, copies the data, tries the upgrade and only then puts the app in Applications. Until then the earlier app and data stay as they are.
+- **A rehearsal.** The new app, started with `--rehearse`, copies the copy, upgrades that and opens every person's chats and files, which otherwise happens only when they are used. It checks each database and compares a digest of every row, in the columns it had. Two differences are allowed: files of projects that were already deleted, and replies that were cut off, which become failed. It doesn't compare the search index, which is made from the passages.
+- **Replaced as a pair.** Replacements are copied beside the app and the data and compared before either moves. They get names with a random part, and a journal records those names before anything is made. The script moves only what a journal in the exact form it writes names, and refuses any other. A failure, an interruption or a power cut is undone, at once or by the next run, or finished if the whole pair was already in place. Someone may have used Home in between, so whatever stands at a real place is moved to the copies folder, never deleted. `scripts/test-install-faults.sh` stops the script at every command that changes a file.
+- **A way back.** `--back` returns to the earlier app and data, and can be repeated until Home has answered. What was added since is moved to the copies folder, not merged. The owner removes old copies by hand.
+- **Refused.** A home whose restore isn't finished, one without an accounts file, and any link in the data, which could lead a change outside the copy.
+- **Not a backup.** The copies need the key in this Mac's Keychain.
+- **Signing.** The app is signed without a certificate, so macOS can ask for the Keychain again after each update.
+
 ## ADR 049 · Files in one chat
 
 **28 December 2026 · [#31](https://github.com/rVerma638/localGPT/issues/31), on a branch, pending checks on the owner's Mac.** Until now a chat could ask only about files from Files and facts, chosen before its first question.

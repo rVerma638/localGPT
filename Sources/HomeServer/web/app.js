@@ -856,7 +856,8 @@ const newMark = () => h("span", { className: "badge new", hidden: !state.news?.l
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
-  main.replaceChildren(heading(title, detail, actions), ...content);
+  // The browser would write out a missing part as the word "null".
+  main.replaceChildren(heading(title, detail, actions), ...content.filter(Boolean));
 }
 
 function heading(title, detail, actions) {
