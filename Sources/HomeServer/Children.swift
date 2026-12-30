@@ -57,6 +57,10 @@ struct ChildRules: Codable, Equatable {
     var voice = ChildVoice.simple
     /// Whether parents are told when the child seems to need help.
     var alerts = true
+    /// The one that filled in the values last. They may have been changed since.
+    var preset: ChildPreset?
+    /// A suggested one that a parent turned down, so it isn't suggested again.
+    var keptFrom: ChildPreset?
     var help = ChildHelp()
 
     init() {}
@@ -74,6 +78,8 @@ struct ChildRules: Codable, Equatable {
         topics = try saved.decodeIfPresent([String: TopicLevel].self, forKey: .topics) ?? standard.topics
         voice = try saved.decodeIfPresent(ChildVoice.self, forKey: .voice) ?? standard.voice
         alerts = try saved.decodeIfPresent(Bool.self, forKey: .alerts) ?? standard.alerts
+        preset = try saved.decodeIfPresent(ChildPreset.self, forKey: .preset)
+        keptFrom = try saved.decodeIfPresent(ChildPreset.self, forKey: .keptFrom)
         help = try saved.decodeIfPresent(ChildHelp.self, forKey: .help) ?? standard.help
     }
 }
