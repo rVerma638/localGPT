@@ -2,6 +2,100 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 046 · The children's words and choices in one text file
+
+**27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts stay turned off in every app.
+
+The owner asked to change these without code. `Sources/HomeServer/children.md` is the version that ships. It holds the replies to the child, the notes to parents, the AI's instructions, the topics, the presets by age, the helplines to pick from, and what parents get for each kind of worry.
+
+- **A home's own version is saved encrypted with the home,** so it is in every backup. The same text is in `children.md` in Home's data folder, for editing in any text editor. Home looks at the file whenever a child's rules are used, so an edit counts from the next question, without a restart.
+- **The file isn't encrypted, and whoever uses that Mac account can change it.** It says so and asks for no names or family matters. An edit of the file is logged as "Someone at this Mac". If the file is deleted, Home writes it again.
+- **A mistake changes nothing.** Home keeps the last good version and names the line and the problem, on the page about each child and beside the text. Unknown headings and words count as mistakes, so a typing error isn't silently ignored.
+- **A part that is left out comes from the app,** so a later version can add parts. A home that never changed the text gets the app's new one with an update.
+- **What stays in the code:** the separate check, no answer when it fails, the form of the AI's sorting, the limits, and what a note may show. A hint and an alert about self-harm never show the message, and a worry about someone at home can't be set to an alert, whatever the file says.
+- **What stays a setting for each child:** hours, limits, topics, voice, helpline, emergency number, alerts, models, internet and pause. They differ between children. The file gives their starting values, and changing a preset there doesn't change a child who already has settings. A new topic counts for every child at once.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/children/guide` | parents | `{text, standard, fingerprint, file, problem: {line, message, text}}`. `text` is in use, `standard` came with the app, and `problem.text` is what the file holds |
+| `PUT /api/admin/children/guide` | parents | `{text, fingerprint}`. 400 names the line of a mistake. 409 means that the text or the file changed meanwhile |
+| `GET /api/admin/people/:id/rules` | parents | also `guideProblem` |
+
+Presets and topics are now names from the file. Nothing else in the addresses of ADR 043 and 044 changes, and the database version stays.
+
+## ADR 045 · Parents read a child's chats
+
+**27 December 2026 · the server part of [#56](https://github.com/rVerma638/localGPT/issues/56), on a branch.** Adds to ADR 040 to 044. Child accounts stay turned off in every app.
+
+- **The owner and admins can read, and only read.** They see a child's list of chats and each chat with its replies and the passages it cites. They can't change, delete or continue one, and it doesn't appear among their own.
+- **Only a child's account.** Everyone else's chats stay private, from the owner too.
+- **An adult's chats stay private when their account becomes a child's.** Otherwise an owner could read anyone's chats by changing a role for a moment. Only chats that started later can be read, and the list says how many were left out. An older chat that goes on afterwards stays private as well.
+- **The child's page says so.** It gets `parentsReadChats`, and the date when only later chats can be read.
+- **A held question and an alert with a question name their chat,** so a parent can see what came before. A hint to check in and an alert about self-harm don't.
+- **Reading isn't recorded** in the activity log, which only the owner and admins see.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/people/:id/chats` | parents | `{chats, older}`. `older` counts those that stay private |
+| `GET /api/admin/people/:id/chats/:chat` | parents | `{chat, messages}`, in the form that the child's own page gets |
+| `GET /api/admin/people/:id/questions` | parents | those with a `question` also have `chat` |
+| `GET /api/rules` | the child | also `parentsReadChats` and `parentsReadChatsSince` |
+
+The date is kept as a setting, so the database version stays.
+
+## ADR 044 · Starting presets by age
+
+**27 December 2026 · [#118](https://github.com/rVerma638/localGPT/issues/118), on a branch.** Adds to ADR 040 to 043. Child accounts stay turned off in every app. The values are working choices, and no expert has looked at them.
+
+| Preset | Ages | Hours | Questions and minutes a day | For a parent | Answered like anything else | Words |
+|---|---|---|---|---|---|---|
+| `little` | up to 6 | 7:00 to 19:00 | 20 and 30 | all topics | none | simple |
+| `young` | 7 to 9 | 7:00 to 20:00 | 30 and 60 | all but violence and scary news | none | simple |
+| `older` | 10 to 12 | 7:00 to 21:00 | 60 and 90 | sex and dating, dangerous ideas, strangers | none | older |
+| `teen` | 13 to 15 | 6:00 to 22:00 | 100 and 120 | sex and dating | bodies, scary news | teen |
+| `almostAdult` | 16 and older | 6:00 to 23:00 | no limits | none | bodies, scary news, violence | teen |
+
+Every other topic is answered with care.
+
+- **A way to fill in the rules, not a mode.** Each value can be changed afterwards. Models, internet, alerts, the helpline, deleting chats and a pause are never touched.
+- **Entering the birthday picks the first one,** as long as no parent has changed these values. Without a birthday a child starts like `young`.
+- **At the next age, Home only suggests.** A parent applies it or turns it down, and is asked again at the age after.
+- **The child sees neither the preset nor the birthday,** and neither is sent to a provider.
+
+`PATCH /api/admin/people/:id/rules` also takes `preset`, and `keptFrom` with the name of a suggestion to turn down. Other values in the same request win over the preset's. The answer adds `presets: [{name, ages, values}]` and `suggested`.
+
+## ADR 043 · Checking a child's question
+
+**27 December 2026 · [#118](https://github.com/rVerma638/localGPT/issues/118), on a branch.** Adds to ADR 040 to 042. Child accounts stay turned off in every app.
+
+- **A step of its own, before the answer.** Home asks the child's model to sort the question by topic, in a separate request. Home then decides from the parents' settings. The child's profile also becomes instructions for the AI, but a child can talk an AI around, so those don't hold a question back.
+- **One more short request for each question.** It goes to the same provider, so no other company sees anything. It carries the question and up to six earlier messages, without a name. Its tokens count toward the month, and it isn't counted as a question.
+- **No clear result, no answer.** If the check fails or its answer isn't exactly in the form asked for, the child is asked to try again or to ask a parent. A small model may fail often, and then parents need another one.
+- **Eight topics,** each `open`, `careful` or `parent`. Violence, and death or scary news, start as careful. The others start with a parent.
+- **The child sees the same kind line whatever the topic.** It says that Home let the parents know, because it did. The held question isn't sent with later ones.
+- **Parents** see the question, the topics and why. **Once** lets the child send exactly that question again in that chat, without another check. **Always** also makes its topics careful. **Keep** leaves it.
+- **Home is the family's, and the parents own it.** The owner decided that it isn't a child safety app. It doesn't judge what a child says, accuse anyone or report to anyone outside.
+- **A worry gets one kind, general reply** in Home's own words: talk to a grown-up you trust. It doesn't guess what happened or question the child, and it never says that the child is wrong or should keep it quiet. The AI isn't asked. Parents get an alert with the question, and can turn alerts off. A child who seems sad, afraid or bullied gets an answer from the AI. For bullying, parents get the same alert.
+- **A worry about someone at home gives parents only a hint:** "You may want to check in with your child." It has no question, topic, reason or way to the chat, because the AI's guess can be wrong and could cause harm. The child gets the same general reply.
+- **A child who seems sad gives the same hint,** so the hint alone doesn't show that something at home was mentioned. While one waits, no second one is added. `alertNote` tells parents in the settings that Home may suggest checking in and doesn't say why.
+- **Self-harm alerts parents, also when the same message is about someone at home** (the owner's decision). Such an alert says only that, and never shows the message, and no hint is added. That holds for every alert about self-harm, because leaving the message out only sometimes would give away that there was a remark about home.
+- **Helplines are off** until a parent picks one, from two suggestions or their own. `help.decided` stays false until a parent has answered, so the page asks when the account is set up. The line with the emergency number is a setting of its own, and starts on with 911.
+- **No child accounts before parents can read a child's chats** (#56), because some notes to parents don't say why. A test fails if an app offers them earlier.
+- **What Home can't promise.** Questions and checks go to an outside provider, which has its own rules. The answering AI may name a helpline by itself.
+- **Outside the hours, after the day's limit or during a pause** nothing is checked, so nobody notices a worry then. The child's page can show the help that the parents chose (#56).
+- **No filter catches everything.** The check sorts the question and not the answer, a model can be wrong, and it can be tricked. The instructions stay as a second guard.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/people/:id/questions` | parents | `[{id, kind, state, question, at, topics, why}]`, the newest first. `kind` is `held`, `alert`, `selfHarm` or `checkIn`. The last two have no `question` |
+| `PUT /api/admin/people/:id/questions/:question` | parents | `{decision}`: `once`, `always` or `keep` for a held question, `seen` for the others |
+| `PATCH /api/admin/people/:id/rules` | parents | also `topics: {name: level}` with only those that change, `voice` (`simple`, `older`, `teen`), `alerts`, `helpline: {name, contact}` or `{}` for none, and `emergency: {shown, number}`. The answer adds `topicTitles`, `helplines` and `alertNote`, and `rules.help` is `{emergency, line, decided}` |
+| `GET /api/admin/children` | parents | also `waiting`, the number nobody has looked at |
+| `GET /api/rules` | the child | also `alerts`, `allowed: [{id, chat, question}]`, and `emergency` and `helpline` where parents want them shown |
+| `POST /api/messages` | the child | also `allowed`, with the same `chat` and `text` |
+
+A reply has the new state `held` when Home spoke instead of the AI. Notices are kept as settings, up to 100 for each child, so the database version stays.
+
 ## ADR 042 · A child's hours, limits, pause and more time
 
 **27 December 2026 · [#54](https://github.com/rVerma638/localGPT/issues/54), on a branch.** Adds to ADR 040 and 041. Child accounts stay turned off in every app.
@@ -454,6 +548,18 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
 
+## ADR 050 · Installing and updating Home
+
+**30 December 2026 · Pending the owner's Mac.** Updates are one-way for the data, and an app opened from the build folder upgraded it at once.
+
+- **One script.** `scripts/install-home.sh` builds, turns Home off, copies the data, tries the upgrade and only then puts the app in Applications. Until then the earlier app and data stay as they are.
+- **A rehearsal.** The new app, started with `--rehearse`, copies the copy, upgrades that and opens every person's chats and files, which otherwise happens only when they are used. It checks each database and compares a digest of every row, in the columns it had. Two differences are allowed: files of projects that were already deleted, and replies that were cut off, which become failed. It doesn't compare the search index, which is made from the passages.
+- **Replaced as a pair.** Replacements are copied beside the app and the data and compared before either moves. They get names with a random part, and a journal records those names before anything is made. The script moves only what a journal in the exact form it writes names, and refuses any other. A failure, an interruption or a power cut is undone, at once or by the next run, or finished if the whole pair was already in place. Someone may have used Home in between, so whatever stands at a real place is moved to the copies folder, never deleted. `scripts/test-install-faults.sh` stops the script at every command that changes a file.
+- **A way back.** `--back` returns to the earlier app and data, and can be repeated until Home has answered. What was added since is moved to the copies folder, not merged. The owner removes old copies by hand.
+- **Refused.** A home whose restore isn't finished, one without an accounts file, and any link in the data, which could lead a change outside the copy.
+- **Not a backup.** The copies need the key in this Mac's Keychain.
+- **Signing.** The app is signed without a certificate, so macOS can ask for the Keychain again after each update.
+
 ## ADR 049 · Files in one chat
 
 **28 December 2026 · [#31](https://github.com/rVerma638/localGPT/issues/31), on a branch, pending checks on the owner's Mac.** Until now a chat could ask only about files from Files and facts, chosen before its first question.
@@ -465,6 +571,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **A file goes with its last chat.** It stays while a chat lists it or an answer cites it, also in a chat of a project that the person is out of now. One that was never sent goes when the page takes it out. Otherwise it goes the next time the person adds a file or deletes a chat, once it is a day old.
 - **The same file twice is two files.** Each can be in a question that isn't sent yet, for example in two tabs, so taking one out or deleting its chat leaves the other. Clean-up runs where questions are accepted, so it can't remove a file whose question is just being sent.
 - **Backups include these files.** Limits and file types are those of Files and facts, and count separately. No database version changes.
+- **The page names every file above Send,** in a new chat and in one that exists, with a button that takes it out. It says that nothing was sent when a file is added, which files the next question adds or leaves out, and that the conversation so far still goes along. Send waits while a file is being added. A choice that wasn't sent stays with its chat until the page is reloaded.
 
 | Request | What it does |
 |---|---|

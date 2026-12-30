@@ -10,7 +10,21 @@ enum Main {
         switch CommandLine.arguments.dropFirst().first {
         case BackgroundService.argument: BackgroundService.run()
         case "--background": BackgroundService.command(CommandLine.arguments.dropFirst(2).first)
+        case "--rehearse": rehearse(CommandLine.arguments.dropFirst(2).first)
         default: HomeApp.main()
+        }
+    }
+
+    /// Tries an upgrade on a copy of the data folder, for scripts/install-home.sh. The copy is only read.
+    private static func rehearse(_ folder: String?) -> Never {
+        do {
+            guard let folder else { throw VaultError.disk }
+            let found = try UpgradeRehearsal.run(on: URL(fileURLWithPath: folder, isDirectory: true), key: try HomeFiles.key(mayCreate: false))
+            print("The upgrade works on a copy of your data. People: \(found.people), chats: \(found.chats), messages: \(found.messages), files and facts: \(found.files).")
+            exit(0)
+        } catch {
+            FileHandle.standardError.write(Data("The upgrade didn’t work on a copy of your data: \(error.localizedDescription)\n".utf8))
+            exit(1)
         }
     }
 }
