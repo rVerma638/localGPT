@@ -118,6 +118,37 @@ Both answer like `GET /api/tasks`, whose runs now also have `outcome`, `retry`, 
 
 home.v1.db moves to version 14, one way.
 
+## ADR 038 · Handing schedules over
+
+**26 December 2026 · [#52](https://github.com/rVerma638/localGPT/issues/52), on a branch.** Adds to ADR 037. Like the import, it can't be started yet except by tests with invented data.
+
+- **One owner of a schedule at any time.** An imported schedule belongs to localGPT.app until the owner asks Home to take it over. Then the app is stopped first, and Home starts after that.
+- **The app's own rules do the stopping.** Whoever holds the file `control` decides, nothing is published once `stopped` exists, and a stopped schedule never starts again. Home writes that one empty file, and nothing else, in the app's folder.
+- **Home starts in one step,** right after the last slot the app has run. A slot that the app hadn't run yet can still run in Home within the hour.
+- **Cut off anywhere,** it is still the app's, or it is nobody's until the owner asks again. A slot can be missed that way, but not run twice.
+- **When in doubt, paused.** The app's worker holds a file open for as long as it lives, and only the real folder shows that. A copy of the folder, a worker that has ended or a missing file prove nothing, so Home changes nothing and says to stop the schedule in localGPT.app. That settles it.
+- **No way back.** To use the app again, stop the schedule in Home and make a new one there.
+
+`POST /api/migration/schedules/:id` takes Home's ID of the schedule, for the owner only, and answers like `GET /api/digests`. Schedules now have `awaitsHandoff` there. Results that the app made after the import come with another import.
+
+## ADR 037 · Importing localGPT.app's data
+
+**26 December 2026 · [#48](https://github.com/rVerma638/localGPT/issues/48), on a branch.** Completes the first part of ADR 022. No one can start it yet: neither app names a source, so only tests with invented data reach it. The real app still needs a way to get the owner's permission.
+
+- **Into the owner's own account,** by the owner alone. Nobody else sees what comes in.
+- **Chosen by the owner.** Chats, files, facts and digests can be picked one by one, and all come by default. The files of a chosen chat or digest come along.
+- **Running it again adds nothing twice.** Each thing gets an ID worked out from its old one and the person. What is there is left as it is, also when it was renamed or corrected in Home. The rules for "the same" are those of the preview. Something deleted in Home comes back unless it is left out.
+- **An interruption is completed by the next run.** Files, chats and the rest are in three databases, so they can't be saved in one step. Each one is saved whole, files first.
+- **Citations keep their place,** because each file brings the passages it was split into. Every copied file is compared with the original.
+- **Dates.** The app kept none for its chats. They stand together, in their order, at the time it last saved.
+- **Providers.** A chat goes to Home's OpenAI or NVIDIA provider. Without one it can only be read. Adding the provider and importing again settles that. Keys never come along.
+- **Unanswered questions** are kept, marked as such and never sent.
+- **Schedules arrive paused and stay so,** because localGPT.app may still run them. Turning one on is refused until the handoff (ADR 038). Stopped ones stay stopped.
+- **Shared instructions only when asked for,** because they apply to everyone.
+- **No room.** If the files don't fit, nothing is added. Digests, schedules and results beyond Home's limits are left out and counted, older ones first.
+
+`POST /api/migration/contents` lists what can be chosen, with titles. `POST /api/migration/import` takes `{chats?, files?, facts?, digests?, schedules?, instructions?}`, the first four as lists of IDs, and answers `{parts: [{kind, chosen, added, present, left}], unmatched, instructions}`. There is no undo, so the page should offer a backup first. No database version changes.
+
 ## ADR 035 · Personal memory
 
 **26 December 2026 · [#35](https://github.com/rVerma638/localGPT/issues/35), on a branch.** Adds to ADR 033. It changes one rule of the facts: until now they were sent only when chosen for a chat.
@@ -429,18 +460,51 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
 
+## ADR 049 · Files in one chat
+
+**28 December 2026 · [#31](https://github.com/rVerma638/localGPT/issues/31), on a branch, pending checks on the owner's Mac.** Until now a chat could ask only about files from Files and facts, chosen before its first question.
+
+- **A file can be added to a chat alone.** It is saved in `chat-files-<person>.v1.db`, a library like the others, made when it is first needed. No list, search, digest, scheduled question or project sees it, and neither does anyone else. That also holds in a project's chat: a file for everyone there belongs in the project.
+- **Adding sends nothing.** Passages from a file go to a provider only with a question that names the file, or that follows one in the same chat.
+- **A chat's files can change.** `files` in a question replaces the chat's list from that question on, in the same step that saves the question. A refused question changes nothing. Without `files` the chat keeps its list.
+- **Earlier answers stay.** Taking a file out doesn't take back what was said about it, and the conversation so far still goes along with later questions. So the rule of [ADR 018](#adr-018--knowledge-in-home) holds for every file that the chat lists or an answer in it was given as a source: if one was removed, or is no longer this person's to use, the chat can be read but not continued. Leaving that file out doesn't change this.
+- **A file goes with its last chat.** It stays while a chat lists it or an answer cites it, also in a chat of a project that the person is out of now. One that was never sent goes when the page takes it out. Otherwise it goes the next time the person adds a file or deletes a chat, once it is a day old.
+- **The same file twice is two files.** Each can be in a question that isn't sent yet, for example in two tabs, so taking one out or deleting its chat leaves the other. Clean-up runs where questions are accepted, so it can't remove a file whose question is just being sent.
+- **Backups include these files.** Limits and file types are those of Files and facts, and count separately. No database version changes.
+
+| Request | What it does |
+|---|---|
+| `POST /api/chat-files` | The body is the file and `X-File-Name` its name, as for `/api/files`. Answers with the file, and `onlyInChats: true` |
+| `DELETE /api/chat-files/:id` | Removes one that no chat uses. One that is in use stays, and the answer is the same |
+| `POST /api/messages` | `files` now also works with `chat`. An empty list takes all of them out |
+| `GET /api/chats/:id` | `files` includes these. `chat.files` lists more than `files` when one was removed |
+| `GET` and `DELETE /api/files/:id`, `/original`, `/pages/:page` | Work for these too. This `DELETE` removes the file for good, also from chats |
+
+Child accounts can't use files yet, here as elsewhere.
+
 ## ADR 018 · Knowledge in Home
 
 **24 December 2026 · Step 5, on a branch, pending checks on the owner's Mac.**
 
 - **One library per person, and one shared.** Each is a separate encrypted file with a key of its own, using the library from localGPT.app. A search opens only the person's own library and the shared one, so it can't return, count or rank anyone else's text. Results from the two take turns, because scores from separate indexes can't be compared.
 - **Who changes what.** Everyone manages their own files and facts. Admins manage the shared ones. No page shows an admin another person's files.
-- **A chat keeps its files,** as it keeps its model. The server checks them again for every question. If one was removed, the chat can be read but not continued, because its earlier answers rest on a file someone took away.
+- **A chat keeps its files,** as it keeps its model, unless a question names others ([ADR 049](#adr-049--files-in-one-chat)). The server checks them again for every question. If one was removed, the chat can be read but not continued, because its earlier answers rest on a file someone took away.
 - **Only matching passages are sent,** up to 32 KB with each question, marked as untrusted text. When nothing matches, nothing is sent. A question about a single file uses its opening passages instead. They count toward the monthly limit like any message.
 - **Citations are checked.** A marker that matches no passage, or a reply without one, shows a warning. A citation opens the passage, and for a PDF a picture of the page, drawn by the server because browsers differ in opening a PDF at a page.
 - **Facts are chosen like files.** They are never sent unasked and never written by a model. A corrected fact keeps its place in chats, and the next question uses the new words. An old citation says that the fact has changed since.
 - **Backups include every library.** home.v1.db moves to version 5 and each chat file to version 2, one way.
 - **Not covered.** Scans, other file types, search by meaning, and importing from localGPT.app, which is step 7. The proposed "dream" process that would tidy knowledge in the background stays a proposal.
+
+## ADR 032 · Diagnostics without private details
+
+**26 December 2026 · [#58](https://github.com/rVerma638/localGPT/issues/58), on a branch, pending checks on the owner's Mac.** Someone who helps with a problem needs to know how Home is doing, not what is in it.
+
+- **Nothing typed by a person can get in.** The report holds numbers, dates, yes or no, and words from fixed lists. It has no field for free text, so names, addresses, model names, folder paths and error messages have no place to go. The build is kept only as a number.
+- **What it says.** Build, macOS version, processor and running time. Database version, count and size, and whether space is low. For each provider its kind, last problem, models turned on and days since a reply. The age of the last backup. Whether the scheduler looks, what is overdue, and how recent runs went.
+- **Seen before it is saved.** The server returns the report with the exact words to pass on. The page shows those words and saves the same ones to a file when the owner chooses to. No address sends them anywhere, and asking changes nothing and contacts no provider.
+- **For the owner only,** like backups.
+- **Automatic backups count** (ADR 025). They set the same date as one made by hand.
+- **Not covered.** Crash logs, checking every database for damage, and counts of scheduled questions (ADR 026), which are turned off. If looking for them fails, the scheduler still says so.
 
 ## ADR 017 · Limits, activity and backup
 
