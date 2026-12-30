@@ -2,6 +2,26 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 045 · Parents read a child's chats
+
+**27 December 2026 · the server part of [#56](https://github.com/rVerma638/localGPT/issues/56), on a branch.** Adds to ADR 040 to 044. Child accounts stay turned off in every app.
+
+- **The owner and admins can read, and only read.** They see a child's list of chats and each chat with its replies and the passages it cites. They can't change, delete or continue one, and it doesn't appear among their own.
+- **Only a child's account.** Everyone else's chats stay private, from the owner too.
+- **An adult's chats stay private when their account becomes a child's.** Otherwise an owner could read anyone's chats by changing a role for a moment. Only chats that started later can be read, and the list says how many were left out. An older chat that goes on afterwards stays private as well.
+- **The child's page says so.** It gets `parentsReadChats`, and the date when only later chats can be read.
+- **A held question and an alert with a question name their chat,** so a parent can see what came before. A hint to check in and an alert about self-harm don't.
+- **Reading isn't recorded** in the activity log, which only the owner and admins see.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/people/:id/chats` | parents | `{chats, older}`. `older` counts those that stay private |
+| `GET /api/admin/people/:id/chats/:chat` | parents | `{chat, messages}`, in the form that the child's own page gets |
+| `GET /api/admin/people/:id/questions` | parents | those with a `question` also have `chat` |
+| `GET /api/rules` | the child | also `parentsReadChats` and `parentsReadChatsSince` |
+
+The date is kept as a setting, so the database version stays.
+
 ## ADR 044 · Starting presets by age
 
 **27 December 2026 · [#118](https://github.com/rVerma638/localGPT/issues/118), on a branch.** Adds to ADR 040 to 043. Child accounts stay turned off in every app. The values are working choices, and no expert has looked at them.

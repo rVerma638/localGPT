@@ -25,7 +25,7 @@ final class AccessTests: HomeTestCase {
 
         var name: String { "\(method.rawValue) \(path)" }
         func path(_ id: String) -> String {
-            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id)
+            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id)
         }
     }
 
@@ -81,6 +81,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .patch, "/api/admin/people/:id", ["access": false]), Route(.admin, .post, "/api/admin/people/:id/link"),
         Route(.admin, .delete, "/api/admin/people/:id"), Route(.admin, .put, "/api/admin/people/:id/limit", ["tokens": 5]),
         Route(.admin, .get, "/api/admin/people/:id/rules"), Route(.admin, .patch, "/api/admin/people/:id/rules", ["deletesChats": true]),
+        Route(.admin, .get, "/api/admin/people/:id/chats"), Route(.admin, .get, "/api/admin/people/:id/chats/:chat"),
         Route(.admin, .get, "/api/admin/people/:id/questions"), Route(.admin, .put, "/api/admin/people/:id/questions/:question", ["decision": "keep"]),
         Route(.admin, .get, "/api/admin/children"), Route(.admin, .put, "/api/admin/people/:id/more-time", ["minutes": 30]),
         Route(.admin, .get, "/api/admin/usage"), Route(.admin, .get, "/api/admin/activity"), Route(.admin, .get, "/api/admin/providers"),
