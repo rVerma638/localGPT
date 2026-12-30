@@ -545,6 +545,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **A file goes with its last chat.** It stays while a chat lists it or an answer cites it, also in a chat of a project that the person is out of now. One that was never sent goes when the page takes it out. Otherwise it goes the next time the person adds a file or deletes a chat, once it is a day old.
 - **The same file twice is two files.** Each can be in a question that isn't sent yet, for example in two tabs, so taking one out or deleting its chat leaves the other. Clean-up runs where questions are accepted, so it can't remove a file whose question is just being sent.
 - **Backups include these files.** Limits and file types are those of Files and facts, and count separately. No database version changes.
+- **The page names every file above Send,** in a new chat and in one that exists, with a button that takes it out. It says that nothing was sent when a file is added, which files the next question adds or leaves out, and that the conversation so far still goes along. Send waits while a file is being added. A choice that wasn't sent stays with its chat until the page is reloaded.
 
 | Request | What it does |
 |---|---|
