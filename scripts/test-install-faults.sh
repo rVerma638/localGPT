@@ -168,7 +168,7 @@ for text in "no:$app" "yes:$app" "no:$app|no:$data" "yes:$app|no:$data" "no:$app
     printf '%s\nmoving\n%s\nend\n' "$token" "$text" | tr '|' '\n' > "$copies/swapping"
     install $option || true
     grep -rqsx "old, live" "$root/mac/home" || wrong "the false journal \"$text\" lost the live data"
-    find "$root/mac" -name version -exec cat {} + | grep -qx old || wrong "the false journal \"$text\" lost the live app"
+    find "$root/mac" -name version -exec cat {} + | grep -x old >/dev/null || wrong "the false journal \"$text\" lost the live app"
 done; done
 echo "Left alone what it didn't make."
 

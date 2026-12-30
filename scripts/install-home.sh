@@ -65,13 +65,13 @@ copy() { # A checked copy. An app holds links of its own, which stay links.
 check_data() {
     local odd
     [[ ! -L "$1" ]] || stop "\"$1\" is a link to another place. Move the folder itself there, then run this again."
-    odd="$(find "$1" ! -type f ! -type d | head -n 1)"
+    odd="$(find "$1" ! -type f ! -type d | sed -n 1p)"
     [[ -z "$odd" ]] || stop "\"$odd\" is a link or a special file, so it can't be copied safely. Nothing was changed."
     [[ ! -e "$1/restore-decided" ]] || stop "A backup is still being restored. Open the localGPT Home app you already have to finish it, then run this again."
     [[ -f "$1/home.v1.db" ]] || stop "\"$1\" has no accounts file, so nothing was changed."
 }
 
-has_home() { [[ -L "$data" ]] || { [[ -d "$data" ]] && [[ -n "$(find "$data" \( -name '*.db' -o -name restore-decided \) | head -n 1)" ]]; }; }
+has_home() { [[ -L "$data" ]] || { [[ -d "$data" ]] && [[ -n "$(find "$data" \( -name '*.db' -o -name restore-decided \) | sed -n 1p)" ]]; }; }
 
 # --- Replacing the app, or the app and the data
 
