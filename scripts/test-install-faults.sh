@@ -61,7 +61,7 @@ now() { # The app and the data that someone would use next
 settled() { # Nothing half done is left
     [[ ! -e "$root/mac/home/refused" ]] || wrong "$1: an app was opened with data it can't use"
     for item in "$applications/localGPT Home.app" "$data"; do
-        [[ ! -e "$item.new" && ! -e "$item.old" ]] || wrong "$1: something was left beside $item"
+        [[ -z "$(find "$(dirname "$item")" -maxdepth 1 -name "$(basename "$item").*.*")" ]] || wrong "$1: something was left beside $item"
     done
     [[ ! -e "$copies/swapping" ]] || wrong "$1: a swap was left open"
 }
@@ -114,6 +114,40 @@ prepare installed; REFUSE=1 refused "Nothing was installed"
 prepare installed; install; ln -s "$root/outside" "$(cat "$copies/last")/data/files-shared.v1.db"; refused "is a link" --back
 [[ "$(cat "$root/outside")" == outside ]]
 echo "Refused what can't be copied safely, and changed nothing."
+
+# Other things beside the app and the data, with names like those this script used or might use
+siblings() {
+    local item end
+    for item in "$applications/localGPT Home.app" "$data"; do
+        for end in new old 0123456789abcdef0123456789abcdef.new 0123456789abcdef0123456789abcdef.old; do
+            if [[ "$1" == make ]]; then mkdir "$item.$end"; echo mine > "$item.$end/sentinel"; fi
+            [[ "$(cat "$item.$end/sentinel")" == mine ]] || wrong "$2: $item.$end is gone"
+        done
+    done
+}
+prepare installed; siblings make; refused "no earlier version" --back; siblings check "a refused --back"
+install || wrong "an install beside others"; siblings check "an install"
+install --back || wrong "a return beside others"; siblings check "a return"
+[[ "$(now)" == old/old ]] || wrong "a return beside others"
+for how in fail kill interrupt; do for option in "" --back; do for step in $(seq 200); do
+    prepare installed
+    if [[ -n "$option" ]]; then install; fi
+    siblings make
+    FAIL_AT=$step HOW=$how install $option || true
+    if (( $(cat "$root/count") < step )); then break; fi
+    siblings check "$option $how at $step"
+    install || true
+    siblings check "$option $how at $step, next run"
+done; done; done
+# A journal that this script didn't write
+token=0123456789abcdef0123456789abcdef
+for text in "" "x" "$token|moving" "$token|moving|yes:$root/outside" "$token|moving|yes:$data/../other" "../../x|moving|yes:$data" "$token|other|yes:$data" "$token|done|yes:$data|yes:$data|yes:$data"; do
+    prepare installed; siblings make; mkdir "$copies"
+    printf '%s\n' "$text" | tr '|' '\n' > "$copies/swapping"
+    for option in "" --back; do refused "isn't a list that this script wrote" $option; siblings check "the journal \"$text\""; done
+    [[ -e "$copies/swapping" ]] || wrong "the journal \"$text\" is gone"
+done
+echo "Left alone what it didn't make."
 
 prepare installed
 if SILENT=1 install; then wrong "an app that doesn't answer was reported as working"; fi

@@ -6,9 +6,10 @@
 #
 # Copies stay in ~/Library/Application Support/localGPT Home copies until you remove them.
 #
-# The app and the data are replaced as a pair. Both replacements are made and checked beside the real ones first. The
-# list in "swapping" exists from before the first one moves until both are in place. If this script fails or is
-# interrupted meanwhile, that list puts the earlier pair back, at once or the next time the script runs.
+# The app and the data are replaced as a pair. Both replacements are made and checked beside the real ones first, under
+# names with a random part. The journal "swapping" is written before they are made, and says which names are this
+# script's and how far it got. If the script fails or is interrupted, the journal is used to put the earlier pair back, at
+# once or the next time the script runs. Nothing that isn't in the journal is touched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -54,7 +55,7 @@ new_place() { # A folder that doesn't exist yet
 }
 
 copy() { # A checked copy. An app holds links of its own, which stay links.
-    rm -rf "$2"
+    [[ ! -e "$2" && ! -L "$2" ]] || stop "\"$2\" exists already, so nothing was changed."
     ditto "$1" "$2"
     diff -r "$1" "$2" >/dev/null || stop "A copy of \"$1\" could not be read back, so nothing was changed."
 }
@@ -73,48 +74,100 @@ has_home() { [[ -L "$data" ]] || { [[ -d "$data" ]] && [[ -n "$(find "$data" \( 
 
 # --- Replacing the app, or the app and the data
 
+token="" step="" items=()
+
+journal() { # Writes how far this got, in one step
+    local item
+    { printf '%s\n%s\n' "$token" "$1"; for item in "${items[@]}"; do printf '%s\n' "$item"; done; } > "$copies/swapping.part"
+    mv "$copies/swapping.part" "$copies/swapping"
+    step="$1"
+}
+
+# The journal decides what is moved and deleted, so only one that this script could have written is used.
+read_journal() {
+    local line number=0
+    token="" step="" items=()
+    while IFS= read -r line; do
+        number=$((number + 1))
+        case $number in
+            1) token="$line" ;;
+            2) step="$line" ;;
+            *) case "$line" in "yes:$installed" | "no:$installed" | "yes:$data" | "no:$data") items+=("$line") ;; *) return 1 ;; esac ;;
+        esac
+    done < "$copies/swapping"
+    [[ ! -L "$copies/swapping" && "$token" =~ ^[0-9a-f]{32}$ && "$step" =~ ^(making|moving|done)$ && ${#items[@]} -ge 1 && ${#items[@]} -le 2 ]]
+}
+
 # Puts the earlier pair back after an unfinished swap, or tidies up after a finished one. It can be interrupted and run again.
 recover() {
-    local item had
-    if [[ -f "$copies/swapping" ]]; then
-        while IFS=$'\t' read -r had item; do
-            if [[ -e "$item.old" ]]; then
-                rm -rf "$item.new"
-                # What is in place is a copy of something that is kept.
-                if [[ -e "$item" ]]; then mv "$item" "$item.new"; fi
-                mv "$item.old" "$item"
-            elif [[ "$had" == no && -e "$item" ]]; then
-                mv "$item" "$item.new"
-            fi
-        done < "$copies/swapping"
-        rm "$copies/swapping"
-        echo "The app and data from before are back in place." >&2
+    local entry item
+    [[ -e "$copies/swapping" || -L "$copies/swapping" ]] || return 0
+    if ! read_journal; then
+        echo "\"$copies/swapping\" isn't a list that this script wrote, so nothing was changed. Move it elsewhere, then run this again." >&2
+        return 1
     fi
-    rm -rf "$installed.new" "$data.new"
-    # A finished swap that was interrupted before it was tidied up.
-    if [[ -e "$installed.old" || -e "$data.old" ]]; then new_place "replaced"; keep_old; fi
-}
-
-keep_old() {
-    if [[ -e "$installed.old" ]]; then mv "$installed.old" "$place/$name.app"; fi
-    if [[ -e "$data.old" ]]; then mv "$data.old" "$place/data"; fi
-}
-
-# Each argument is a real place. Its replacement waits beside it, with ".new" at the end.
-swap() {
-    local item had
-    rm -f "$copies/swapping.part"
-    for item in "$@"; do
-        [[ -e "$item.new" && ! -e "$item.old" ]] || stop "The replacement for \"$item\" isn't ready, so nothing was changed."
-        had=no
-        if [[ -e "$item" ]]; then had=yes; fi
-        printf '%s\t%s\n' "$had" "$item" >> "$copies/swapping.part"
-    done
-    mv "$copies/swapping.part" "$copies/swapping"
-    for item in "$@"; do if [[ -e "$item" ]]; then mv "$item" "$item.old"; fi; done
-    for item in "$@"; do mv "$item.new" "$item"; done
-    # From here on the new pair counts.
+    if [[ "$step" == moving ]]; then
+        for entry in "${items[@]}"; do
+            item="${entry#*:}"
+            if [[ -e "$item.$token.old" ]]; then
+                rm -rf "$item.$token.new"
+                # What is in place is a copy of something that is kept.
+                if [[ -e "$item" ]]; then mv "$item" "$item.$token.new"; fi
+                mv "$item.$token.old" "$item"
+            elif [[ "$entry" == no:* && -e "$item" ]]; then
+                mv "$item" "$item.$token.new"
+            fi
+        done
+        journal making
+        echo "The app and data from before are in place." >&2
+    fi
+    if [[ "$step" == "done" ]]; then keep_old "replaced"; fi
+    for entry in "${items[@]}"; do rm -rf "${entry#*:}.$token.new"; done
     rm "$copies/swapping"
+}
+
+keep_old() { # Moves what was replaced to the copies folder
+    local entry item target
+    for entry in "${items[@]}"; do
+        item="${entry#*:}"
+        [[ -e "$item.$token.old" ]] || continue
+        if [[ "$kept" == "" ]]; then new_place "$1"; kept="$place"; fi
+        target="$kept/data"
+        if [[ "$item" == "$installed" ]]; then target="$kept/$name.app"; fi
+        mv "$item.$token.old" "$target"
+    done
+}
+kept=""
+
+make() { # make <real place> <what to put there> [<another place> <what to put there>]
+    local entry
+    mkdir -p "$copies"
+    chmod 700 "$copies"
+    token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    [[ ${#token} == 32 ]] || stop "No random name could be made, so nothing was changed."
+    items=()
+    local sources=()
+    while (( $# > 0 )); do
+        [[ ! -e "$1.$token.new" && ! -L "$1.$token.new" && ! -e "$1.$token.old" && ! -L "$1.$token.old" ]] || stop "\"$1.$token\" exists already, so nothing was changed."
+        if [[ -e "$1" ]]; then items+=("yes:$1"); else items+=("no:$1"); fi
+        sources+=("$2")
+        shift 2
+    done
+    journal making
+    local index
+    for index in "${!items[@]}"; do
+        entry="${items[$index]}"
+        copy "${sources[$index]}" "${entry#*:}.$token.new"
+    done
+}
+
+swap() { # Puts what "make" made in place
+    local entry item
+    journal moving
+    for entry in "${items[@]}"; do item="${entry#*:}"; if [[ "$entry" == yes:* ]]; then mv "$item" "$item.$token.old"; fi; done
+    for entry in "${items[@]}"; do item="${entry#*:}"; mv "$item.$token.new" "$item"; done
+    # From here on the new pair counts.
+    journal "done"
 }
 
 remember() { # The pair that --back returns to
@@ -127,7 +180,8 @@ leave() {
     trap - EXIT
     trap '' INT TERM HUP
     set +e
-    recover
+    # Unless reading the journal is what failed
+    if [[ -z "$unreadable" ]]; then recover; fi
     # An app that was used from the build folder goes back there whatever happens. The new one must never open the real
     # data from there, because that would upgrade it without a copy.
     if [[ -d "$earlier" ]]; then rm -rf "$built"; mv "$earlier" "$built"; fi
@@ -152,12 +206,11 @@ go_back() {
     say "Going back to the app and data from \"$last\"."
     echo "Anything added in Home since then won't be in it, but is kept in the copies folder."
     turn_off
-    copy "$last/data" "$data.new"
-    copy "$last/$name.app" "$installed.new"
-    swap "$installed" "$data"
-    new_place "undone"
-    keep_old
-    echo "The newer app and data are in \"$place\"."
+    make "$installed" "$last/$name.app" "$data" "$last/data"
+    swap
+    keep_old "undone"
+    rm "$copies/swapping"
+    echo "The newer app and data are in \"$kept\"."
     # Until Home has started, going back can be tried again.
     start || stop "The earlier app and data are in place, but Home hasn't answered yet. Open localGPT Home in Applications. If that doesn't help, run this again with --back."
     rm "$copies/last"
@@ -169,10 +222,15 @@ go_back() {
 [[ ! -L "$installed" ]] || stop "\"$installed\" is a link, so nothing was changed. Remove it, then run this again."
 case "${1:-}" in "" | --back) ;; *) stop "Use no option to install, or --back to return to the version before." ;; esac
 
+unreadable=""
 trap leave EXIT
 trap 'exit 130' INT TERM HUP
-if [[ -e "$copies/swapping" || -e "$installed.old" || -e "$data.old" ]]; then turn_off; fi
-recover
+if [[ -e "$copies/swapping" || -L "$copies/swapping" ]]; then
+    read_journal || unreadable=yes
+    if [[ -z "$unreadable" ]]; then turn_off; fi
+    recover
+fi
+kept=""
 if [[ -d "$earlier" ]]; then rm -rf "$built"; mv "$earlier" "$built"; fi
 if [[ "${1:-}" == --back ]]; then go_back; exit 0; fi
 
@@ -217,18 +275,18 @@ else
 fi
 
 say "4 of 4 · Installing."
-copy "$fresh" "$installed.new"
+make "$installed" "$fresh"
 # Before anything moves, so a way back exists however this ends. If the swap is undone, it leads to the same app and data.
 if [[ -n "$place" && -n "$old_app" ]]; then remember "$place"; else rm -f "$copies/last"; fi
-swap "$installed"
+swap
 if [[ -n "$place" && -n "$old_app" ]]; then
-    rm -rf "$installed.old"
+    rm -rf "$installed.$token.old"
     # The copy is kept. Left here, it would be a second app that can't open the upgraded data.
     if [[ "$old_app" == "$built" ]]; then rm -rf "$built"; fi
-elif [[ -e "$installed.old" ]]; then
-    new_place "before"
-    keep_old
+else
+    keep_old "before"
 fi
+rm "$copies/swapping"
 if ! start; then
     if [[ -f "$copies/last" ]]; then stop "The new app is in Applications, but Home hasn't answered yet. If macOS asks about your keychain, allow it. To return to the version before: bash scripts/install-home.sh --back"; fi
     stop "The new app is in Applications, but Home hasn't answered yet. If macOS asks about your keychain, allow it, or open the app again."
