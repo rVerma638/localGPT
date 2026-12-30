@@ -79,7 +79,7 @@ extension HomeServer {
         }, refusal: {
             // Saving the chat can wait for a backup, and a parent can change the rules meanwhile.
             do {
-                try store.db.locked { try store.checkChild(account.id, ModelChoice(provider: provider.id, model: model), scheduled: false) }
+                try store.db.locked { try store.checkChild(account.id, ModelChoice(provider: provider.id, model: model), booked: true, now: Date()) }
             } catch HomeError.signIn {
                 // Turning access off stops the reply by itself, and says so.
                 return nil

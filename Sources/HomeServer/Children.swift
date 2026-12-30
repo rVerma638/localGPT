@@ -48,6 +48,10 @@ struct ChildRules: Codable, Equatable {
     /// Whether models that search the web by themselves may be used. Home gives no model a web search of its own, and
     /// one that it gets later has to ask this first.
     var internet = false
+    var hours = ChildHours.every(.init(from: 7 * 60, to: 20 * 60))
+    var daily = ChildDaily(messages: 30, minutes: 60)
+    /// Holds everything until a parent takes it back.
+    var paused = false
 
     init() {}
 
@@ -58,6 +62,9 @@ struct ChildRules: Codable, Equatable {
         deletesChats = try saved.decodeIfPresent(Bool.self, forKey: .deletesChats) ?? standard.deletesChats
         models = try saved.decodeIfPresent([ModelChoice].self, forKey: .models) ?? standard.models
         internet = try saved.decodeIfPresent(Bool.self, forKey: .internet) ?? standard.internet
+        hours = try saved.decodeIfPresent(ChildHours.self, forKey: .hours) ?? standard.hours
+        daily = try saved.decodeIfPresent(ChildDaily.self, forKey: .daily) ?? standard.daily
+        paused = try saved.decodeIfPresent(Bool.self, forKey: .paused) ?? standard.paused
     }
 }
 
@@ -81,7 +88,7 @@ extension HomeStore {
     }
 
     /// Call it inside `locked`.
-    private func managedChild(_ id: UUID, by parent: UUID) throws -> (account: Account, rules: ChildRules) {
+    func managedChild(_ id: UUID, by parent: UUID) throws -> (account: Account, rules: ChildRules) {
         let person = try managed(id, by: parent).0
         guard person.role == .child else { throw HomeError.invalid("These rules are for child accounts only.") }
         return (person, try savedRules(of: id))

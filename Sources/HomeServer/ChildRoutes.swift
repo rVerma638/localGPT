@@ -12,6 +12,14 @@ extension HomeServer {
         /// Worked out from the birthday. The youngest it can be when only the year or month is known.
         let age: Int?
         let providers: [ProviderForChildren]
+        let time: ChildStanding
+    }
+
+    /// A child in the list that parents look at, so a wish for more time is found.
+    private struct ChildView: Encodable {
+        let id: UUID
+        let name: String
+        let time: ChildStanding
     }
 
     /// A provider as a parent chooses it for children, with the note to read first.
@@ -49,6 +57,7 @@ extension HomeServer {
         }
         /// Nil for anyone who isn't a child.
         let rules: Shown?
+        let time: ChildStanding?
     }
 
     func checkChildAccounts(_ role: Role?) throws {
@@ -59,13 +68,29 @@ extension HomeServer {
         let (child, rules) = try store.child(id, for: parent.id)
         return try Self.json(RulesView(id: child.id, name: child.name, rules: rules, defaults: ChildRules(),
                                        age: rules.born?.age(on: Date()),
-                                       providers: try store.providers().map(forChildren)))
+                                       providers: try store.providers().map(forChildren), time: try store.standing(of: id)))
+    }
+
+    private func ownRules(_ account: Account) throws -> Response {
+        guard let rules = try store.rules(for: account) else { return try Self.json(OwnRules(rules: nil, time: nil)) }
+        return try Self.json(OwnRules(rules: .init(deletesChats: rules.deletesChats, internet: rules.internet),
+                                      time: try store.standing(of: account.id)))
     }
 
     func addChildren(to router: Router<BasicRequestContext>) {
         router.get("/api/rules") { request, _ in
-            let rules = try self.store.rules(for: try self.account(request))
-            return try Self.json(OwnRules(rules: rules.map { .init(deletesChats: $0.deletesChats, internet: $0.internet) }))
+            try self.ownRules(try self.account(request))
+        }
+        router.post("/api/rules/more-time") { request, _ in
+            let account = try self.account(request)
+            guard account.role == .child else { throw HomeError.invalid("Only a child’s account has rules about time.") }
+            try self.store.askForMore(account.id)
+            return try self.ownRules(account)
+        }
+        router.get("/api/admin/children") { request, _ in
+            _ = try self.admin(request)
+            let children = try self.store.people().filter { $0.role == .child }
+            return try Self.json(try children.map { ChildView(id: $0.id, name: $0.name, time: try self.store.standing(of: $0.id)) })
         }
         router.get("/api/admin/people/:id/rules") { request, context in
             try self.rulesView(try Self.id(context), for: try self.admin(request))
@@ -84,6 +109,9 @@ extension HomeServer {
             /// All of them. What isn't listed is no longer allowed.
             let models: [ModelChoice]?
             let internet: Bool?
+            let hours: ChildHours?
+            let daily: ChildDaily?
+            let paused: Bool?
         }
         router.patch("/api/admin/people/:id/rules") { request, context in
             let form = try await self.adminForm(Change.self, request)
@@ -92,16 +120,37 @@ extension HomeServer {
             guard born?.isPossible(on: Date()) != false else {
                 throw HomeError.invalid("Enter the year the child was born. The month and day are optional.")
             }
+            guard form.hours?.isPossible != false else { throw HomeError.invalid("Enter hours for each day, or none, with an end after the start.") }
+            guard form.daily?.isPossible != false else { throw HomeError.invalid("Enter a limit for the day of 0 or more, or none.") }
             try self.store.changeRules(of: id, by: parent.id) { rules in
                 if form.born != nil { rules.born = born }
                 if let deletesChats = form.deletesChats { rules.deletesChats = deletesChats }
                 if let internet = form.internet { rules.internet = internet }
+                if let hours = form.hours { rules.hours = hours }
+                if let daily = form.daily { rules.daily = daily }
+                if let paused = form.paused { rules.paused = paused }
                 if let models = form.models {
                     let unique = models.reduce(into: [ModelChoice]()) { if !$0.contains($1) { $0.append($1) } }
                     for new in unique where !rules.models.contains(new) { try self.store.checkOffered(new) }
                     rules.models = unique
                 }
             }
+            // The change is saved first, so no new reply can start after these are stopped.
+            if form.paused == true { await self.replies.stopAll(of: id) }
+            return try self.rulesView(id, for: parent)
+        }
+
+        struct Answer: Decodable {
+            /// Nil for no.
+            let minutes: Int?
+        }
+        router.put("/api/admin/people/:id/more-time") { request, context in
+            let form = try await self.adminForm(Answer.self, request)
+            let parent = try self.admin(request), id = try Self.id(context)
+            guard form.minutes.map(MoreTime.range.contains) != false else {
+                throw HomeError.invalid("Give between \(MoreTime.range.lowerBound) and \(MoreTime.range.upperBound) minutes.")
+            }
+            try self.store.giveMore(form.minutes, to: id, by: parent.id)
             return try self.rulesView(id, for: parent)
         }
 
