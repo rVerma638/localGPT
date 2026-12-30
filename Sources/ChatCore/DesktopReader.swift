@@ -118,6 +118,8 @@ package struct DesktopContents: Equatable, Sendable {
 /// from an encrypted copy, which goes away with this object.
 package final class DesktopReader {
     package let contents: DesktopContents
+    /// When the app last saved its history. The app kept no other date for its chats.
+    package let lastSaved: Date
     private let copy: URL
     private let library: Library?
     /// Texts that earlier versions kept in the history itself.
@@ -142,6 +144,7 @@ package final class DesktopReader {
             try reading()
             guard try Self.state(of: folder) == before else { throw DesktopReadError.inUse }
             self.copy = copy
+            lastSaved = before[Self.history]?.changed ?? before[Self.database]?.changed ?? Date()
         } catch {
             try? FileManager.default.removeItem(at: copy)
             throw Self.plain(error)
@@ -156,6 +159,15 @@ package final class DesktopReader {
             if let library, try library.entries().contains(where: { $0.id == id }) { return try library.original(of: id) }
             guard let source = earlier[id] else { throw LibraryError.missing }
             return Data(source.text.utf8)
+        } catch { throw Self.plain(error) }
+    }
+
+    /// Copies one item into a library of Home, under the ID it has there.
+    package func copy(_ id: UUID, into other: Library, as new: UUID) throws {
+        do {
+            if let library, try library.entries().contains(where: { $0.id == id }) { return try other.copy(id, from: library, as: new) }
+            guard let source = earlier[id] else { throw LibraryError.missing }
+            if try !other.entries().contains(where: { $0.id == new }) { try other.add(source.keeping(new)) }
         } catch { throw Self.plain(error) }
     }
 
