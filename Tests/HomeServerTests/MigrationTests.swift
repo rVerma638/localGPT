@@ -454,6 +454,39 @@ final class MigrationTests: HomeTestCase {
         }
     }
 
+    /// The install script tries an upgrade on a copy before it touches the home.
+    func testAnUpgradeIsRehearsedWithoutChangingTheCopy() throws {
+        for version in 1...home.steps.count {
+            let place = subfolder("rehearsal \(version)"), copy = place.appendingPathComponent("copy")
+            try make(home, version: version, in: copy)
+            try make(chats, version: min(version, chats.steps.count), in: copy)
+            _ = try Library(file: copy.appendingPathComponent(HomeStore.libraryFile(kim.id)),
+                            key: HomeStore.derived(SymmetricKey(data: key), "files/\(PastVersions.kim)"))
+            func bytes() throws -> [String: Data] {
+                Dictionary(uniqueKeysWithValues: try FileManager.default.contentsOfDirectory(atPath: copy.path).map {
+                    ($0, try Data(contentsOf: copy.appendingPathComponent($0)))
+                })
+            }
+            let before = try bytes()
+            let found = try UpgradeRehearsal.run(on: copy, key: key)
+            XCTAssertEqual([found.people, found.chats, found.messages, found.files], [2, 1, 2, 0], "version \(version)")
+            XCTAssertEqual(try bytes(), before, "version \(version)")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: place.path), ["copy"], "nothing is left behind")
+        }
+    }
+
+    func testARehearsalFailsWhenTheUpgradeWould() throws {
+        let place = subfolder("rehearsal"), copy = place.appendingPathComponent("copy")
+        XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: key), "no home")
+        try make(home, version: 3, in: copy)
+        try make(chats, version: 1, in: copy)
+        XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: Data(repeating: 9, count: 32)), "another key")
+        let db = try raw(chats, in: copy)
+        try db.locked { try db.execute("PRAGMA user_version = 99") }
+        XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: key)) { XCTAssertEqual($0 as? LibraryError, .newer) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: place.path), ["copy"])
+    }
+
     /// Backups began with version 4. One made then opens on a new Mac today.
     func testBackupsOfPastVersionsOpen() throws {
         for past in 4...home.steps.count {

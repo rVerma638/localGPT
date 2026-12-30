@@ -61,10 +61,21 @@ The worker can run while the app is closed and the Mac stays signed in. After lo
 
 localGPT Home is a separate app for a household. It runs a small server on this Mac, and you use it from a browser. It keeps its own data and does not open or change localGPT.app's history. For now it works only in browsers on this Mac.
 
-1. Build it with `bash scripts/build-home.sh`, then open `.build/localGPT Home.app`. macOS may ask for Keychain access.
+1. Run `bash scripts/install-home.sh`. It builds the app, puts it in Applications and opens it. macOS may ask for Keychain access. See [Install or update](#install-or-update).
 2. Choose **Open in Browser** and create the owner account.
 3. In **Providers and models**, choose OpenAI, Anthropic, Google Gemini, NVIDIA or another OpenAI-compatible provider, and paste its key. The app asks for the provider's model list, then encrypts the key on this Mac. Some providers do not check the key until the first message.
 4. Turn on the models you want. "Not tested" means a model is listed but has not answered here, so it may not chat or your account may not include it. **Send a test** checks it with one short message, which the provider may charge for. Then choose **New chat** and ask something. You can close the page while a reply arrives.
+
+### Install or update
+
+`bash scripts/install-home.sh` needs macOS 14 or later, Xcode and an administrator's Mac account. Run it again to update. If this Mac has a home already, it does this first:
+
+1. It turns Home off and copies its data to `~/Library/Application Support/localGPT Home copies`.
+2. It tries the upgrade on another copy and compares the two. If anything is missing, it stops and installs nothing.
+
+An upgrade of the data can't be undone, so earlier builds refuse to open it afterwards. `bash scripts/install-home.sh --back` returns to the app and data from before the last update, and keeps the newer ones beside the copies. The copies open only with the key in this Mac's login Keychain, so they don't replace a backup.
+
+On the first day, make a backup code and a recovery code, print both, and download a backup.
 
 ### People
 
@@ -95,7 +106,7 @@ swift test
 bash scripts/test-background.sh  # separate offline quit-and-return test
 bash scripts/build-app.sh
 open .build/localGPT.app
-bash scripts/build-home.sh  # localGPT Home, the family server
+bash scripts/build-home.sh  # localGPT Home, the family server, without installing it
 node Tests/Browser/access.js "<setup link>"  # page checks on an empty Home, needs Playwright
 node Tests/Browser/choices.js "<setup link>"  # the same for files and digests
 node Tests/Browser/session.js "<setup link>"  # late answers after another person signs in, also on an empty Home

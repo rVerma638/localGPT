@@ -2,6 +2,16 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 050 · Installing and updating Home
+
+**30 December 2026 · Pending the owner's Mac.** Updates are one-way for the data, and an app opened from the build folder upgraded it at once.
+
+- **One script.** `scripts/install-home.sh` builds, turns Home off, copies the data, tries the upgrade and only then puts the app in Applications. Until then the earlier app and data stay as they are.
+- **A rehearsal.** The new app, started with `--rehearse`, copies the copy, upgrades that and opens every person's chats and files, which otherwise happens only when they are used. It checks each database and compares the number of people, providers, models, chats, messages, files and passages. It compares counts, not every word.
+- **A way back.** `--back` returns to the earlier app and data. What was added since is moved beside the copies, not merged. Nothing is deleted, so the owner removes old copies by hand.
+- **Not a backup.** The copies need the key in this Mac's Keychain.
+- **Signing.** The app is signed without a certificate, so macOS can ask for the Keychain again after each update.
+
 ## ADR 042 · A child's hours, limits, pause and more time
 
 **27 December 2026 · [#54](https://github.com/rVerma638/localGPT/issues/54), on a branch.** Adds to ADR 040 and 041. Child accounts stay turned off in every app.
