@@ -133,7 +133,7 @@ extension HomeStore {
     static func purpose(ofFile name: String) -> String? {
         if name == file { return "home" }
         if name == libraryFile(nil) { return "files/shared" }
-        guard name.hasSuffix(".v1.db"), let kind = ["chats", "files", "project"].first(where: { name.hasPrefix($0 + "-") }) else { return nil }
+        guard name.hasSuffix(".v1.db"), let kind = ["chats", "files", "project", "chat-files"].first(where: { name.hasPrefix($0 + "-") }) else { return nil }
         let id = String(name.dropFirst(kind.count + 1).dropLast(6))
         return UUID(uuidString: id)?.uuidString.lowercased() == id ? "\(kind)/\(id)" : nil
     }
@@ -236,7 +236,7 @@ extension HomeStore {
                 var databases = [(name: Self.file, db: db)]
                 for person in try db.rows("SELECT id FROM account ORDER BY id", read: { try $0.uuid(0) }) {
                     if exists(Self.chatFile(person)) { databases.append((Self.chatFile(person), try openChats(of: person).db)) }
-                    if exists(Self.libraryFile(person)) { databases.append((Self.libraryFile(person), try openLibrary(of: person).db)) }
+                    for name in [Self.libraryFile(person), Self.chatFilesFile(person)] where exists(name) { databases.append((name, try openLibrary(named: name).db)) }
                 }
                 for project in try liveProjects() where exists(Self.projectFile(project)) {
                     databases.append((Self.projectFile(project), try openLibrary(named: Self.projectFile(project)).db))

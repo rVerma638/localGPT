@@ -2,6 +2,29 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 042 · A child's hours, limits, pause and more time
+
+**27 December 2026 · [#54](https://github.com/rVerma638/localGPT/issues/54), on a branch.** Adds to ADR 040 and 041. Child accounts stay turned off in every app.
+
+- **They start as** 7:00 to 20:00 every day, 30 questions and 60 minutes a day. Presets by age come later. A parent can change each of them, or set no limit.
+- **Hours follow the clock on the wall** in the time zone a parent chose, or the Mac's. When clocks go back, hours that ended don't open again. A question needs open hours when it is sent, and its reply may finish later. Reading earlier chats is always possible.
+- **Minutes are estimated.** Home can't see how long someone reads, so each question counts as five minutes, and questions close together share them. That needs no tracking of the page.
+- **Checked where a message is booked,** with the limits for the month, so questions sent at the same moment can't share the last one. A question that the provider refused doesn't count.
+- **A pause holds everything** until a parent takes it back, and stops replies in progress.
+- **More time** is given in minutes from now, asked for or not. While it lasts, the hours and the day's limits don't hold the child back. The month's tokens, the models and a pause do. After a no, a child can ask again in 30 minutes, so parents aren't flooded.
+- **Scheduled questions** stay closed for children, so none can run outside the hours.
+- The monthly limit in tokens is the one everyone can have.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/children` | parents | every child as `{id, name, time}`. `time.asked` says that one is waiting for an answer |
+| `PATCH /api/admin/people/:id/rules` | parents | also `hours: {days, zone}`, `daily: {messages, minutes}` and `paused`. `days` has seven of `{from, to}` in minutes after midnight, Sunday first, or null for no time. Each of `hours` and `daily` is replaced as a whole, and a limit that is missing is none |
+| `PUT /api/admin/people/:id/more-time` | parents | `{minutes}`, 5 to 240. Without them it is a no, and ends time given before |
+| `POST /api/rules/more-time` | the child | `{}` |
+| `GET /api/rules` | the child | also `time: {state, used, messagesLeft, minutesLeft, opens, extraUntil, asked}`. `state` is `open`, `closed`, `used` or `paused` |
+
+Rules and wishes are kept as settings, and use comes from the ledger, so the database version stays.
+
 ## ADR 041 · Which models a child can ask
 
 **27 December 2026 · [#51](https://github.com/rVerma638/localGPT/issues/51), on a branch.** Adds to ADR 040. Child accounts stay turned off in every app.
@@ -442,13 +465,35 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
 
+## ADR 049 · Files in one chat
+
+**28 December 2026 · [#31](https://github.com/rVerma638/localGPT/issues/31), on a branch, pending checks on the owner's Mac.** Until now a chat could ask only about files from Files and facts, chosen before its first question.
+
+- **A file can be added to a chat alone.** It is saved in `chat-files-<person>.v1.db`, a library like the others, made when it is first needed. No list, search, digest, scheduled question or project sees it, and neither does anyone else. That also holds in a project's chat: a file for everyone there belongs in the project.
+- **Adding sends nothing.** Passages from a file go to a provider only with a question that names the file, or that follows one in the same chat.
+- **A chat's files can change.** `files` in a question replaces the chat's list from that question on, in the same step that saves the question. A refused question changes nothing. Without `files` the chat keeps its list.
+- **Earlier answers stay.** Taking a file out doesn't take back what was said about it, and the conversation so far still goes along with later questions. So the rule of [ADR 018](#adr-018--knowledge-in-home) holds for every file that the chat lists or an answer in it was given as a source: if one was removed, or is no longer this person's to use, the chat can be read but not continued. Leaving that file out doesn't change this.
+- **A file goes with its last chat.** It stays while a chat lists it or an answer cites it, also in a chat of a project that the person is out of now. One that was never sent goes when the page takes it out. Otherwise it goes the next time the person adds a file or deletes a chat, once it is a day old.
+- **The same file twice is two files.** Each can be in a question that isn't sent yet, for example in two tabs, so taking one out or deleting its chat leaves the other. Clean-up runs where questions are accepted, so it can't remove a file whose question is just being sent.
+- **Backups include these files.** Limits and file types are those of Files and facts, and count separately. No database version changes.
+
+| Request | What it does |
+|---|---|
+| `POST /api/chat-files` | The body is the file and `X-File-Name` its name, as for `/api/files`. Answers with the file, and `onlyInChats: true` |
+| `DELETE /api/chat-files/:id` | Removes one that no chat uses. One that is in use stays, and the answer is the same |
+| `POST /api/messages` | `files` now also works with `chat`. An empty list takes all of them out |
+| `GET /api/chats/:id` | `files` includes these. `chat.files` lists more than `files` when one was removed |
+| `GET` and `DELETE /api/files/:id`, `/original`, `/pages/:page` | Work for these too. This `DELETE` removes the file for good, also from chats |
+
+Child accounts can't use files yet, here as elsewhere.
+
 ## ADR 018 · Knowledge in Home
 
 **24 December 2026 · Step 5, on a branch, pending checks on the owner's Mac.**
 
 - **One library per person, and one shared.** Each is a separate encrypted file with a key of its own, using the library from localGPT.app. A search opens only the person's own library and the shared one, so it can't return, count or rank anyone else's text. Results from the two take turns, because scores from separate indexes can't be compared.
 - **Who changes what.** Everyone manages their own files and facts. Admins manage the shared ones. No page shows an admin another person's files.
-- **A chat keeps its files,** as it keeps its model. The server checks them again for every question. If one was removed, the chat can be read but not continued, because its earlier answers rest on a file someone took away.
+- **A chat keeps its files,** as it keeps its model, unless a question names others ([ADR 049](#adr-049--files-in-one-chat)). The server checks them again for every question. If one was removed, the chat can be read but not continued, because its earlier answers rest on a file someone took away.
 - **Only matching passages are sent,** up to 32 KB with each question, marked as untrusted text. When nothing matches, nothing is sent. A question about a single file uses its opening passages instead. They count toward the monthly limit like any message.
 - **Citations are checked.** A marker that matches no passage, or a reply without one, shows a warning. A citation opens the passage, and for a PDF a picture of the page, drawn by the server because browsers differ in opening a PDF at a page.
 - **Facts are chosen like files.** They are never sent unasked and never written by a model. A corrected fact keeps its place in chats, and the next question uses the new words. An old citation says that the fact has changed since.

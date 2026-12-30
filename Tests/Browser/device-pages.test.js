@@ -221,7 +221,7 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   await tablet.text("Hello from the stand-in.").waitFor();
 
   // Every page opens, also after a look at what changed, and none of them asks for something it can't have.
-  for (const [name, on, off] of [["Files and facts", "Yours", "Choose facts that go with every question"], ["Digests", "Your digests", "Scheduled questions"], ["Usage and activity", "Prices"], ["People", "Sam (you)"], ["Your account", "Your devices"]]) {
+  for (const [name, on, off] of [["Files and facts", "Yours", "Choose facts that go with every question"], ["Digests", "Your digests", "Scheduled questions"], ["Usage and activity", "Prices", "Make a health report"], ["People", "Sam (you)"], ["Your account", "Your devices"]]) {
     await tablet.goTo(name);
     await tablet.heading(on).waitFor();
     if (off) assert.equal(await tablet.page.getByText(off).count(), 0, off);
@@ -235,6 +235,8 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   await look(sam);
   await sam.goTo("New chat");
   for (const name of ["Projects", "Templates", "Rename or remove the folder Kitchen"]) await sam.button(name).waitFor();
+  await sam.goTo("Usage and activity");
+  await sam.button("Make a health report").waitFor();
 }, { tasks: true });
 
 setting("A child’s account opens without any devices", async (home) => {
