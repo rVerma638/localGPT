@@ -367,7 +367,7 @@ extension HomeStore {
     /// interrupted restore left. A new owner must not receive them, and they may be someone's only copy, so they
     /// are moved to a folder of their own instead of deleted. Call it only for a home without an owner.
     static func setAsideStrays(in folder: URL) throws {
-        let strays = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0 != file && purpose(ofFile: $0) != nil }
+        let strays = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { ($0 != file && purpose(ofFile: $0) != nil) || $0 == ChildGuide.fileName }
         guard !strays.isEmpty else { return }
         let target = folder.appendingPathComponent(aside + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

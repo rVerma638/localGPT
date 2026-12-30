@@ -2,6 +2,27 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 046 · The children's words and choices in one text file
+
+**27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts stay turned off in every app.
+
+The owner asked to change these without code. `Sources/HomeServer/children.md` is the version that ships. It holds the replies to the child, the notes to parents, the AI's instructions, the topics, the presets by age, the helplines to pick from, and what parents get for each kind of worry.
+
+- **A home's own version is saved encrypted with the home,** so it is in every backup. The same text is in `children.md` in Home's data folder, for editing in any text editor. Home looks at the file whenever a child's rules are used, so an edit counts from the next question, without a restart.
+- **The file isn't encrypted, and whoever uses that Mac account can change it.** It says so and asks for no names or family matters. An edit of the file is logged as "Someone at this Mac". If the file is deleted, Home writes it again.
+- **A mistake changes nothing.** Home keeps the last good version and names the line and the problem, on the page about each child and beside the text. Unknown headings and words count as mistakes, so a typing error isn't silently ignored.
+- **A part that is left out comes from the app,** so a later version can add parts. A home that never changed the text gets the app's new one with an update.
+- **What stays in the code:** the separate check, no answer when it fails, the form of the AI's sorting, the limits, and what a note may show. A hint and an alert about self-harm never show the message, and a worry about someone at home can't be set to an alert, whatever the file says.
+- **What stays a setting for each child:** hours, limits, topics, voice, helpline, emergency number, alerts, models, internet and pause. They differ between children. The file gives their starting values, and changing a preset there doesn't change a child who already has settings. A new topic counts for every child at once.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/children/guide` | parents | `{text, standard, fingerprint, file, problem: {line, message, text}}`. `text` is in use, `standard` came with the app, and `problem.text` is what the file holds |
+| `PUT /api/admin/children/guide` | parents | `{text, fingerprint}`. 400 names the line of a mistake. 409 means that the text or the file changed meanwhile |
+| `GET /api/admin/people/:id/rules` | parents | also `guideProblem` |
+
+Presets and topics are now names from the file. Nothing else in the addresses of ADR 043 and 044 changes, and the database version stays.
+
 ## ADR 045 · Parents read a child's chats
 
 **27 December 2026 · the server part of [#56](https://github.com/rVerma638/localGPT/issues/56), on a branch.** Adds to ADR 040 to 044. Child accounts stay turned off in every app.

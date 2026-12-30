@@ -4,6 +4,8 @@ import XCTest
 
 /// A made-up home with a child's account, for every test about what a child may ask.
 class ChildCase: HomeTestCase {
+    static func topic(_ id: String) -> ChildTopic { ChildGuide.standard.topics.first { $0.id == id }! }
+
     struct Family {
         let owner: Browser
         let robin: Browser

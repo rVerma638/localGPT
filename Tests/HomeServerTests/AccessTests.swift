@@ -81,6 +81,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .patch, "/api/admin/people/:id", ["access": false]), Route(.admin, .post, "/api/admin/people/:id/link"),
         Route(.admin, .delete, "/api/admin/people/:id"), Route(.admin, .put, "/api/admin/people/:id/limit", ["tokens": 5]),
         Route(.admin, .get, "/api/admin/people/:id/rules"), Route(.admin, .patch, "/api/admin/people/:id/rules", ["deletesChats": true]),
+        Route(.admin, .get, "/api/admin/children/guide"), Route(.admin, .put, "/api/admin/children/guide", ["text": "x", "fingerprint": "x"]),
         Route(.admin, .get, "/api/admin/people/:id/chats"), Route(.admin, .get, "/api/admin/people/:id/chats/:chat"),
         Route(.admin, .get, "/api/admin/people/:id/questions"), Route(.admin, .put, "/api/admin/people/:id/questions/:question", ["decision": "keep"]),
         Route(.admin, .get, "/api/admin/children"), Route(.admin, .put, "/api/admin/people/:id/more-time", ["minutes": 30]),
