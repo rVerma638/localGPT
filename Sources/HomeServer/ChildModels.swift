@@ -136,11 +136,13 @@ extension HomeStore {
 
     /// Asked in the step that books a message, so nothing gets around it: not a scheduled question, not another way of
     /// asking, and not a change that a parent makes meanwhile. Call it inside `locked`.
-    func checkChild(_ person: UUID, _ choice: ModelChoice, scheduled: Bool) throws {
+    /// `booked` is for a second look at a question that was booked already.
+    func checkChild(_ person: UUID, _ choice: ModelChoice, scheduled: Bool = false, booked: Bool = false, now: Date) throws {
         let account = try active(person)
         guard account.role == .child else { return }
         guard !scheduled else { throw HomeError.childChat }
         guard try childMayUse(choice, person) else { throw HomeError.childModel }
+        try checkTime(of: person, try savedRules(of: person), booked: booked, now: now)
     }
 
     /// Whether a parent can pick a model for a child now. Call it inside `locked`.

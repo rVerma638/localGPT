@@ -209,6 +209,18 @@ public final class Library: Sendable {
         return id
     }
 
+    /// Adds a document under an ID that the caller chose, also when the same file is here already.
+    package func add(_ document: ImportedDocument, as id: UUID) throws {
+        try db.locked {
+            try db.transaction {
+                try insert(id: id, kind: document.format.rawValue, title: document.title,
+                           fingerprint: document.fingerprint, bytes: document.original,
+                           length: document.length, unread: document.unreadPages,
+                           passages: document.passages, position: nil)
+            }
+        }
+    }
+
     /// Removes the source with its original, passages and index entries.
     public func delete(_ id: UUID) throws {
         try db.locked {

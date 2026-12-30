@@ -12,6 +12,8 @@ class ChildCase: HomeTestCase {
         let fake: FakeProvider
         let provider: String
 
+        static let always = Array(repeating: ["from": 0, "to": 1440], count: 7)
+
         var path: String { "/api/admin/people/\(child)/rules" }
         func small() -> [String: Any] { ["provider": provider, "model": "small"] }
 
@@ -43,6 +45,8 @@ class ChildCase: HomeTestCase {
             try await robin.join(try await owner.invite("Robin", role: "child"))
             let child = try XCTUnwrap(try server.store.account(named: "Robin")).account.id
             let family = Family(owner: owner, robin: robin, child: child, server: server, fake: fake, provider: provider)
+            // The clock on the wall must not decide how a test ends.
+            try await family.rules(["hours": ["days": Family.always], "daily": [String: Int]()])
             if ready {
                 try await family.confirm()
                 try await family.rules(["models": [family.small()]])
