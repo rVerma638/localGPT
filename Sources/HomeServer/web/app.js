@@ -2916,8 +2916,47 @@ const openUsage = () => openPage("usage", "Usage and activity", async () => {
   return [h("p", { className: "quiet" }, `Since ${new Date(view.month).toLocaleDateString(undefined, { day: "numeric", month: "long" })}. Providers charge by the token, and 1,000 tokens are about 750 English words. This page shows amounts, never messages.`),
     people, prices, h("section", { className: "section" }, h("h2", {}, "Activity"),
       h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
-        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))))))];
+        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })))))),
+    state.account.role === "owner" && h("section", { className: "section" }, h("h2", {}, "Something not working?"),
+      h("p", { className: "quiet" }, "A health report says how this home is doing, without anything private. You read it first, and then you can save it for someone who helps you."),
+      h("div", { className: "row" }, h("button", { type: "button", onclick: () => openHealth() }, "Make a health report")))].filter(Boolean);
 });
+
+/// How the home is doing, for the owner. The server made the words, and the file gets exactly the ones on the page.
+const openHealth = () => openPage("usage", "Health report", async () => {
+  const problem = rowProblem(), glance = h("ul", { className: "files" }), words = h("pre", { className: "report", tabIndex: 0, role: "group", "aria-label": "The whole report" }), made = h("p", { className: "quiet", role: "status" });
+  const read = async () => {
+    const { report, text } = await api("GET", "/diagnostics");
+    glance.replaceChildren(...glanceLines(report).map(([name, fine, what]) => h("li", {}, h("strong", {}, name), " ", h("span", { className: "badge " + (fine ? "good" : "bad") }, fine ? "Fine" : "Needs a look"), h("small", {}, what))));
+    words.textContent = text;
+    made.textContent = `Made ${new Date(report.made).toLocaleString(undefined, { dateStyle: "long", timeStyle: "medium" })}. It doesn’t change by itself.`;
+  };
+  await read();
+  const save = h("button", { type: "button", className: "main", onclick: () => {
+    saveFile(new Blob([words.textContent], { type: "text/plain" }), `localGPT Home health ${new Date().toLocaleDateString("sv")}.txt`);
+    tell("Saved as a file on this device. Home sent it to nobody.");
+  } }, "Save this report");
+  const again = h("button", { type: "button", onclick: () => run(again, problem, read, "The report is new.") }, "Make a new one");
+  return [h("p", { className: "quiet" }, "It holds numbers, dates and fixed words only. No names, chats, files, addresses or keys. Home sends it nowhere, and making it contacts no provider."),
+    h("section", { className: "section" }, h("h2", {}, "At a glance"), glance),
+    h("section", { className: "section" }, h("h2", {}, "The whole report"), h("p", { className: "quiet" }, "Read it before you pass it on. The file has exactly these words."), words, made, problem, h("div", { className: "row" }, save, again))];
+});
+
+const backupAge = { never: "No backup has been downloaded yet", recent: "Downloaded within the last week", aging: "The last one is more than a week old", old: "The last one is more than a month old" };
+const lookState = { working: "Home looks for due digests as it should", notStarted: "Home hasn’t looked for due digests yet", failing: "Home’s last look for due digests failed", stalled: "Home stopped looking for due digests" };
+const providerTrouble = { key: "turned its key down", billing: "wants its billing looked at", limit: "is limiting requests", unavailable: "wasn’t available", connection: "couldn’t be reached" };
+
+/// What the owner may want to act on, as a name, whether it's fine, and a sentence. It says less than the report, never more.
+function glanceLines({ service, storage, providers, backup, scheduler }) {
+  const hours = Math.floor(service.runningMinutes / 60);
+  const ill = providers.map(({ problem }, index) => problem && `Provider ${index + 1} ${providerTrouble[problem] ?? "had a problem"} last time`).filter(Boolean);
+  const late = [scheduler.failed > 0 && `${count(scheduler.failed, "schedule")} stopped by a problem`, scheduler.overdue > 0 && `${scheduler.overdue} overdue`, scheduler.runsWithProblem > 0 && `${count(scheduler.runsWithProblem, "run")} with a problem in the last week`].filter(Boolean);
+  return [["Home", true, `Running for ${hours ? count(hours, "hour") : count(service.runningMinutes, "minute")}`],
+    ["Space on the Mac", storage.space === "enough", { enough: "Enough is free", low: "Less than 5 GB is free", unknown: "It couldn’t be read" }[storage.space]],
+    ["Providers", providers.length > 0 && !ill.length, ill.length ? ill.join(". ") : providers.length ? `${count(providers.length, "provider")}, no known problem` : "None is added yet"],
+    ["Backup", backup.freshness === "recent", backupAge[backup.freshness]],
+    ["Digests", ["working", "notStarted"].includes(scheduler.state) && !late.length, [lookState[scheduler.state], ...late].join(". ")]];
+}
 
 /// Prices that an admin read somewhere and typed in. Home has none of its own. `changed` brings the estimates up to date.
 function priceSection(providers, rates, usage, changed) {
