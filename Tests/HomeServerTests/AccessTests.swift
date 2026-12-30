@@ -50,6 +50,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .put, "/api/models/preferred", ["provider": some, "model": "small"]),
         Route(.signedIn, .delete, "/api/chats/:id"), Route(.signedIn, .post, "/api/chats/:id/stop"), Route(.signedIn, .get, "/api/chats/:id/reply"),
         Route(.signedIn, .post, "/api/messages", ["provider": some, "model": "small", "text": "Hi"]),
+        Route(.signedIn, .post, "/api/chat-files"), Route(.signedIn, .delete, "/api/chat-files/:id"),
         Route(.signedIn, .get, "/api/files"), Route(.signedIn, .post, "/api/files"), Route(.signedIn, .post, "/api/files/search", ["text": "heron"]),
         Route(.signedIn, .get, "/api/files/:id"), Route(.signedIn, .get, "/api/files/:id/original"), Route(.signedIn, .get, "/api/files/:id/pages/:page"),
         Route(.signedIn, .delete, "/api/files/:id"), Route(.signedIn, .post, "/api/facts", ["title": "Added", "text": "Added"]),
@@ -98,6 +99,9 @@ final class AccessTests: HomeTestCase {
         Route(.owner, .delete, "/api/backup/plan"), Route(.owner, .post, "/api/backup/plan/run"),
         Route(.owner, .get, "/api/diagnostics")
     ]
+
+    /// The body of these is a file.
+    private static let uploads: Set<String> = ["/api/files", "/api/chat-files"]
 
     func testEveryAddressIsListed() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/HomeServer").standardizedFileURL
@@ -207,7 +211,7 @@ final class AccessTests: HomeTestCase {
     /// A form that arrives in two parts, with something happening in between.
     private func send(_ route: Route, _ path: String, session: String?, to server: HomeServer,
                       meanwhile: @escaping @Sendable () throws -> Void) async throws -> (status: Int, body: String) {
-        let data = route.path == "/api/files" ? Data("A slow file".utf8) : try JSONSerialization.data(withJSONObject: route.form)
+        let data = Self.uploads.contains(route.path) ? Data("A slow file".utf8) : try JSONSerialization.data(withJSONObject: route.form)
         let half = data.count / 2
         let body = AsyncThrowingStream<ByteBuffer, any Error> { output in
             output.yield(ByteBuffer(bytes: data.prefix(half)))
@@ -221,7 +225,7 @@ final class AccessTests: HomeTestCase {
                 } catch { output.finish(throwing: error) }
             }
         }
-        var headers: HTTPFields = [.origin: "http://localhost", .contentType: route.path == "/api/files" ? "application/octet-stream" : "application/json",
+        var headers: HTTPFields = [.origin: "http://localhost", .contentType: Self.uploads.contains(route.path) ? "application/octet-stream" : "application/json",
                                    .init("X-File-Name")!: "Slow.txt"]
         headers[.authorization] = "Bearer " + (session ?? "")
         let request = Request(head: .init(method: route.method, scheme: "http", authority: "localhost", path: path, headerFields: headers),
@@ -242,7 +246,7 @@ final class AccessTests: HomeTestCase {
     }
 
     private func forms(_ level: Level) -> [Route] {
-        Self.routes.filter { $0.level == level && $0.method != .get && $0.method != .delete && (!$0.form.isEmpty || $0.path == "/api/files") }
+        Self.routes.filter { $0.level == level && $0.method != .get && $0.method != .delete && (!$0.form.isEmpty || Self.uploads.contains($0.path)) }
     }
 
     func testAccessThatEndsWhileAFormArrives() async throws {
