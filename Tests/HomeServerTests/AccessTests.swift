@@ -36,6 +36,7 @@ final class AccessTests: HomeTestCase {
         Route(.anyone, .get, "/api/state"), Route(.anyone, .get, "/api/presence/:challenge"), Route(.anyone, .post, "/api/setup"),
         Route(.anyone, .post, "/api/session"), Route(.anyone, .delete, "/api/session"), Route(.anyone, .post, "/api/join"),
         Route(.anyone, .post, "/api/join/check"), Route(.anyone, .post, "/api/restore"),
+        Route(.anyone, .post, "/api/devices"),
 
         Route(.signedIn, .post, "/api/password", ["current": "not this one", "new": "another password"]),
         Route(.signedIn, .delete, "/api/sessions/others"), Route(.signedIn, .get, "/api/usage"),
@@ -59,7 +60,8 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .put, "/api/digests/:id", ["name": "Changed", "files": [some]]), Route(.signedIn, .delete, "/api/digests/:id"), Route(.signedIn, .post, "/api/digests/:id/run"),
         Route(.signedIn, .post, "/api/digests/:id/schedules", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
         Route(.signedIn, .patch, "/api/schedules/:id", ["active": false]), Route(.signedIn, .delete, "/api/schedules/:id"),
-        Route(.signedIn, .delete, "/api/runs/:run"),
+        Route(.signedIn, .delete, "/api/runs/:run"), Route(.signedIn, .post, "/api/devices/code"),
+        Route(.signedIn, .get, "/api/devices"), Route(.signedIn, .delete, "/api/devices/:id"),
         Route(.signedIn, .get, "/api/tasks"),
         Route(.signedIn, .post, "/api/tasks", ["name": "Added", "prompt": "Hi", "provider": some, "model": "small", "when": ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"], "limit": ["tokens": 5]]),
         Route(.signedIn, .post, "/api/tasks/preview", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),
@@ -96,6 +98,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
+        Route(.owner, .get, "/api/admin/access"), Route(.owner, .put, "/api/admin/access", ["on": false]),
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup/plan"), Route(.owner, .put, "/api/backup/plan", ["folder": "/nowhere", "every": "day", "keep": 3]),

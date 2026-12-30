@@ -95,6 +95,7 @@ class FakeProvider {
 /// The home server in a process of its own, with a new folder. `kill` is a crash: nothing gets a chance to finish.
 class Server {
   output = "";
+  env = {};
 
   async start() {
     this.folder ??= fs.mkdtempSync(path.join(os.tmpdir(), "localgpt-home-test-"));
@@ -102,7 +103,7 @@ class Server {
       const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => done(port)); });
     });
     this.origin = `http://127.0.0.1:${this.port}`;
-    const child = spawn(SERVER, [this.folder, String(this.port), ...this.extras ?? []], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(SERVER, [this.folder, String(this.port), ...this.extras ?? []], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...this.env } });
     this.child = child;
     this.ended = new Promise((done) => { child.on("exit", done); child.on("error", done); });
     let printed = "";
@@ -373,4 +374,4 @@ function workflow(name, body, { desktop, tasks, ...options } = {}) {
   });
 }
 
-module.exports = { ENGINE, FakeProvider, KEY, SERVER, assert, eventually, sleep, workflow };
+module.exports = { ENGINE, FakeProvider, KEY, SERVER, Server, assert, eventually, sleep, workflow };
