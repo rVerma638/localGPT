@@ -96,6 +96,13 @@ To make a release: put its number in `VERSION`, merge, wait for both Mac checks 
 
 On the first day, make a backup code and a recovery code, print both, and download a backup.
 
+### Voice
+
+- **Speak** beside the message box records what you say. Press **Done**, check the words in the message box and send them. The first time, an admin has to press it on the Mac where Home runs and choose **Get it ready**.
+- **Read aloud** under an answer reads it with a voice of your device. For a better one on a Mac, download a Premium or Enhanced voice in System Settings, Accessibility.
+
+The Mac writes down your words itself. The sound is never saved or sent to an AI provider, and your words go to one only when you send them.
+
 ### People
 
 - **Invite.** In **People**, enter a name and choose **Create invitation**. Send the link privately. It works once, for 3 days, in a browser on this Mac. The person chooses their own password.

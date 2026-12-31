@@ -18,6 +18,7 @@ public final class HomeServer: Sendable {
     let modelTests = ModelTestDesk()
     let backups = BackupDesk()
     let pulse = SchedulerPulse()
+    let voice = VoiceDesk(HomeServer.macSpeech)
     let started = Date()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
@@ -163,6 +164,7 @@ public final class HomeServer: Sendable {
         addDigests(to: router)
         addPromptTasks(to: router)
         addDiagnostics(to: router)
+        addVoice(to: router)
         return router
     }
 

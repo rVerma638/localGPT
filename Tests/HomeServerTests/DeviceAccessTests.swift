@@ -191,6 +191,8 @@ final class DeviceAccessTests: HomeTestCase {
             "GET /api/presence/:challenge", "POST /api/setup", "POST /api/join", "POST /api/join/check", "POST /api/restore",
             "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
             "POST /api/admin/providers", "PATCH /api/admin/providers/:id", "DELETE /api/admin/providers/:id",
+            // It can make macOS ask someone at the Mac.
+            "POST /api/admin/voice",
             "GET /api/admin/access", "PUT /api/admin/access", "POST /api/devices/code",
             // The health report is for someone at the Mac.
             "GET /api/diagnostics",

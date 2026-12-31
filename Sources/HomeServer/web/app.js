@@ -37,6 +37,7 @@ const session = {
   end() {
     session.ended++;
     opening++;
+    hush();
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
@@ -724,6 +725,7 @@ async function leaveProjects(gone, own) {
   let turn = opening;
   if (inView) {
     turn = ++opening;
+    hush();
     state.reply?.abort();
     Object.assign(state, { reply: null, chat: null });
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
@@ -1059,6 +1061,7 @@ async function sendOnce(question) {
 /// `demo` is the offline demo, when someone chose it for this new chat. It lasts for that chat only, and never in a project.
 async function openChat(id, message, project = state.project, demo) {
   let turn = ++opening;
+  hush();
   state.reply?.abort();
   state.reply = null;
   reopen = null;
@@ -1115,6 +1118,9 @@ async function openChat(id, message, project = state.project, demo) {
     },
   });
   const fit = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + 2 + "px"; };
+  // Turning a phone changes how many lines the text takes.
+  let width = 0;
+  new ResizeObserver(() => { if (input.clientWidth !== width) { width = input.clientWidth; requestAnimationFrame(fit); } }).observe(input);
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
     h("option", { value: index }, modelName(model) + " · " + model.provider + (standing(model).picker ?? ""))));
   const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
@@ -1214,6 +1220,7 @@ async function openChat(id, message, project = state.project, demo) {
   const about = demo || saved?.chat.demo || isChild() ? null : filePicker(turn, project, saved, problem);
   drawFiles = () => { about?.draw(); update(); };
   const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
+  const talk = listener(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose, limits = null;
   if (saved?.chat.archived) {
@@ -1230,8 +1237,8 @@ async function openChat(id, message, project = state.project, demo) {
       if (now === opening) openChat(null);
     };
   } else {
-    const box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, input,
-      about?.names, about?.panel, templates.panel,
+    const box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, h("div", { className: "words" }, input, talk?.button),
+      about?.names, about?.panel, templates.panel, talk?.panel,
       h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, onMac && !isChild() && templates.button), button));
     // The box goes away while a child can't ask, so what went wrong stays outside it.
     if (isChild()) limits = childLimits(id, own, box, problem, (item) => send(item.question, item.id));
@@ -1460,8 +1467,220 @@ function bubble(message) {
   if (fromHome) holder.append(fromHome);
   if (message.usage) holder.append(h("div", { className: "note used", title: "Tokens are the pieces of words that providers count and charge for." },
     `${message.usage.input.toLocaleString()} tokens read · ${message.usage.output.toLocaleString()} written`));
-  if (message.text && !waiting) holder.append(copyButton("Copy reply", message.text));
+  if (message.text && !waiting) holder.append(...[copyButton("Copy reply", message.text), readButton(message.text)].filter(Boolean));
   return holder;
+}
+
+// Voice
+
+/// Ends what is being recorded or read aloud here. There is never more than one of them.
+let hush = () => {};
+
+/// The language of this browser, for what is said and for the voice.
+const language = () => navigator.language || "en-US";
+
+/// The words of an answer as someone would read them out: without marks, web addresses and code.
+function toSay(text) {
+  const page = h("div", {}, markdown(text.replace(/\s*\[S\d+\]/g, "")));
+  for (const code of page.querySelectorAll(".code")) code.replaceWith(h("p", {}, "There is code here, which is on the screen."));
+  for (const cell of page.querySelectorAll(":is(th, td) + :is(th, td)")) cell.prepend(", ");
+  for (const block of page.querySelectorAll("p, li, h3, h4, tr, br")) { block.before("\n"); block.after("\n"); }
+  // One sentence at a time, because browsers cut off long texts.
+  return page.textContent.replace(/https?:\/\/\S+/g, "a web address").split("\n").flatMap((line) => line.split(/(?<=[.!?…。！？।])\s+/))
+    .map((part) => part.trim()).filter((part) => /[\p{L}\p{N}]/u.test(part));
+}
+
+/// A voice of this device itself. Some browsers also have voices that send the text to their maker, and those are left out.
+async function ownVoice() {
+  const all = () => speechSynthesis.getVoices();
+  // The first time, a browser may still be collecting them.
+  for (let wait = 0; !all().length && wait < 10; wait++) await new Promise((done) => setTimeout(done, 100));
+  const own = all().filter((voice) => voice.localService), wanted = language().toLowerCase();
+  const name = (voice) => voice.lang.replace("_", "-").toLowerCase();
+  const exact = own.filter((voice) => name(voice) === wanted), near = own.filter((voice) => name(voice).split("-")[0] === wanted.split("-")[0]);
+  const fits = exact.length ? exact : near;
+  // A Mac also lists joke voices, so the first one isn't good enough.
+  return fits.find((voice) => /premium|enhanced/i.test(voice.name)) ?? fits.find((voice) => voice.default)
+    ?? fits.find((voice) => /^(Samantha|Daniel|Karen|Moira|Rishi|Tessa)/.test(voice.name)) ?? fits[0];
+}
+
+/// Reads a text aloud on this device. `ended` is called once, with an error if it didn't work.
+function readAloud(text, ended) {
+  hush();
+  let over = false;
+  const finish = (error) => {
+    if (over) return;
+    over = true;
+    hush = () => {};
+    speechSynthesis.cancel();
+    ended(error);
+  };
+  hush = () => finish();
+  const parts = toSay(text);
+  ownVoice().then((voice) => {
+    if (over) return;
+    if (!voice) throw new Error("This device has no voice for your language");
+    const next = () => {
+      if (over) return;
+      if (!parts.length) { finish(); return; }
+      const part = new SpeechSynthesisUtterance(parts.shift());
+      part.voice = voice;
+      part.lang = voice.lang;
+      part.onend = next;
+      part.onerror = () => finish(new Error("Couldn’t read this aloud"));
+      speechSynthesis.speak(part);
+    };
+    next();
+  }).catch(finish);
+}
+
+function readButton(text) {
+  if (!("speechSynthesis" in window)) return null;
+  const label = "Read aloud";
+  const button = h("button", { type: "button", className: "plain copy", onclick: () => {
+    if (button.textContent === "Stop reading") { hush(); return; }
+    readAloud(text, (error) => {
+      button.textContent = error?.message ?? label;
+      if (error) { say(error.message); setTimeout(() => { if (button.textContent === error.message) button.textContent = label; }, 4000); }
+    });
+    button.textContent = "Stop reading";
+  } }, label);
+  return button;
+}
+// It goes on after the page is gone in some browsers.
+addEventListener("pagehide", () => hush());
+
+/// The sound of a recording, as the server reads it: one channel of 16-bit numbers, 16,000 a second.
+async function toSamples(recording) {
+  const sound = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await recording.arrayBuffer());
+  const channels = Array.from({ length: sound.numberOfChannels }, (_, index) => sound.getChannelData(index));
+  return Int16Array.from(channels[0], (_, at) => Math.max(-1, Math.min(1, channels.reduce((sum, channel) => sum + channel[at], 0) / channels.length)) * 32767);
+}
+
+/// Sends a recording to the home Mac, which writes it down. The browser's own recognition isn't used, because it can send
+/// the sound to the browser's maker.
+async function writeDown(recording) {
+  const same = session.same(), body = await toSamples(recording).catch(() => { throw new Error("This browser couldn’t prepare the recording. Try again."); });
+  const response = await fetch("/api/voice/text?language=" + encodeURIComponent(language()), { method: "POST", body,
+    headers: { ...session.headers(), "Content-Type": "application/octet-stream" } }).catch(() => { throw new Error(silent); });
+  const data = await response.json().catch(() => null);
+  same();
+  if (response.status === 401 && state.account) signedOut();
+  if (!response.ok) throw new Error(data?.error ?? "The home Mac couldn’t write this down. Try again.");
+  return data.text;
+}
+
+const microphoneTroubles = {
+  NotAllowedError: "This browser may not use the microphone. Allow it for this page in the browser’s settings, and for the browser in the device’s privacy settings.",
+  NotFoundError: "No microphone was found on this device.",
+  NotReadableError: "The microphone is in use by another app.",
+};
+
+/// The button that turns speech into text in the message box. Nothing is sent to an AI until the person sends it.
+/// Null where a browser allows no microphone, which includes every page of another device without an encrypted connection.
+function listener(turn, input, changed) {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) return null;
+  const panel = h("div", { className: "picker talk", hidden: true });
+  const button = h("button", { type: "button", title: "Say your message", onclick: () => finish ? finish() : listen() }, "Speak");
+  let finish = null;
+  const show = (...content) => { panel.hidden = !content.length; panel.replaceChildren(...content); };
+  const trouble = (text) => show(h("p", { className: "bad", role: "alert" }, text));
+
+  const listen = async () => {
+    hush();
+    let over = false, stream, timer;
+    const release = () => {
+      clearInterval(timer);
+      for (const track of stream?.getTracks() ?? []) track.stop();
+    };
+    const end = () => {
+      if (over) return;
+      over = true;
+      release();
+      hush = () => {};
+      finish = null;
+      button.textContent = "Speak";
+      button.classList.remove("main");
+      button.disabled = false;
+      show();
+    };
+    // Whatever else starts, or another page, ends this without a trace.
+    hush = end;
+    button.disabled = true;
+    try {
+      const { standing, failed, seconds: longest } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
+      if (over) return;
+      if (standing !== "ready") { end(); getReady(standing, failed); return; }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (over) { release(); return; }
+      const recorder = new MediaRecorder(stream), parts = [];
+      recorder.ondataavailable = (event) => parts.push(event.data);
+      const stopped = new Promise((done) => { recorder.onstop = done; });
+      const time = h("span", { "aria-hidden": "true" }, "0:00"), started = Date.now();
+      const done = new Promise((resolve) => { finish = resolve; });
+      timer = setInterval(() => {
+        const seconds = Math.floor((Date.now() - started) / 1000);
+        time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        if (seconds >= longest) finish?.();
+      }, 250);
+      recorder.start();
+      button.textContent = "Done";
+      button.classList.add("main");
+      button.disabled = false;
+      show(h("div", { className: "row" }, h("p", {}, h("span", { role: "status" }, "Listening… "), time),
+        h("button", { type: "button", className: "plain", onclick: () => { end(); button.focus(); } }, "Cancel")));
+      await done;
+      finish = null;
+      button.disabled = true;
+      // Someone can cancel in the same moment, and then the recorder has stopped by itself.
+      if (recorder.state !== "inactive") recorder.stop();
+      await stopped;
+      release();
+      if (over) return;
+      show(h("p", { className: "quiet", role: "status" }, "Writing it down…"));
+      const text = await writeDown(new Blob(parts, { type: recorder.mimeType }));
+      if (over || turn !== opening) return;
+      end();
+      if (!text) { trouble("Home didn’t hear any words. Try again, closer to the microphone."); button.focus(); return; }
+      input.value = [input.value.trimEnd(), text].filter(Boolean).join(" ");
+      changed();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      say("Your words are in the message box. Send them when they’re right.");
+    } catch (error) {
+      if (over) return;
+      end();
+      trouble(microphoneTroubles[error.name] ?? error.message);
+      button.focus();
+    }
+  };
+
+  /// Speech has to be made ready once on the Mac, by an admin there.
+  const getReady = (standing, failed) => {
+    if (turn !== opening) return;
+    if (standing === "unsupported") { trouble("The home Mac can’t write down speech in this browser’s language. On the Mac, check that Dictation is on for it in System Settings, Keyboard."); return; }
+    if (standing === "refused") { trouble(`macOS doesn’t let Home write down speech. On the Mac, open System Settings, Privacy & Security, Speech Recognition, and allow ${homeName}.`); return; }
+    if (standing === "preparing") {
+      show(h("p", { role: "status" }, "The Mac is getting ready to listen. This can take a few minutes."));
+      setTimeout(async () => {
+        if (turn !== opening || panel.hidden || !panel.querySelector("[role=status]")) return;
+        const now = await api("GET", "/voice?language=" + encodeURIComponent(language())).catch(() => ({ standing: "preparing" }));
+        if (turn !== opening || panel.hidden) return;
+        if (now.standing === "ready") show(h("p", { role: "status" }, "Ready. Press Speak and say your message.")); else getReady(now.standing, now.failed);
+      }, 2000);
+      return;
+    }
+    if (!managesHome() || !onMac) { trouble(`Speech isn’t set up yet. ${managesHome() ? "Press Speak once" : "Ask an admin to press Speak once"} on the Mac where Home runs.`); return; }
+    const problem = h("p", { className: "bad", role: "alert", hidden: !failed }, "That didn’t work. Check the Mac’s internet connection and try again.");
+    const go = h("button", { type: "button", className: "main", onclick: () => run(go, problem, async () => {
+      const now = await api("POST", "/admin/voice", { language: language() });
+      if (now.standing === "ready") show(h("p", { role: "status" }, "Ready. Press Speak and say your message.")); else getReady(now.standing, now.failed);
+    }) }, "Get it ready");
+    show(h("p", {}, "The Mac has to get ready to listen first. It may download Apple’s speech model for your language, or ask for your permission. After that it works without the internet, and the sound never leaves this Mac."), problem,
+      h("div", { className: "row" }, go, h("button", { type: "button", onclick: () => { show(); button.focus(); } }, "Not now")));
+    go.focus();
+  };
+  return { panel, button };
 }
 
 // A child's account
@@ -3172,6 +3391,7 @@ const sureButton = (label, question, problem, action, done) => askTwice(label, q
 /// Leaves the chat and shows a page once its content has loaded.
 async function openPage(id, title, load) {
   const turn = ++opening;
+  hush();
   state.reply?.abort();
   state.reply = null;
   state.chat = null;

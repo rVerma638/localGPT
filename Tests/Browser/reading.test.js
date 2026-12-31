@@ -30,7 +30,7 @@ workflow("A parent reads a child’s chats and changes nothing", async (home) =>
   await owner.text("What Robin wrote is on the right.").waitFor();
   const main = page.getByRole("main");
   assert.equal(await main.getByRole("textbox").count(), 0, "a parent can’t write in it");
-  assert.deepEqual(await main.getByRole("button").allInnerTexts(), ["All of Robin’s chats", "Copy reply"]);
+  assert.deepEqual(await main.getByRole("button").allInnerTexts(), ["All of Robin’s chats", "Copy reply", "Read aloud"]);
   // So does an open chat.
   await child.button("Why is the sky blue?").click();
   await child.text("Hello from the stand-in.").waitFor();
