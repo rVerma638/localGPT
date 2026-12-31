@@ -40,7 +40,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null });
+    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null, children: [] });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -175,7 +175,7 @@ function saveFile(file, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null, children: [] };
 
 // Setup and sign-in
 
@@ -365,6 +365,7 @@ let frame, list, main, search;
 
 /// Shows the pages this person's role has a use for.
 function offerPages() {
+  drawWaiting();
   for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
   for (const id of ["files", "projects", "digests"]) document.querySelector("#" + id).hidden = isChild();
   if (!onMac) document.querySelector("#projects").hidden = true;
@@ -381,7 +382,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null });
+  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null, children: [] });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -414,6 +415,7 @@ async function openHome() {
     main);
   root.replaceChildren(frame);
   offerPages();
+  lookAfterChildren();
   const turn = opening;
   let chats, models, projects;
   try {
@@ -513,7 +515,7 @@ function drawList(current) {
     const button = document.getElementById(page);
     if ((current ?? "new") === page) {
       button.setAttribute("aria-current", "page");
-      if (current) document.title = button.textContent + " · localGPT Home";
+      if (current) document.title = button.firstChild.textContent + " · localGPT Home";
     } else button.removeAttribute("aria-current");
   }
   offerPages();
@@ -910,6 +912,7 @@ async function lookAgain() {
     if (state.account?.id !== id) return;
     // Also when another page was opened meanwhile. The next look only sees that nothing changed since this one.
     if (state.account.role !== role) offerPages();
+    lookAfterChildren();
     await readProjects();
     if (state.account?.id === id) await readNews();
     if (turn !== opening || state.account?.id !== id) return;
@@ -3193,10 +3196,12 @@ const roleNames = { owner: "Owner", admin: "Admin", member: "Member", child: "Ch
 
 const openPeople = () => openPage("people", "People", async () => {
   const mine = opening;
-  let [view, devices] = await Promise.all([api("GET", "/admin/people"), deviceList(false)]);
+  let [view, devices] = await Promise.all([api("GET", "/admin/people"), deviceList(false), lookAfterChildren()]);
   const list = h("div", {});
-  const draw = () => list.replaceChildren(...view.people.map((entry) => personSection(entry, view, take)));
-  const take = (next) => { view = next; draw(); };
+  let news, fresh = null;
+  const draw = () => { news = state.children; list.replaceChildren(...view.people.map((entry) => personSection(entry, view, take, fresh))); };
+  /// `rules` are those of a child who was just invited.
+  const take = (next, rules = null) => { view = next; fresh = rules; draw(); };
   draw();
   refreshPage = async (turn) => {
     // Never under someone's hands: a new link is shown only once, and a question may be waiting for its answer.
@@ -3204,16 +3209,18 @@ const openPeople = () => openPage("people", "People", async () => {
     if (mine === turn && turn === opening) await devices?.look();
     if (busy()) return;
     const before = view, next = await api("GET", "/admin/people");
-    if (!busy() && view === before && JSON.stringify(next) !== JSON.stringify(view)) take(next);
+    if (!busy() && view === before && JSON.stringify([next, state.children]) !== JSON.stringify([view, news])) take(next);
   };
-  return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. No page here shows another person’s chats."),
-    list, devices?.node, onMac ? inviteSection(view.canInviteAdmins, take)
-      : h("p", { className: "quiet" }, "Invite people on the Mac where Home runs. Invitations and links for a new password open only there.")].filter(Boolean);
+  return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. "
+    + (view.canInviteChildren ? "The owner and admins are the parents of a child’s account and set its rules." : "No page here shows another person’s chats.")),
+    list, devices?.node, onMac ? inviteSection(view, take)
+      : h("p", { className: "quiet" }, "Invite people on the Mac where Home runs. Invitations and links for a new password open only there."
+        + (view.canInviteChildren ? " A child’s rules and questions are there too." : ""))].filter(Boolean);
 });
 
 const day = (date) => new Date(date).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
 
-function personSection({ person, isYou, canManage, canChangeRole }, view, take) {
+function personSection({ person, isYou, canManage, canChangeRole }, view, take, fresh) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const path = "/admin/people/" + person.id;
   const status = person.status === "off" ? "Access turned off"
@@ -3221,16 +3228,21 @@ function personSection({ person, isYou, canManage, canChangeRole }, view, take) 
       : person.linkExpires && `A link for a new password works until ${day(person.linkExpires)}.`;
   const change = (method, end, body) => async () => take(await api(method, path + end, body));
   const button = (label, action, done) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action, done) }, label); return control; };
-  const other = person.role === "admin" ? "member" : "admin";
+  const other = person.role === "member" ? "admin" : "member";
   return h("section", { className: "section", "data-row": person.id },
     h("div", { className: "head" }, h("h2", {}, person.name + (isYou ? " (you)" : "")), h("span", { className: "quiet" }, roleNames[person.role])),
     status && h("p", { className: "quiet" }, status), problem,
     view.linkFor === person.id && linkPanel(view.link, person),
+    fresh?.id === person.id && childSetUp(person.name, fresh, async (values) => { await api("PATCH", path + "/rules", values); take(view); }),
+    person.role === "child" && canManage && childNewsLines(person.id).map((line) => h("p", {}, line)),
     canManage && h("div", { className: "row" },
+      onMac && person.role === "child" && h("button", { type: "button", className: "main", onclick: () => openChild(person) }, "Rules and questions"),
       person.status === "off" && button("Turn on access", change("PATCH", "", { access: true }), `${person.name} can sign in again.`),
       onMac && person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
       onMac && person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
-      canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other }), `${person.name} is now ${other === "admin" ? "an admin" : "a member"}.`),
+      onMac && canChangeRole && person.role === "child" && person.status !== "off" && sureButton("Make member", "End all rules?", problem, change("PATCH", "", { role: "member" }), `${person.name} is now a member, without a child’s rules.`),
+      onMac && canChangeRole && person.role === "member" && view.canInviteChildren && person.status !== "off" && sureButton("Make child account", "Close files, projects and schedules?", problem, change("PATCH", "", { role: "child" }), `${person.name} now has a child’s account. Choose a model in its rules.`),
+      canChangeRole && person.role !== "child" && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other }), `${person.name} is now ${other === "admin" ? "an admin" : "a member"}.`),
       person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false }), `${person.name} is signed out and can’t sign in.`),
       person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""), "Invitation cancelled.")));
 }
@@ -3309,20 +3321,306 @@ function deviceSection(devices) {
   };
 }
 
-function inviteSection(canInviteAdmins, take) {
+function inviteSection({ canInviteAdmins, canInviteChildren }, take) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const save = h("button", { type: "submit", className: "main" }, "Create invitation");
+  const about = h("p", { className: "quiet", hidden: true }, "A child can ask nothing until you choose a model in its rules. Hours, limits and topics start with careful values that you can change.");
+  const fit = () => { about.hidden = role.value !== "child"; };
+  const role = h("select", { name: "role", onchange: fit }, h("option", { value: "member" }, "Member"),
+    canInviteAdmins && h("option", { value: "admin" }, "Admin"), canInviteChildren && h("option", { value: "child" }, "Child"));
   const form = h("form", { className: "panel", onsubmit: (event) => {
     event.preventDefault();
     run(save, problem, async () => {
-      take(await api("POST", "/admin/people", Object.fromEntries(new FormData(form))));
+      const view = await api("POST", "/admin/people", Object.fromEntries(new FormData(form)));
+      // The questions about a new child come with its rules. Without them, they are asked on its own page.
+      const rules = role.value === "child" ? await api("GET", `/admin/people/${view.linkFor}/rules`).catch(() => null) : null;
+      await lookAfterChildren();
+      take(view, rules);
       form.reset();
+      fit();
       root.querySelector("main .panel input[readonly]")?.focus();
     });
   } }, field("Name they’ll sign in with", { name: "name", maxLength: 60, autocomplete: "off" }),
-  h("label", {}, "Role", h("select", { name: "role" }, h("option", { value: "member" }, "Member"), canInviteAdmins && h("option", { value: "admin" }, "Admin"))),
+  h("label", {}, "Role", role), about,
   problem, h("div", { className: "row" }, save));
   return h("section", { className: "section" }, h("h2", {}, "Invite someone"), form);
+}
+
+// A child's rules, for parents
+
+/// What a child's page and Home's reply to a worry offer besides a grown-up. A helpline starts off, and until a parent
+/// has answered, the choice stays open.
+function helpChoice({ rules: { help }, helplines }) {
+  const known = helplines.findIndex((line) => line.name === help.line?.name && line.contact === help.line?.contact), own = help.line && known < 0;
+  const name = h("input", { maxLength: 80, required: true, autocomplete: "off", value: own ? help.line.name : "" });
+  const contact = h("input", { maxLength: 80, required: true, autocomplete: "off", placeholder: "Such as: call 555-0100", value: own ? help.line.contact : "" });
+  const other = h("div", { className: "fields" }, h("label", {}, "Name of the helpline", name), h("label", {}, "How to reach it", contact));
+  const pick = h("select", { required: true, onchange: () => fit() }, !help.decided && h("option", { value: "", disabled: true }, "Choose one, or none"), h("option", { value: "none" }, "None"),
+    helplines.map((line, index) => h("option", { value: index }, `${line.name}: ${line.contact}`)), h("option", { value: "own" }, "Another one"));
+  const about = h("p", { className: "quiet" });
+  const emergency = h("input", { type: "checkbox", checked: help.emergency.shown, onchange: () => fit() });
+  const number = h("input", { type: "tel", maxLength: 20, required: true, autocomplete: "off", value: help.emergency.number, "aria-label": "Emergency number" });
+  // A field that is out of sight must not hold back the form.
+  const fit = () => {
+    other.hidden = name.disabled = contact.disabled = pick.value !== "own";
+    number.hidden = number.disabled = !emergency.checked;
+    about.textContent = ["", "none"].includes(pick.value) ? "Without one, the child’s page and Home’s replies name no helpline." : "It shows at the top of every page of the child, and in Home’s reply to a worry. "
+      + (pick.value === "own" ? "Try it yourself first, to be sure that it is right." : "It is for the United States.");
+  };
+  pick.value = own ? "own" : known >= 0 ? String(known) : help.decided ? "none" : "";
+  fit();
+  return { fields: h("div", { className: "fields" }, h("label", {}, "Helpline", pick), about, other,
+    h("label", { className: "check" }, emergency, h("span", {}, "Name the emergency number", h("small", {}, "On the child’s page with the rules, and in Home’s reply to a worry."))), number),
+  values: () => ({ helpline: pick.value === "none" ? {} : pick.value === "own" ? { name: name.value.trim(), contact: contact.value.trim() } : helplines[pick.value],
+    emergency: { shown: emergency.checked, number: number.value.trim() || help.emergency.number } }) };
+}
+
+/// What Home doesn't tell the parents, in the server's own words.
+const alertNote = (words) => h("p", { className: "warning" }, h("strong", {}, words.replace(/\. .*$/s, ".")), words.replace(/^[^.]*\./, ""));
+
+/// Asked once, when a child's account is new.
+function childSetUp(name, view, save) {
+  const problem = rowProblem(), choice = helpChoice(view), button = h("button", { type: "submit", className: "main" }, "Save");
+  const year = view.rules.born ? null : h("input", { type: "number", inputMode: "numeric", min: new Date().getFullYear() - 20, max: new Date().getFullYear(), placeholder: "Not needed" });
+  return h("form", { className: "panel", "aria-label": `Set up ${name}’s account`, onsubmit: (event) => {
+    event.preventDefault();
+    run(button, problem, () => save({ ...choice.values(), ...year?.value && { born: { year: Number(year.value) } } }), "Saved. You can change it later.");
+  } }, h("h3", {}, `Set up ${name}’s account`), year && h("label", {}, "Year of birth, to start with rules for the age", year),
+  h("p", {}, `Should ${name}’s page show a helpline?`), choice.fields, alertNote(view.alertNote), problem, h("div", { className: "row" }, button));
+}
+
+/// Reads what waits for the parents. A failure shows nothing new, because the next look comes soon.
+async function lookAfterChildren() {
+  if (!managesHome() || !onMac) return;
+  const children = await api("GET", "/admin/children").catch(() => null);
+  if (!children || !state.account) return;
+  state.children = children;
+  drawWaiting();
+}
+
+function drawWaiting() {
+  const button = document.querySelector("#people"), waiting = state.children.reduce((sum, { waiting, time }) => sum + waiting + (time.asked ? 1 : 0), 0);
+  button?.querySelector(".badge")?.remove();
+  if (waiting && managesHome()) button?.append(h("span", { className: "badge good" }, ` ${waiting} waiting`));
+}
+
+const childNewsLines = (id) => state.children.filter((child) => child.id === id).flatMap(({ time, waiting }) =>
+  [time.asked && "Asked for more time.", waiting > 0 && `${count(waiting, "question")} or alert${waiting === 1 ? "" : "s"} to look at.`, time.state === "paused" && "Paused."].filter(Boolean));
+
+const openChild = (person) => openPage("people", person.name, async () => {
+  const mine = opening, path = "/admin/people/" + person.id, name = person.name;
+  let view, questions;
+  const now = h("div", {}), asked = h("div", {}), rules = h("div", {});
+  const change = async (method, end, body, place) => takeRules(await api(method, path + end, body), place);
+  const save = (values, place) => change("PATCH", "/rules", values, place);
+  const drawNow = () => now.replaceChildren(...childNow(name, view, save, (minutes) => change("PUT", "/more-time", minutes === undefined ? {} : { minutes })));
+  const drawAsked = () => asked.replaceChildren(...childQuestions(name, questions, async (id, decision) => {
+    questions = await api("PUT", `${path}/questions/${id}`, { decision });
+    drawAsked();
+    lookAfterChildren();
+    // The topics may have changed with it.
+    if (decision === "always") takeRules(await api("GET", path + "/rules"));
+  }));
+  /// The settings are drawn again only after a change, so nothing under someone's hands goes away. The keyboard goes on
+  /// from `place`.
+  function takeRules(next, place) {
+    view = next;
+    drawNow();
+    const open = [...rules.querySelectorAll("details[open]")].map((part) => part.id);
+    rules.replaceChildren(...childSettings(name, view, save, takeProvider));
+    for (const part of rules.querySelectorAll("details")) part.open = open.includes(part.id);
+    if (place) rules.querySelector(place)?.focus({ preventScroll: true });
+    lookAfterChildren();
+  }
+  const takeProvider = async () => takeRules(await api("GET", path + "/rules"), "#rule-models summary");
+  [view, questions] = await Promise.all([api("GET", path + "/rules"), api("GET", path + "/questions")]);
+  takeRules(view);
+  drawAsked();
+  refreshPage = async (turn) => {
+    const busy = () => mine !== turn || turn !== opening || main.querySelector("[data-asking], button:disabled");
+    if (busy()) return;
+    const before = [view, questions], next = await Promise.all([api("GET", path + "/rules"), api("GET", path + "/questions")]);
+    if (busy() || view !== before[0] || questions !== before[1]) return;
+    if (JSON.stringify(next[0].time) !== JSON.stringify(view.time)) { view = { ...view, time: next[0].time }; drawNow(); }
+    if (JSON.stringify(next[1]) !== JSON.stringify(questions)) { questions = next[1]; drawAsked(); }
+  };
+  return [h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people")), now, asked, rules];
+});
+
+/// Today: how much was used, a wish for more time, and the pause.
+function childNow(name, { time, rules }, save, give) {
+  const problem = rowProblem();
+  const act = (label, action, done, className) => { const button = h("button", { type: "button", className, onclick: () => run(button, problem, action, done) }, label); return button; };
+  const minutes = [[15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]].map(([minutes, label]) => act("Give " + label, () => give(minutes), `${name} has ${label} from now.`));
+  const words = { open: time.extraUntil ? `Extra time until ${clock(time.extraUntil)}.` : "Can ask questions now.", closed: "Outside the hours" + (time.opens ? `, until ${whenNext(time.opens).replace(/^at /, "")}.` : "."),
+    used: "Today’s limit is used up.", paused: "Paused. No question is answered until you end it." }[time.state];
+  return [h("section", { className: "section" }, h("h2", {}, "Today"),
+    h("p", { role: "status" }, `${words} ${count(time.used.messages, "question")} and ${time.used.minutes ? "about " + count(time.used.minutes, "minute") : "less than a minute"} today.`), problem,
+    time.asked && time.state !== "paused" ? h("div", { className: "panel" }, h("p", {}, `${name} asked for more time at ${clock(time.asked)}.`), h("div", { className: "row" }, ...minutes, act("Not now", () => give(), `${name} can ask again in half an hour.`)))
+      : time.state !== "paused" && h("details", {}, h("summary", {}, "Give more time"), h("div", { className: "row actions" }, ...minutes, time.extraUntil && act("End the extra time", () => give(), "The extra time is over."))),
+    h("div", { className: "row actions" }, rules.paused ? act("End the pause", () => save({ paused: false }), `${name} can go on, within the rules.`, "main")
+      : act("Pause now", () => save({ paused: true }), `Paused. Replies to ${name} have stopped.`)))];
+}
+
+/// Questions that Home kept for a parent, and alerts. The ones nobody has looked at come first.
+function childQuestions(name, questions, decide) {
+  const waiting = questions.filter(({ state }) => state === "waiting"), earlier = questions.filter(({ state }) => state !== "waiting");
+  const row = (item) => {
+    const problem = rowProblem();
+    const act = (label, decision, done) => { const button = h("button", { type: "button", onclick: () => run(button, problem, () => decide(item.id, decision), done) }, label); return button; };
+    const answer = { waiting: "", allowed: "You said yes. It hasn’t been asked again yet.", used: "You said yes, and it was asked again.", kept: "You kept it for a talk.", seen: "" }[item.state];
+    // Alerts about self-harm and hints to check in come without the question, and there is no more to them than their words.
+    const alert = ["alert", "selfHarm"].includes(item.kind) && h("strong", {}, "Alert: ");
+    return h("li", {}, h("p", {}, alert, item.question ? `“${item.question}”` : item.why), h("small", {}, moment(item.at)), item.question && h("p", { className: "quiet" }, item.why), answer && h("p", {}, answer), problem,
+      h("div", { className: "row" }, item.kind !== "held" ? item.state === "waiting" && act("I’ve read it", "seen", "Marked as read.")
+        : item.state !== "used" && [item.state !== "allowed" && act("Allow it once", "once", `${name} can ask it again now.`),
+          item.state !== "allowed" && act(`Always allow: ${item.topics.join(", ")}`, "always", "Questions like this are answered with care from now on."),
+          item.state !== "kept" && act("Keep it for a talk", "keep", "It stays unanswered.")]));
+  };
+  return [h("section", { className: "section" }, h("h2", {}, "Questions and alerts"),
+    h("p", { className: "quiet" }, "You see them only here, when you open Home. It doesn’t send a message to your phone."),
+    waiting.length ? h("ul", { className: "files" }, waiting.map(row)) : h("p", {}, "Nothing is waiting for you."),
+    earlier.length > 0 && h("details", {}, h("summary", {}, `Earlier (${earlier.length})`), h("ul", { className: "files" }, earlier.map(row))))];
+}
+
+const levels = [["open", "Answer it"], ["careful", "Answer with care"], ["parent", "Ask a parent first"]];
+const voices = [["simple", "Easy words, for a young child"], ["older", "Clear words, for a child who reads well"], ["teen", "Plain words, for a teenager"]];
+const options = (list, value) => list.map(([name, label]) => h("option", { value: name, selected: name === value }, label));
+const asTime = (minutes) => `${String(Math.floor(minutes / 60) % 24).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+const asMinutes = (text) => { const [hours, minutes] = text.split(":").map(Number); return hours * 60 + minutes; };
+const spanWords = (span) => span ? `${clockTime({ hour: Math.floor(span.from / 60), minute: span.from % 60 })} to ${span.to === 1440 ? "midnight" : clockTime({ hour: Math.floor(span.to / 60), minute: span.to % 60 })}` : "no time";
+
+/// Every rule, in groups that open. Help and alerts stay open, because a parent has to see what Home doesn't do.
+function childSettings(name, view, save, takeProvider) {
+  const { rules, age, presets, suggested, providers, topicTitles } = view;
+  /// A group with one button for all of it.
+  const group = (id, title, now, fields, values, extra) => {
+    const problem = rowProblem(), button = h("button", { type: "submit", className: "main" }, "Save");
+    return h("details", { id: "rule-" + id, className: "rule" }, h("summary", {}, title, h("small", {}, now)),
+      // Safari can take a cleared time for a wrong one and then not send the form, without a word. `values` checks the times.
+      h("form", { noValidate: id === "time", onsubmit: (event) => { event.preventDefault(); run(button, problem, async () => save(values(), `#rule-${id} summary`), "Saved."); } }, fields.flat(), problem, h("div", { className: "row" }, button, extra)));
+  };
+  /// A single yes or no, saved at once. It goes back when that fails.
+  const choice = (key, label, about) => {
+    const problem = rowProblem();
+    const box = h("input", { type: "checkbox", checked: rules[key], "data-rule": key, onchange: async () => {
+      box.disabled = true;
+      problem.hidden = true;
+      try { await save({ [key]: box.checked }, `[data-rule=${key}]`); tell("Saved."); } catch (error) { box.checked = !box.checked; problem.textContent = error.message; problem.hidden = false; box.disabled = false; box.focus(); }
+    } });
+    return h("div", {}, h("label", { className: "check" }, box, h("span", {}, label, about && h("small", {}, about))), problem);
+  };
+  const presetName = (preset) => presets.find((other) => other.name === preset)?.ages.toLowerCase();
+
+  // Help
+  const line = helpChoice(view), lineProblem = rowProblem(), lineSave = h("button", { type: "submit" }, "Save help");
+  // Until a parent has answered, the question comes first and alone.
+  const help = !rules.help.decided ? h("section", { id: "rule-help", className: "section" }, childSetUp(name, view, (values) => save(values, "#rule-help select")))
+    : h("section", { id: "rule-help", className: "section" }, h("h2", {}, "Help and alerts"),
+      choice("alerts", `Alert the parents when ${name} seems very sad, scared or in danger`, "The AI guesses this from the question, so it can miss something or be wrong. Nothing is checked outside the hours or during a pause."), alertNote(view.alertNote),
+      h("form", { onsubmit: (event) => { event.preventDefault(); run(lineSave, lineProblem, () => save(line.values(), "#rule-help select"), "Saved."); } }, line.fields, lineProblem, h("div", { className: "row" }, lineSave)));
+
+  // Age
+  const born = rules.born ?? {}, thisYear = new Date().getFullYear();
+  const year = h("input", { type: "number", inputMode: "numeric", min: thisYear - 20, max: thisYear, value: born.year ?? "" });
+  const month = h("select", {}, options([["", "Not given"], ...Array.from({ length: 12 }, (_, index) => [String(index + 1), new Date(2023, index, 1).toLocaleDateString(undefined, { month: "long" })])], String(born.month ?? "")));
+  const day = h("input", { type: "number", inputMode: "numeric", min: 1, max: 31, value: born.day ?? "" });
+  const preset = h("select", {}, h("option", { value: "" }, "Choose an age"), presets.map((other) => h("option", { value: other.name }, other.ages)));
+  const presetProblem = rowProblem(), presetSave = h("button", { type: "submit" }, "Use these rules");
+  const number = (input) => input.value === "" ? undefined : Number(input.value);
+  const suggestion = suggested && (() => {
+    const problem = rowProblem(), use = h("button", { type: "button", className: "main", onclick: () => run(use, problem, () => save({ preset: suggested }), "The rules for this age are in place.") }, "Use them");
+    const keep = h("button", { type: "button", onclick: () => run(keep, problem, () => save({ keptFrom: suggested }), "Nothing changed.") }, "Keep the rules as they are");
+    return h("div", { className: "panel" }, h("p", {}, `${name} is ${age} now. Home has starting rules for ages ${presetName(suggested)}: hours, limits, topics and words. They would replace the ones you have.`), problem, h("div", { className: "row" }, use, keep));
+  })();
+
+  // Hours and limits
+  const days = rules.hours.days, same = h("input", { type: "checkbox", checked: days.every((span) => JSON.stringify(span) === JSON.stringify(days[0])), onchange: () => fitDays() });
+  const spans = days.map((span, index) => {
+    const from = h("input", { type: "time", value: span ? asTime(span.from) : "", "aria-label": `${weekdays[index]} from` }), to = h("input", { type: "time", value: span ? asTime(span.to) : "", "aria-label": `${weekdays[index]} to` });
+    const label = h("span", {}, weekdays[index]);
+    return { from, to, row: h("div", { className: "span", role: "group", "aria-label": weekdays[index] }, label, from, h("span", {}, "to"), to), label, day: weekdays[index] };
+  });
+  const fitDays = () => spans.forEach(({ row, label, from, to, day }, index) => {
+    row.hidden = same.checked && index > 0;
+    const title = same.checked && index === 0 ? "Every day" : day;
+    label.textContent = title;
+    row.setAttribute("aria-label", title);
+    from.setAttribute("aria-label", title + " from");
+    to.setAttribute("aria-label", title + " to");
+  });
+  fitDays();
+  const readDays = () => {
+    const read = spans.map(({ from, to, day }, index) => {
+      if (same.checked && index > 0) return null;
+      const half = from.validity.badInput || to.validity.badInput;
+      if (!from.value && !to.value && !half) return null;
+      if (!from.value || !to.value) throw new Error(`Enter both times for ${same.checked ? "every day" : day}, or leave both empty for no time.`);
+      const span = { from: asMinutes(from.value), to: asMinutes(to.value) || 1440 };
+      if (span.from >= span.to) throw new Error(`The end has to be after the start${same.checked ? "" : " on " + day}. Use 12:00 AM for the end of the day.`);
+      return span;
+    });
+    return same.checked ? Array(7).fill(read[0]) : read;
+  };
+  const most = (key, max) => h("input", { type: "number", inputMode: "numeric", min: 0, max, value: rules.daily[key] ?? "", placeholder: "No limit" });
+  const messages = most("messages", 10000), minutes = most("minutes", 1440);
+  const limit = (input, name) => {
+    if (!input.checkValidity()) throw new Error(`${name} has to be a whole number from 0 to ${Number(input.max).toLocaleString()}, or empty for no limit.`);
+    return number(input);
+  };
+  const hoursNow = same.checked ? spanWords(days[0]) : "different each day";
+  const limitsNow = [rules.daily.messages !== undefined && count(rules.daily.messages, "question"), rules.daily.minutes !== undefined && count(rules.daily.minutes, "minute")].filter(Boolean).join(" and ");
+
+  // Topics
+  const topics = Object.keys(topicTitles).map((topic) => [topic, h("select", {}, options(levels, rules.topics[topic]))]);
+  const voice = h("select", {}, options(voices, rules.voice));
+  const askFirst = topics.filter(([topic]) => rules.topics[topic] === "parent").length;
+
+  // Models
+  const chosen = (provider, model) => rules.models.some((other) => other.provider === provider && other.model === model);
+  const boxes = providers.flatMap((provider) => provider.models.map((model) => ({ provider, model, box: h("input", { type: "checkbox", checked: chosen(provider.id, model.id) }) })));
+  const usable = boxes.filter(({ provider, model, box }) => box.checked && provider.confirmed && (rules.internet || !model.searchesWeb));
+
+  return [help, h("section", { className: "section" }, h("h2", {}, "Rules"), h("p", { className: "quiet" }, "A change counts from the next question. The owner and every admin can change them."), suggestion,
+    group("models", "Models", usable.length ? usable.map(({ model }) => friendly(model.id, model.label)).join(", ") : "None. No question can be asked yet",
+      [providers.length ? providers.map((provider) => providerForChildren(provider, boxes.filter((entry) => entry.provider === provider), rules.internet, takeProvider)) : h("p", {}, "No provider is set up yet. Add one in Providers and models.")],
+      () => ({ models: boxes.filter(({ box }) => box.checked).map(({ provider, model }) => ({ provider: provider.id, model: model.id })) })),
+    group("time", "Hours and limits", `${hoursNow}${limitsNow ? " · " + limitsNow + " a day" : " · no daily limit"}`, [
+      h("label", { className: "check" }, same, "The same hours every day"), h("div", { className: "spans" }, spans.map(({ row }) => row)),
+      h("p", { className: "quiet" }, `Leave both times empty for no time. The clock is ${rules.hours.zone ? "that of " + rules.hours.zone : "the Mac’s"}.`),
+      h("label", {}, "Questions a day", messages), h("label", {}, "Minutes a day", minutes), h("p", { className: "quiet" }, "Minutes are an estimate. Each question counts as five, and questions close together share them.")],
+    () => ({ hours: { days: readDays(), zone: rules.hours.zone }, daily: { messages: limit(messages, "Questions a day"), minutes: limit(minutes, "Minutes a day") } })),
+    group("topics", "Topics and words", `${askFirst ? count(askFirst, "topic") + " for a parent first" : "every topic is answered"}`, [
+      h("p", { className: "quiet" }, `Home asks the AI what each question is about, before anything is answered. It can be wrong. ${name} isn’t told these settings.`),
+      topics.map(([topic, select]) => h("label", {}, topicTitles[topic], select)), h("label", {}, "How the AI talks", voice)],
+    () => ({ topics: Object.fromEntries(topics.filter(([topic, select]) => select.value !== rules.topics[topic]).map(([topic, select]) => [topic, select.value])), voice: voice.value })),
+    h("details", { id: "rule-age", className: "rule" }, h("summary", {}, "Age", h("small", {}, age === undefined ? "not given" : count(age, "year"))),
+      ageForm(), h("form", { onsubmit: (event) => { event.preventDefault(); run(presetSave, presetProblem, async () => { if (!preset.value) throw new Error("Choose an age first."); await save({ preset: preset.value }, "#rule-age summary"); }, "The rules for this age are in place."); } },
+        h("label", {}, "Start again with the rules for an age", preset), h("p", { className: "quiet" }, "This replaces the hours, limits, topics and words. Models, alerts and the rest stay." + (rules.preset ? ` The last ones used were for ages ${presetName(rules.preset)}.` : "")), presetProblem, h("div", { className: "row" }, presetSave))),
+    h("details", { id: "rule-more", className: "rule" }, h("summary", {}, "Internet and deleting chats", h("small", {}, [rules.internet ? "internet on" : "internet off", rules.deletesChats ? "can delete chats" : "can’t delete chats"].join(" · "))),
+      choice("internet", "Allow AIs that look things up on the internet", "Home gives no AI a search of its own. Some AIs search by themselves, and only their names show it."),
+      choice("deletesChats", `${name} can delete chats`, "A deleted chat is gone for you as well.")))];
+
+  function ageForm() {
+    const problem = rowProblem(), button = h("button", { type: "submit", className: "main" }, "Save birthday");
+    return h("form", { onsubmit: (event) => { event.preventDefault(); run(button, problem, () => save({ born: { year: number(year), month: number(month), day: number(day) } }, "#rule-age summary"), year.value ? "Birthday saved." : "Birthday removed."); } },
+      h("div", { className: "birth" }, h("label", {}, "Year of birth", year), h("label", {}, "Month", month), h("label", {}, "Day", day)),
+      h("p", { className: "quiet" }, `The year is enough. It stays in this home. ${name} doesn’t see it, and no AI gets it.`), problem, h("div", { className: "row" }, button));
+  }
+}
+
+/// The note on a provider's terms, a parent's yes to it, and which of its models the child gets.
+function providerForChildren(provider, boxes, internet, take) {
+  const { terms, confirmed } = provider, problem = rowProblem();
+  const yes = h("button", { type: "button", onclick: () => run(yes, problem, async () => { await api("PUT", `/admin/providers/${provider.id}/children`, { fingerprint: provider.fingerprint }); await take(); }, `${provider.name} is allowed for children.`) }, `Allow ${provider.name} for children`);
+  return h("fieldset", { className: "provider" }, h("legend", {}, provider.name),
+    h("p", { className: terms.advice === "against" ? "bad" : "" }, terms.says),
+    h("p", { className: "quiet" }, terms.link && [webLink(terms.link, "Read the terms"), ". "], terms.checked && `Last read on ${new Date(terms.checked + "T12:00").toLocaleDateString(undefined, { dateStyle: "long" })}. `,
+      confirmed ? `${confirmed.by} allowed it for all children on ${new Date(confirmed.at).toLocaleDateString(undefined, { dateStyle: "long" })}.` : "No child can use it until a parent allows it. That counts for every child in this home."),
+    problem, h("div", { className: "row" }, confirmed ? sureButton("Stop it for children", "Stop it for every child?", problem, async () => { await api("DELETE", `/admin/providers/${provider.id}/children`); await take(); }, `No child can use ${provider.name} now.`) : yes),
+    confirmed && (boxes.length ? h("ul", { className: "models" }, boxes.map(({ model, box }) => h("li", {}, h("label", {}, box, h("span", {}, friendly(model.id, model.label),
+      model.searchesWeb && h("small", {}, internet ? "Searches the internet by itself" : "Searches the internet by itself, so it needs that turned on"))))))
+      : h("p", {}, "None of its models is turned on in this home.")));
 }
 
 // Usage

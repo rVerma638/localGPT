@@ -215,6 +215,25 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   await sam.button("Make a health report").waitFor();
 }, { tasks: true });
 
+setting("A parent’s tablet leaves children’s rules to the Mac", async (home) => {
+  const sam = await home.furnish();
+  await home.setAccess(sam, true);
+  const child = await home.child(sam), tablet = await home.device("Sam"), refused = [];
+  tablet.page.on("response", (response) => { if (response.status() === 403) refused.push(response.url()); });
+  await add(tablet, await link(sam), "Tablet");
+  await tablet.newChatPage.waitFor();
+  await tablet.goTo("People");
+  await tablet.heading(child.name).waitFor();
+  await tablet.text("A child’s rules and questions are there too.").waitFor();
+  for (const name of ["Rules and questions", "Make member", "Make child account", "Create invitation"]) assert.equal(await tablet.button(name).count(), 0, name);
+  await look(tablet);
+  await tablet.goTo("New chat");
+  assert.deepEqual(refused, []);
+  // The Mac offers all of it.
+  await sam.goTo("People");
+  await sam.button("Rules and questions").waitFor();
+}, { children: true });
+
 setting("A child’s account opens without any devices", async (home) => {
   const sam = await home.furnish(), child = await home.person("Robin");
   await home.setAccess(sam, true);

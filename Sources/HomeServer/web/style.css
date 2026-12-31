@@ -179,6 +179,22 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .limits .panel { margin: 0 0 10px; }
 .limits .panel > *, .limits .panel button { margin: 0; }
 
+/* A child's rules, for parents */
+.warning { padding: 10px 14px; border-left: 3px solid var(--bad); background: var(--side); }
+.rule { border-top: 1px solid var(--line); }
+.rule > summary { padding: 12px 0; font-weight: 600; }
+.rule > summary small { display: block; color: var(--quiet); font-weight: 400; font-size: 14px; }
+.rule > :not(summary) { margin-bottom: 18px; }
+.check small { display: block; color: var(--quiet); font-size: 14px; }
+.spans { display: grid; gap: 8px; }
+.span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.span > :first-child { flex: 1 1 100%; }
+.span > input:not([type=checkbox]) { flex: 0 1 130px; width: auto; min-width: 0; }
+@media (min-width: 600px) { .span > :first-child { flex: 0 0 110px; } }
+.birth { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 12px; }
+.provider + .provider { margin-top: 8px; }
+nav .badge { margin-left: 6px; }
+
 /* Providers */
 .section { padding-block: 24px; border-top: 1px solid var(--line); }
 .section:first-of-type { border-top: 0; padding-top: 8px; }
