@@ -4,8 +4,6 @@ import Hummingbird
 
 /// Questions that Home asks by itself. Off until an admin turns them on in Features.
 extension HomeServer {
-    private static let notYet = HomeError.busy("Scheduled questions are turned off in this home. An admin can turn them on in Features.")
-
     private struct TaskView: Encodable {
         let id: UUID
         let name: String
@@ -174,7 +172,8 @@ extension HomeServer {
                 // It failed before anything was sent.
                 let problem = (error as? LocalizedError)?.errorDescription ?? HomeError.storage.localizedDescription
                 switch error as? HomeError {
-                case ReplyCenter.full: try? store.release(run, of: task, due: due)
+                // Turned off meanwhile. The task stays as it was, for when they are turned on again.
+                case ReplyCenter.full, .questionsOff: try? store.release(run, of: task, due: due)
                 // The next month settles this one by itself.
                 case .monthlyLimit, .taskLimit: try? store.taskBlocked(run, of: task, problem, stops: false)
                 // The task stays on, so that a yes is all it takes.
@@ -192,10 +191,10 @@ extension HomeServer {
     }
 
     /// Only a person asks for a run again. Home itself never does.
-    private func runAgain(_ old: PromptRun, for person: UUID) async throws {
+    func runAgain(_ old: PromptRun, for person: UUID, clock: @escaping @Sendable () -> Date = { Date() }) async throws {
         guard let (task, run) = try store.claimRetry(of: old, for: person, now: Date()) else { return }
-        do { try await begin(task, run: run, again: true, for: person, clock: { Date() }) } catch {
-            if error as? HomeError == ReplyCenter.full {
+        do { try await begin(task, run: run, again: true, for: person, clock: clock) } catch {
+            if [ReplyCenter.full, .questionsOff].contains(error as? HomeError) {
                 try? store.releaseRetry(run)
                 throw error
             }
@@ -217,12 +216,15 @@ extension HomeServer {
             try store.checkNotCancelled(run)
             _ = try self.proven(task.choice)
             try self.checkApproval(of: task.id, for: person, now: clock())
+            guard self.runsPromptTasks else { throw HomeError.questionsOff }
             return try store.reserve(for: person, provider: provider, model: model.id, bytes: bytes, output: output, task: task, now: clock())
         }, settle: { try? store.settle($0, $1) }, refusal: {
-            // Saving the chat can wait for a backup, and the approval can end meanwhile.
+            // Saving the chat can wait for a backup. The approval can end meanwhile, or the feature be turned off.
             do {
                 try store.checkNotCancelled(run)
                 try self.checkApproval(of: task.id, for: person, now: clock())
+                // Last, so that nothing leaves once someone has turned them off.
+                guard self.runsPromptTasks else { throw HomeError.questionsOff }
             } catch { return (error as? HomeError ?? .storage).localizedDescription }
             return nil
         })
@@ -259,7 +261,7 @@ extension HomeServer {
             _ = try self.reader(request)
             let form = try await Self.body(Form.self, request)
             let person = try self.reader(request), now = Date()
-            guard self.runsPromptTasks else { throw Self.notYet }
+            guard self.runsPromptTasks else { throw HomeError.questionsOff }
             let name = try ProviderRules.name(form.name), prompt = form.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !prompt.isEmpty else { throw HomeError.invalid("Write what to ask first.") }
             guard prompt.utf8.count <= HomeStore.promptLimit else { throw HomeError.invalid("This is too long for a task.") }
@@ -289,7 +291,7 @@ extension HomeServer {
         router.patch("/api/tasks/:id") { request, context in
             let form = try await Self.body(Change.self, request)
             let person = try self.reader(request)
-            guard self.runsPromptTasks || !form.active else { throw Self.notYet }
+            guard self.runsPromptTasks || !form.active else { throw HomeError.questionsOff }
             try self.store.setTask(try Self.id(context), active: form.active, of: person.id)
             return try self.tasksView(person)
         }
@@ -303,7 +305,7 @@ extension HomeServer {
             let form = try await Self.body(Yes.self, request)
             let person = try self.reader(request), id = try Self.id(context), now = Date()
             let task = try self.store.db.locked { try self.store.ownTask(id, of: person.id) }
-            guard self.runsPromptTasks else { throw Self.notYet }
+            guard self.runsPromptTasks else { throw HomeError.questionsOff }
             guard TaskApproval.days.contains(form.days) else { throw HomeError.invalid("Approve a task for 1 to 90 days.") }
             guard try self.scope(of: task, for: person) == form.scope else {
                 throw HomeError.busy("This task or one of its files changed. Reload the page and review it again.")
@@ -333,7 +335,7 @@ extension HomeServer {
             let form = try await Self.body(Again.self, request)
             let person = try self.reader(request)
             let run = try self.store.taskRun(try Self.run(context), of: person.id)
-            guard self.runsPromptTasks else { throw Self.notYet }
+            guard self.runsPromptTasks else { throw HomeError.questionsOff }
             guard run.retriedBy == nil else { return try self.tasksView(person) }
             let chats = try self.store.chats(of: person)
             let state = try run.chat.flatMap { try? chats.messages(in: $0).first { $0.role == "assistant" }?.state }

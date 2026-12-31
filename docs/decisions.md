@@ -577,7 +577,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **A setting of the home,** saved in the encrypted accounts file, in backups, and written to the activity log. The database version stays.
 - **Off is checked by the server** at each request and again right before a child's question is sent. If the setting can't be read, it counts as off.
 - **Turning children's accounts off** stops their replies and refuses new questions. Accounts, chats and rules stay, and parents can still read and change them.
-- **Turning scheduled questions off** sends no more of them. One that is already on its way still arrives. Limits and approval (ADR 028, 029) apply as before, so turning them on sends nothing by itself that its person hasn't approved.
+- **Turning scheduled questions off** sends no more of them. The feature is checked again when a question is booked and right before it leaves, so one that was still being prepared isn't sent, and its slot is given back if no chat was made yet. One that has already left still arrives. Limits and approval (ADR 028, 029) apply as before, so turning them on sends nothing by itself that its person hasn't approved.
 - **Only on the Mac.** Another device can read what is on, so its page fits, and can't change it.
 
 | Address | Who | Body or answer |
