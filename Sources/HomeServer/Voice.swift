@@ -61,7 +61,7 @@ actor VoiceDesk {
 
     func text(from samples: [Int16], in language: Locale) async throws -> String {
         guard let reader, await reader.standing(in: language) == .ready else {
-            throw HomeError.busy("Speech isn’t ready on the home Mac. Press Speak to see why.")
+            throw HomeError.busy("Speech isn’t ready on the home Mac. Press Dictate to see why.")
         }
         do {
             let text = try await withThrowingTaskGroup(of: String?.self) { group in

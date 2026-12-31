@@ -13,7 +13,12 @@ async function stand(person, microphone = "hum") {
     navigator.mediaDevices.getUserMedia = async () => {
       if (microphone === "refused") throw new DOMException("no", "NotAllowedError");
       const context = new AudioContext(), hum = context.createOscillator(), level = context.createGain(), out = context.createMediaStreamDestination();
-      level.gain.value = microphone === "silent" ? 0 : 0.5;
+      // Someone who speaks for a moment, is quiet, and speaks again later.
+      level.gain.value = 0;
+      for (let turn = 0; microphone === "hum" && turn < 20; turn++) {
+        level.gain.setValueAtTime(0.5, context.currentTime + turn * 3.5 + 0.4);
+        level.gain.setValueAtTime(0, context.currentTime + turn * 3.5 + 1.1);
+      }
       hum.connect(level).connect(out);
       hum.start();
       await context.resume();
@@ -27,7 +32,7 @@ async function stand(person, microphone = "hum") {
     window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
     Object.defineProperty(window, "speechSynthesis", { value: {
       getVoices: () => window.voices,
-      speak(part) { now = part; window.said.push([part.voice.name, part.text]); if (!window.slow) setTimeout(() => { if (now === part) part.onend(); }, 10); },
+      speak(part) { if (!part.text) return; now = part; window.said.push([part.voice.name, part.text]); if (!window.slow) setTimeout(() => { if (now === part) part.onend(); }, 10); },
       cancel() { const part = now; now = null; part?.onerror?.({ error: "canceled" }); },
     } });
   }, microphone);
@@ -39,10 +44,10 @@ const free = (person) => person.page.evaluate(() => window.tracks.every((track) 
 workflow("Speech becomes text to check before it is sent", async (home) => {
   const owner = await furnish(home);
   await owner.message.fill("Hello.");
-  await owner.button("Speak").click();
+  await owner.button("Dictate").click();
   await owner.text("Listening…").waitFor();
   assert.equal(await free(owner), false);
-  await owner.page.waitForTimeout(700);
+  await owner.page.waitForTimeout(1300);
   await owner.picture("voice-listening");
   await owner.button("Done").click();
   await eventually("the words are in the message box", async () => await owner.message.inputValue() === "Hello. " + WORDS);
@@ -58,15 +63,15 @@ workflow("Cancelling, or leaving the page, turns the microphone off and keeps no
   owner.page.on("request", (request) => { if (request.url().includes("/voice/text")) sounds.push(request.url()); });
   for (const leave of [() => owner.button("Cancel").click(), () => owner.goTo("Your account")]) {
     await owner.goTo("New chat");
-    await owner.button("Speak").click();
+    await owner.button("Dictate").click();
     await owner.text("Listening…").waitFor();
     await leave();
     await eventually("the microphone is off", () => free(owner));
   }
   await owner.goTo("New chat");
   assert.equal(await owner.message.inputValue(), "");
-  assert.equal(await owner.button("Speak").isEnabled(), true);
-  await owner.button("Speak").click();
+  assert.equal(await owner.button("Dictate").isEnabled(), true);
+  await owner.button("Dictate").click();
   await owner.text("Listening…").waitFor();
   await owner.button("Sign out Sam").click();
   await owner.signInPage.waitFor();
@@ -76,38 +81,38 @@ workflow("Cancelling, or leaving the page, turns the microphone off and keeps no
 
 workflow("Silence and a refused microphone are explained", async (home) => {
   const owner = await furnish(home, { microphone: "silent" });
-  await owner.button("Speak").click();
+  await owner.button("Dictate").click();
   await owner.text("Listening…").waitFor();
-  await owner.page.waitForTimeout(700);
+  await owner.page.waitForTimeout(1300);
   await owner.button("Done").click();
   await owner.text("didn’t hear any words").waitFor();
   const kim = await home.member(owner);
   await stand(kim, "refused");
-  await kim.button("Speak").click();
+  await kim.button("Dictate").click();
   await kim.text("may not use the microphone").waitFor();
 }, { env: { HOME_TEST_SPEECH: WORDS } });
 
 workflow("An admin gets speech ready once for everyone", async (home) => {
   const owner = await furnish(home), kim = await home.member(owner);
   await stand(kim);
-  await kim.button("Speak").click();
+  await kim.button("Dictate").click();
   await kim.text("Ask an admin").waitFor();
   await owner.goTo("New chat");
-  await owner.button("Speak").click();
+  await owner.button("Dictate").click();
   await owner.button("Get it ready").waitFor();
   await owner.picture("voice-setup");
   await owner.button("Get it ready").click();
-  await owner.text("Ready. Press Speak").waitFor();
-  await kim.button("Speak").click();
+  await owner.text("Ready. Press Dictate").waitFor();
+  await kim.button("Dictate").click();
   await kim.text("Listening…").waitFor();
 }, { env: { HOME_TEST_SPEECH: "setup:" + WORDS } });
 
 workflow("A child can speak, and the child’s rules still decide", async (home) => {
   const owner = await home.furnish(), child = await home.child(owner);
   await stand(child);
-  await child.button("Speak").click();
+  await child.button("Dictate").click();
   await child.text("Listening…").waitFor();
-  await child.page.waitForTimeout(700);
+  await child.page.waitForTimeout(1300);
   await child.button("Done").click();
   await eventually("the words are there", async () => await child.message.inputValue() === "Tell me about [drugs]");
   await child.message.press("Enter");
@@ -141,16 +146,67 @@ workflow("An answer is read aloud by this device’s own voice", async (home) =>
   await owner.button("This device has no voice for your language").waitFor();
 }, { env: { HOME_TEST_SPEECH: WORDS } });
 
-workflow("The voice buttons fit a small phone", async (home) => {
+workflow("Someone talks with Home without typing", async (home) => {
+  const owner = await furnish(home), asked = () => home.provider.requests.length;
+  await owner.button("Talk").click();
+  await owner.text("Listening…").waitFor();
+  await owner.picture("voice-talk");
+  // Nobody presses anything from here on.
+  await eventually("the answer was read", async () => (await owner.page.evaluate(() => window.said)).length === 1, 20_000);
+  assert.deepEqual(await owner.page.evaluate(() => window.said), [["Samantha", "Hello from the stand-in."]]);
+  await eventually("a second question went out in the same chat", () => asked() === 2, 20_000);
+  assert.deepEqual(home.provider.requests, [WORDS, WORDS]);
+  assert.equal((await owner.api("GET", "/chats")).body.length, 1);
+
+  await owner.page.evaluate(() => { window.slow = true; });
+  await owner.button("Stop and speak").click({ timeout: 20_000 });
+  await owner.text("Listening…").waitFor();
+  await owner.button("End").click();
+  assert.equal(await free(owner), true, "the microphone is off");
+  assert.equal(await owner.message.isVisible(), true);
+  const before = asked();
+  await owner.page.waitForTimeout(4000);
+  assert.equal(asked(), before, "it is over");
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("A conversation ends with its page, and says what went wrong", async (home) => {
+  const owner = await furnish(home);
+  await owner.button("Talk").click();
+  await owner.text("Listening…").waitFor();
+  await owner.goTo("Your account");
+  assert.equal(await free(owner), true);
+  await owner.goTo("New chat");
+  await owner.page.route("**/api/messages", (route) => route.fulfill({ status: 403, json: { error: "This isn’t possible now." } }));
+  await owner.button("Talk").click();
+  await owner.button("Speak again").waitFor({ timeout: 20_000 });
+  assert.deepEqual((await owner.page.evaluate(() => window.said)).map(([, text]) => text), ["This isn’t possible now."]);
+  assert.equal(await free(owner), true, "the microphone is off while it waits");
+  await owner.page.unroute("**/api/messages");
+  await owner.button("Speak again").click();
+  await eventually("it goes on", () => home.provider.requests.length === 1, 20_000);
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("A child talks until the parents’ limit, and then it stops", async (home) => {
+  const owner = await home.furnish(), child = await home.child(owner, { daily: { messages: 1 } });
+  await stand(child);
+  await child.button("Talk").click();
+  await eventually("the answer was read", async () => (await child.page.evaluate(() => window.said)).length === 1, 25_000);
+  await eventually("the microphone is off", () => free(child), 20_000);
+  assert.equal(home.provider.requests.length, 1);
+}, { children: true, env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("Talking fits a small phone", async (home) => {
   const owner = await furnish(home);
   await owner.page.setViewportSize({ width: 320, height: 640 });
   await owner.goTo("New chat");
-  await owner.button("Speak").click();
-  await owner.text("Listening…").waitFor();
   await owner.picture("voice-phone");
+  assert.equal(await owner.button("Dictate").isVisible(), false, "a phone’s keyboard has it");
+  await owner.button("Talk").click();
+  await owner.text("Listening…").waitFor();
+  await owner.picture("voice-phone-talk");
   assert.ok(await owner.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  for (const name of ["Done", "Cancel", "Send"]) {
+  for (const name of ["I’m done", "End"]) {
     const box = await owner.button(name).boundingBox();
-    assert.ok(box.x >= 0 && box.x + box.width <= 320, `${name} is cut off`);
+    assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.height >= 44, `${name} is cut off`);
   }
 }, { env: { HOME_TEST_SPEECH: WORDS } });

@@ -328,6 +328,15 @@ label.check > input { margin: 0; }
 .compose .words { display: flex; align-items: end; gap: 8px; }
 .compose .words textarea { flex: 1; min-width: 0; }
 .compose .words button { flex: none; }
+/* A phone's keyboard has a microphone of its own. */
+@media (max-width: 480px) { .compose .words button:first-of-type:not(.main):not(:last-child) { display: none; } }
+/* A spoken conversation takes the place of the message box. */
+.compose .hands > :not(.talking, .bad) { display: none; }
+.talking { text-align: center; }
+.talking:empty { display: none; }
+.talking p { margin: 12px 0; font-size: 20px; }
+.compose .talking .row { justify-content: center; }
+.compose .talking .row > button { min-height: 52px; min-width: 110px; margin: 0; font-size: 17px; }
 .compose .choices { justify-content: start; flex: 1; }
 .compose .choices button { font-size: 14px; white-space: nowrap; }
 dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--ink); }

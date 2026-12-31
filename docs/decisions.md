@@ -571,13 +571,16 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 ## ADR 053 · Speaking to Home and hearing the answer
 
-**31 December 2026 · Pending the owner's Mac.** The owner's family will use Home only by voice. This is the first part: speech fills the message box, and an answer can be read aloud. A conversation without hands comes next.
+**31 December 2026 · Pending the owner's Mac.** The owner's family will use Home only by voice. **Talk** is a conversation without hands, **Dictate** fills the message box, and any answer can be read aloud.
 
 - **Step by step, not one live model.** Speech becomes text, any chat model answers, and the text is read out. So voice works with every provider, and history, limits, files and the children's rules stay as they are.
 - **The Mac writes it down.** The page records and sends the sound to Home, which uses Apple's recognition on the Mac: `SpeechTranscriber` from macOS 26, and before that the recognition behind Dictation, only where it works without a connection. If neither knows a language, Home says so. It never falls back to Apple's servers.
 - **The browser's own recognition isn't used,** because it can send the sound to the browser's maker. For the same reason, reading aloud uses only voices that the browser marks as its device's own.
-- **Nothing of the sound is kept.** It is in memory until it is written down, at most two minutes of it, and neither the sound nor the words are logged. The words are saved only when the person sends them.
-- **An admin gets it ready once,** by pressing Speak on the Mac. macOS 26 downloads Apple's speech model for the language. Earlier versions ask for permission.
+- **Nothing of the sound is kept.** It is in memory until it is written down, at most two minutes of it, and neither the sound nor the words are logged. The words are saved only when they are sent.
+- **A conversation is the ordinary chat.** Talk sends through the same function as the message box and shows every question and answer. The page notices the end of a sentence by loudness: 1.6 seconds of quiet after someone spoke. After 20 seconds without a word it turns the microphone off and waits for a press.
+- **Interrupting takes a press, not a word.** The microphone is off while Home reads, because a browser can't tell the Mac's voice from the person's, and Home would answer itself.
+- **Problems are said aloud too,** for someone who doesn't read.
+- **An admin gets it ready once,** by pressing Talk or Dictate on the Mac. macOS 26 downloads Apple's speech model for the language. Earlier versions ask for permission.
 - **Children can use it.** It does no more than typing would, and what they send goes through their rules.
 - **Other devices need the encrypted address** of the private network, because browsers allow no microphone without one. The page leaves the button out there.
 - **Not known yet:** how well it writes down children's voices.

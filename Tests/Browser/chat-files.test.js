@@ -232,11 +232,12 @@ workflow("Files above Send fit a small phone, in light and dark", async (home) =
     const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".compose, .going, .going *, .picker, .picker *")]
       .filter((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).display !== "inline" && node.localName !== "input").map((node) => node.className || node.localName));
     assert.deepEqual(wide, [], "it fits");
-    const box = await page.locator(".compose .box").boundingBox();
-    for (const button of [phone.button("Send"), phone.message]) {
-      const place = await button.boundingBox();
-      assert.ok(place.y >= 0 && place.y + place.height <= height && place.x + place.width <= box.x + box.width, "Send and the message stay in view");
-    }
+    // The message box takes its new height just after the screen has turned.
+    await eventually("Send and the message stay in view", async () => {
+      const box = await page.locator(".compose .box").boundingBox();
+      const places = await Promise.all([phone.button("Send"), phone.message].map((button) => button.boundingBox()));
+      return places.every((place) => place.y >= 0 && place.y + place.height <= height && place.x + place.width <= box.x + box.width);
+    }, 2000);
     for (const button of await going(phone).getByRole("button", { name: /^Take out/ }).all()) {
       const { width, height } = await button.boundingBox();
       assert.ok(width >= 44 && height >= 44, `a button is ${width} × ${height}`);
