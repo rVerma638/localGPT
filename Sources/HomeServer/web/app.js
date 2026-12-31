@@ -3685,6 +3685,7 @@ const openYou = () => openPage("you", "Your account", async () => {
     ended.textContent = "Done. Only this browser is signed in.";
   }) }, "Sign out other browsers");
   return [h("section", { className: "section" }, h("h2", {}, state.account.name), h("p", { className: "quiet" }, roleNames[state.account.role]), form),
+    state.account.role === "owner" && accessSection(await accessSettings()),
     h("section", { className: "section" }, h("h2", {}, "This month"), meter(await api("GET", "/usage")).filter(Boolean),
       h("p", { className: "quiet" }, "Admins can see how much you use and when you sign in. They have no page that shows what you write.")),
     devices?.node,
@@ -3694,6 +3695,92 @@ const openYou = () => openPage("you", "Your account", async () => {
     onMac && state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
     onMac && state.account.role === "admin" && takeOverSection()].filter(Boolean);
 });
+
+/// How the owner lets other devices in. Null where Home has no such setting, and on another device, where it can't be changed.
+const accessSettings = async () => !onMac ? null : api("GET", "/admin/access").catch((error) => { if ([403, 404].includes(error.status)) return null; throw error; });
+
+const accessSection = (access) => access && h("section", { className: "section" }, h("h2", {}, "Access from other devices"),
+  h("p", { className: "quiet" }, access.on ? `On, at ${access.address}.` : "Off. Only this Mac can open this home."),
+  h("div", { className: "row" }, h("button", { type: "button", onclick: () => openAccess() }, access.on ? "Change access" : "Set up access")));
+
+const openAccess = () => openPage("you", "Access from other devices", async () => {
+  const mine = opening;
+  let access = await accessSettings();
+  if (!access) throw new Error("Access from other devices can’t be changed here.");
+  const now = h("section", { className: "section" }), network = h("section", { className: "section" });
+  const take = (next) => {
+    access = next;
+    draw();
+    now.querySelector("h2").focus();
+  };
+  const draw = () => {
+    now.replaceChildren(...accessNow(access, take));
+    network.replaceChildren(h("h2", {}, access.on ? "Use another network or address" : "Network"), networkForm(access, take));
+  };
+  draw();
+  refreshPage = async (turn) => {
+    // Never under someone's hands.
+    const busy = () => mine !== turn || turn !== opening || network.contains(document.activeElement) || main.querySelector(".column :is([data-asking], .panel, :disabled)");
+    if (busy()) return;
+    const next = await accessSettings();
+    if (!busy() && next && JSON.stringify(next) !== JSON.stringify(access)) { access = next; draw(); }
+  };
+  return [h("p", { className: "quiet" }, "Phones and other computers in a private network of yours can open this home. Home itself still answers only this Mac. The network’s own program on this Mac passes them on, and you set that up there."), now, network];
+});
+
+function accessNow({ on, network, address, networks }, take) {
+  if (!on) return [h("h2", { tabIndex: -1 }, "Access is off"), h("p", {}, "Only this Mac can open this home.")];
+  const problem = rowProblem();
+  return [h("h2", { tabIndex: -1 }, "Access is on"),
+    h("p", {}, `Home answers devices that come through ${networks.find(({ id }) => id === network)?.name ?? "the network"} at `, h("strong", { className: "address" }, address), "."),
+    h("p", { className: "quiet" }, "Home can’t tell whether the network works, or whether it is private. Try the address on another device."),
+    h("p", {}, "Turning it off signs out every other device at once and stops the replies they started. They stay in the list and can sign in again when it’s back on. This Mac goes on as before."), problem,
+    h("div", { className: "row" }, sureButton("Turn access off", "Sign out every other device?", problem, async () => take(await api("PUT", "/admin/access", { on: false })), "Access is off. Only this Mac can open this home."))];
+}
+
+/// The address as the server saves it, or null when it can't be one. The server checks it again.
+function homeAddress(text) {
+  try {
+    const { protocol, origin, username, password, pathname, search, hash } = new URL(text.trim());
+    return protocol === "https:" && pathname === "/" && !(username || password || search || hash) ? origin : null;
+  } catch { return null; }
+}
+
+/// Nothing changes before the owner has read what ends and said yes to that.
+function networkForm(access, take) {
+  const problem = rowProblem(), question = h("div", {});
+  const address = field("Address", { name: "address", inputMode: "url", autocomplete: "off", autocapitalize: "none", spellcheck: false, maxLength: 300, value: access.address, placeholder: "https://home.example.ts.net" });
+  const next = h("button", { type: "submit" }, access.on ? "Switch…" : "Turn access on…");
+  const form = h("form", { oninput: () => question.replaceChildren(), onsubmit: (event) => {
+    event.preventDefault();
+    run(next, problem, async () => {
+      const chosen = access.networks.find(({ id }) => id === new FormData(form).get("network")), wanted = homeAddress(address.lastChild.value);
+      if (!wanted) throw new Error("Enter the full address, such as https://home.example.ts.net, with nothing after it.");
+      const moved = chosen.id !== access.network || wanted !== access.address;
+      if (access.on && !moved) throw new Error("Home uses this network and address already.");
+      const devices = await api("GET", "/devices");
+      question.replaceChildren(ask(chosen, wanted, moved && access.address !== "", devices.length));
+      question.querySelector("h3").focus();
+    });
+  } }, h("fieldset", {}, h("legend", {}, "How other devices reach this Mac"), access.networks.map(({ id, name, note }) =>
+    h("label", { className: "check network" }, h("input", { type: "radio", name: "network", value: id, checked: id === access.network }), h("span", {}, name, h("small", {}, note))))),
+  address, problem, h("div", { className: "row" }, next));
+
+  const ask = (chosen, wanted, moved, devices) => {
+    const trouble = rowProblem();
+    const yes = h("button", { type: "button", className: "main", onclick: () => run(yes, trouble, async () => take(await api("PUT", "/admin/access", { on: true, network: chosen.id, address: wanted })),
+      access.on ? "Home uses the new address now." : "Access is on.") }, access.on ? "Switch now" : "Turn access on");
+    const leave = () => { question.replaceChildren(); next.focus(); };
+    return h("div", { className: "panel", role: "group", "aria-label": yes.textContent, onkeydown: (event) => { if (event.key === "Escape") leave(); } },
+      h("h3", { tabIndex: -1 }, access.on ? "Switch to this address?" : "Let other devices in?"),
+      h("p", {}, `${chosen.name}, at `, h("strong", { className: "address" }, wanted)),
+      h("ul", {}, h("li", {}, "Any device that reaches this address can see that a home is here. To open it, a new device needs a link from this Mac and the password of the person who uses it."),
+        devices > 0 && h("li", {}, `${count(devices, "device")} added before ` + (!moved ? "can sign in again." : devices === 1 ? "is removed and needs a new link." : "are removed and need a new link.")),
+        access.on && h("li", {}, "Everyone on another device is signed out at once, and the replies they started stop.")),
+      trouble, h("div", { className: "row" }, yes, h("button", { type: "button", onclick: leave }, "Cancel")));
+  };
+  return h("div", {}, form, question);
+}
 
 /// The printed code lets an admin take over when the owner can't be reached.
 function recoverySection(exists) {

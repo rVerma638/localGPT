@@ -267,6 +267,11 @@ button.marker { min-height: 0; padding: 0 6px; margin: 0 2px; border-radius: 6px
 .head > :first-child { flex: 1 1 240px; }
 .check { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 400; }
 label.check > input { margin: 0; }
+.check.network { align-items: start; margin: 10px 0; }
+.check.network > input { flex: none; width: 18px; height: 18px; min-height: 0; margin-top: 3px; padding: 0; }
+.check small { display: block; color: var(--quiet); font-size: 14px; }
+.address { overflow-wrap: anywhere; }
+.panel ul { padding-left: 20px; }
 .sorting { display: grid; gap: 10px; margin: 12px 0 18px; }
 .sorting .panel { margin-top: 4px; }
 .search { gap: 8px; margin-bottom: 24px; }
