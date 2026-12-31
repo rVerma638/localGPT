@@ -173,8 +173,8 @@ final class Browser {
 
     /// Adds a file the way the page does and returns the list that follows.
     @discardableResult
-    func add(_ name: String, _ content: Data, shared: Bool = false, project: String? = nil, expect status: Int = 200) async throws -> [String: Any] {
-        let response = try await client.execute(uri: "/api/files" + (project.map { "?project=\($0)" } ?? (shared ? "?shared=true" : "")), method: .post, headers: [
+    func add(_ name: String, _ content: Data, shared: Bool = false, project: String? = nil, to path: String = "/api/files", expect status: Int = 200) async throws -> [String: Any] {
+        let response = try await client.execute(uri: path + (project.map { "?project=\($0)" } ?? (shared ? "?shared=true" : "")), method: .post, headers: [
             .authorization: "Bearer " + (session ?? ""), .origin: "http://localhost", .contentType: "application/octet-stream",
             .init("X-File-Name")!: name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         ], body: ByteBuffer(bytes: content)) { $0 }
@@ -227,9 +227,9 @@ class HomeTestCase: XCTestCase {
     }
 
     /// Runs with an owner signed in, one provider added and its "small" model turned on.
-    func withHome(tasks: Bool = false, children: Bool = false, _ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
+    func withHome(tasks: Bool = false, children: Bool = false, otherDevices: Bool = false, _ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
         let fake = FakeProvider()
-        let server = try HomeServer(folder: folder, key: key, runsPromptTasks: tasks, childAccounts: children)
+        let server = try HomeServer(folder: folder, key: key, runsPromptTasks: tasks, childAccounts: children, otherDevices: otherDevices)
         try await Application(router: fake.router()).test(.live) { provider in
             let address = "http://localhost:\(try XCTUnwrap(provider.port))/v1"
             try await server.application().test(.router) { client in

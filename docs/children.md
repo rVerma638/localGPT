@@ -13,6 +13,10 @@ The owner's picture of Home is a butler. When these rules don't settle something
 
 Home can keep the last one only for itself. Questions still go to the AI provider that a parent chose.
 
+## Where to change it
+
+The words, topics, presets and what parents get for a worry are in one file, [children.md](../Sources/HomeServer/children.md). A parent changes a home's own copy on the settings page or in Home's data folder, without code and without a restart. How that works is in [ADR 046](decisions.md). The tables below describe the version that ships.
+
 ## Decisions
 
 | Rule | Whose choice |
@@ -23,6 +27,7 @@ Home can keep the last one only for itself. Questions still go to the AI provide
 | Starting presets by age, asking for more time, pausing now, and alerts to parents about worrying chats. | Owner, from a proposal |
 | The profile can hold a birth year. Month and day are optional. | Owner |
 | Home is a family app that the parents own. It doesn't judge, accuse or report. A worry about someone at home gives parents only a hint to check in with the child, self-harm always gives an alert, and a helpline is shown only if a parent picks one. | Owner, 27 December 2026 |
+| The words and choices are in a text file that parents can change. | Owner, 27 December 2026 |
 | Everything else below, including each starting value | Working choice. Easy to change |
 
 A **parent** here means the owner or an admin. They manage a child's account like any member's, and each of them can change every rule.
@@ -60,7 +65,7 @@ A new address of the server refuses children until someone lists it in `ChildTes
 
 ## The birthday
 
-A parent enters it. A year is enough. When the month or day is missing, Home takes the youngest age that is possible. It picks the starting preset. The five are in [ADR 044](decisions.md). When a child reaches the next one, Home suggests it to the parents and changes nothing by itself. The birthday stays in this home's encrypted file and in its backups. It isn't sent to a provider, shown to the child or written to the activity log.
+A parent enters it. A year is enough. When the month or day is missing, Home takes the youngest age that is possible. It picks the starting preset. The presets are in the file. When a child reaches the next one, Home suggests it to the parents and changes nothing by itself. The birthday stays in this home's encrypted file and in its backups. It isn't sent to a provider, shown to the child or written to the activity log.
 
 ## Questions about restricted topics
 

@@ -44,9 +44,9 @@ struct DigestRun: Equatable {
 extension HomeStore {
     /// How late a run may still catch up. Slots older than this are skipped.
     static let grace: TimeInterval = 3600
-    private static let digestCount = 50
-    private static let scheduleCount = 20
-    private static let runCount = 100
+    static let digestCount = 50
+    static let scheduleCount = 20
+    static let runCount = 100
     private static let gone = HomeError.missing("This digest or schedule has been removed.")
 
     private static func text(_ value: some Encodable) throws -> String {
@@ -162,6 +162,9 @@ extension HomeStore {
                 guard let schedule = try savedSchedules(of: person).first(where: { $0.id == id }) else { throw Self.gone }
                 if active {
                     guard schedule.state != .active else { return }
+                    guard try !awaitingHandoff(of: person).contains(id) else {
+                        throw HomeError.busy("localGPT.app may still run this schedule, so it stays paused here until the move is finished.")
+                    }
                     try restart(id, from: try Self.start(schedule.timing.next, after: schedule.processed, now: now))
                 } else {
                     try db.execute("UPDATE schedule SET state = 'stopped' WHERE id = ? AND state IN ('active', 'paused')", [.text(id.uuidString)])
@@ -251,15 +254,21 @@ extension HomeStore {
         guard try self.digest(digest.id, of: person) == digest else { throw HomeError.busy("The digest was changed while it ran. Run it again.") }
     }
 
+    /// The ones that can run, with their people. Call it inside `locked`.
+    private func waitingSchedules() throws -> [(DigestSchedule, UUID)] {
+        try db.rows("""
+        SELECT \(Self.scheduleColumns), d.account_id FROM schedule s JOIN digest d ON d.id = s.digest_id
+        JOIN account a ON a.id = d.account_id WHERE s.state = 'active' AND a.status = 'active' AND a.role != 'child'
+        """) { (try Self.schedule($0), try $0.uuid(7)) }
+    }
+
+    /// Call it inside `locked`.
+    func activeSchedules() throws -> [DigestSchedule] { try waitingSchedules().map(\.0) }
+
     /// Runs what is due. The result and the schedule's place are saved in one step, so stopping the server at any
     /// point leaves a run either finished once or still to do. `reading` lets tests act while a text is being read.
     func runDue(now: Date = Date(), reading: () throws -> Void = {}) throws {
-        let waiting = try db.locked {
-            try db.rows("""
-            SELECT \(Self.scheduleColumns), d.account_id FROM schedule s JOIN digest d ON d.id = s.digest_id
-            JOIN account a ON a.id = d.account_id WHERE s.state = 'active' AND a.status = 'active' AND a.role != 'child'
-            """) { (try Self.schedule($0), try $0.uuid(7)) }
-        }
+        let waiting = try db.locked { try waitingSchedules() }
         for (schedule, person) in waiting {
             guard let due = schedule.next(now: now) else {
                 // Only a single run can have nothing left. It passed while Home was off.
