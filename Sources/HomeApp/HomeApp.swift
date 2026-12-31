@@ -34,7 +34,7 @@ struct HomeApp: App {
     @StateObject private var home = HomeControl.shared
 
     var body: some Scene {
-        Window("localGPT Home", id: "home") {
+        Window(HomeFiles.edition.name, id: "home") {
             HomeWindow(home: home)
                 .frame(width: 440)
                 .tint(.indigo)
@@ -59,16 +59,18 @@ final class HomeDelegate: NSObject, NSApplicationDelegate {
 
 /// The home server's data folder and key, shared by the app and its background service.
 enum HomeFiles {
+    static let edition = HomeEdition(bundle: Bundle.main.bundleIdentifier, version: Bundle.main.object(forInfoDictionaryKey: "HomeVersion") as? String)
+
     static func folder() throws -> URL {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             throw VaultError.disk
         }
-        return base.appendingPathComponent("localGPT Home", isDirectory: true)
+        return base.appendingPathComponent(edition.name, isDirectory: true)
     }
 
     /// The key that unlocks everything the server stores. A new one is never made while data exists.
     static func key(mayCreate: Bool) throws -> Data {
-        let keychain = LoginKeychain(service: "localGPT.home.v1")
+        let keychain = LoginKeychain(service: edition.keychainService)
         if let key = try keychain.read("main") {
             guard key.count == 32 else { throw VaultError.invalidSecret }
             return key
@@ -159,7 +161,8 @@ final class HomeControl: ObservableObject {
     private func serveHere(_ key: Data) async throws {
         // Also after a failed attempt to turn the service off, or it would keep the data to itself.
         try await BackgroundService.turnOff()
-        let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: key, build: HomeFiles.build)
+        let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: key, build: HomeFiles.build,
+                                               port: HomeFiles.edition.port, edition: HomeFiles.edition)
         self.server = server
         try await server.run { await self.ready() }
     }
@@ -168,10 +171,10 @@ final class HomeControl: ObservableObject {
 
     private func useService(_ key: Data) async throws {
         // It may be starting or busy, so one missed answer proves nothing.
-        var found = await HomePresence.find(key: key)
+        var found = await HomePresence.find(key: key, port: HomeFiles.edition.port)
         for _ in 0..<20 where found == nil && BackgroundService.isOn {
             try await Task.sleep(for: .milliseconds(500))
-            found = await HomePresence.find(key: key)
+            found = await HomePresence.find(key: key, port: HomeFiles.edition.port)
         }
         do { try await BackgroundService.start(key: key) } catch ServiceProblem.approval {
             needsApproval = true
@@ -189,11 +192,11 @@ final class HomeControl: ObservableObject {
         }
         Task {
             let key = try? await Task.detached { try HomeFiles.key(mayCreate: false) }.value
-            guard let key, let running = await HomePresence.find(key: key) else {
+            guard let key, let running = await HomePresence.find(key: key, port: HomeFiles.edition.port) else {
                 status = .failed(ServiceProblem.silent.localizedDescription)
                 return
             }
-            NSWorkspace.shared.open(running.page(key: key))
+            NSWorkspace.shared.open(running.page(key: key, port: HomeFiles.edition.port))
         }
     }
 
@@ -208,7 +211,7 @@ final class HomeControl: ObservableObject {
         if error is LibraryError {
             return "The saved data could not be opened. It has not been changed. Check that no other copy is running."
         }
-        return "The server couldn’t start. Check that no other copy of localGPT Home is running, then try again."
+        return "The server couldn’t start. Check that no other copy of \(HomeFiles.edition.name) is running, then try again."
     }
 }
 
@@ -218,6 +221,10 @@ private struct HomeWindow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label(title, systemImage: symbol).font(.title2.bold())
+            if HomeFiles.edition.isStage {
+                Text("Stage is for trying a new version. It has its own people, chats and keys, and never touches your real Home.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 switch home.status {
@@ -243,6 +250,9 @@ private struct HomeWindow: View {
             }
             .toggleStyle(.switch)
             .disabled(home.status == .starting)
+            if !HomeFiles.edition.version.isEmpty {
+                Text("Version \(HomeFiles.edition.version)").font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)

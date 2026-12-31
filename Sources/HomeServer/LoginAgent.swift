@@ -2,13 +2,11 @@ import Foundation
 
 /// The file that has macOS start the home server at login. It names the app's program by its full path.
 public enum LoginAgent {
-    public static let label = "com.localgpt.home.server"
-
-    public static func contents(program: String, argument: String) throws -> Data {
+    public static func contents(program: String, argument: String, edition: HomeEdition = HomeEdition()) throws -> Data {
         try PropertyListSerialization.data(fromPropertyList: [
-            "Label": label,
+            "Label": edition.agentLabel,
             "ProgramArguments": [program, argument],
-            "AssociatedBundleIdentifiers": "com.localgpt.home",
+            "AssociatedBundleIdentifiers": edition.bundle,
             "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false],
             "ThrottleInterval": 10,

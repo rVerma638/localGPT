@@ -63,6 +63,9 @@ form { display: grid; gap: 16px; }
 .gate { min-height: 100%; overflow-wrap: anywhere; display: grid; place-items: center; background: var(--side);
   padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 .gate > div { width: min(420px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
+/* Stage, the app for trying new versions, never looks like the household's real Home. */
+.stage::before { content: ""; position: fixed; z-index: 4; inset: 0 0 auto; height: 4px; background: #c2570c; pointer-events: none; }
+.stage .gate > div::before { content: "Stage, for trying a new version. This is not your real Home."; display: block; margin-bottom: 16px; padding: 8px 12px; border-left: 4px solid #c2570c; background: var(--code); }
 .gate form { margin-top: 20px; }
 .alternative { margin: 12px 0 0; text-align: center; }
 

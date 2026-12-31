@@ -9,7 +9,7 @@ enum ServiceProblem: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .approval: return "macOS needs your permission. In System Settings, open Login Items and allow localGPT Home in the background."
+        case .approval: return "macOS needs your permission. In System Settings, open Login Items and allow \(HomeFiles.edition.name) in the background."
         case .stuck: return "The background service didn’t stop. Try again in a moment."
         case .silent: return "The background service isn’t answering. Try again, or turn off the background option to run Home in this app."
         }
@@ -22,8 +22,8 @@ enum ServiceProblem: LocalizedError {
 /// some Macs it registers the agent without the app's location, can't launch it, and nothing short of this repairs that.
 enum BackgroundService {
     static let argument = "--serve"
-    private static let label = LoginAgent.label
-    private static let log = Logger(subsystem: "com.localgpt.home", category: "service")
+    private static let label = HomeFiles.edition.agentLabel
+    private static let log = Logger(subsystem: HomeFiles.edition.bundle, category: "service")
     private static let domain = "gui/\(getuid())"
     private static let file = URL.libraryDirectory.appending(path: "LaunchAgents/\(label).plist")
 
@@ -34,16 +34,16 @@ enum BackgroundService {
     /// Turns the service on and waits until it answers. One from an earlier build or place is replaced.
     static func start(key: Data) async throws {
         guard let program = Bundle.main.executablePath else { throw ServiceProblem.silent }
-        let running = await HomePresence.find(key: key)?.build
+        let running = await HomePresence.find(key: key, port: HomeFiles.edition.port)?.build
         if LoginAgent.isCurrent(running: running, build: HomeFiles.build, program: program, file: file), isOn { return }
         try await turnOff()
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try LoginAgent.contents(program: program, argument: argument).write(to: file, options: .atomic)
+        try LoginAgent.contents(program: program, argument: argument, edition: HomeFiles.edition).write(to: file, options: .atomic)
         let accepted = launchctl("bootstrap", domain, file.path)
         guard !needsApproval else { throw ServiceProblem.approval }
         guard accepted else { throw ServiceProblem.silent }
         for _ in 0..<60 {
-            if await HomePresence.find(key: key)?.build == HomeFiles.build { return }
+            if await HomePresence.find(key: key, port: HomeFiles.edition.port)?.build == HomeFiles.build { return }
             try await Task.sleep(for: .milliseconds(500))
         }
         throw ServiceProblem.silent
@@ -76,7 +76,8 @@ enum BackgroundService {
         let serving = Task.detached {
             do {
                 let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: try HomeFiles.key(mayCreate: false),
-                                                       build: HomeFiles.build)
+                                                       build: HomeFiles.build, port: HomeFiles.edition.port,
+                                                       edition: HomeFiles.edition)
                 try await server.run {}
                 exit(0)
             } catch is CancellationError {
@@ -117,7 +118,7 @@ enum BackgroundService {
                 case "off": try await turnOff()
                 case "check":
                     // Finds it the way the app does: at the real address, with this home's key.
-                    guard await HomePresence.find(key: try HomeFiles.key(mayCreate: false))?.build == HomeFiles.build else {
+                    guard await HomePresence.find(key: try HomeFiles.key(mayCreate: false), port: HomeFiles.edition.port)?.build == HomeFiles.build else {
                         throw ServiceProblem.silent
                     }
                 default: break

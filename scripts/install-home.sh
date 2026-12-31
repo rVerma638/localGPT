@@ -4,6 +4,9 @@
 #   bash scripts/install-home.sh          build, copy the data, try the upgrade on the copy, then install
 #   bash scripts/install-home.sh --back   return to the app and data from before the last update
 #
+# With --stage first, either does the same for localGPT Home Stage, a second app for trying a new version. It has its own
+# data, key and address, so the household's Home stays as it is and can be on at the same time.
+#
 # Copies stay in ~/Library/Application Support/localGPT Home copies until you remove them.
 #
 # The app and the data are replaced as a pair. Both replacements are made and checked beside the real ones first, under
@@ -14,7 +17,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-name="localGPT Home"
+name="localGPT Home" bundle="com.localgpt.home" port=8470 stage=""
+if [[ "${1:-}" == --stage ]]; then
+    name="localGPT Home Stage" bundle="com.localgpt.home.stage" port=8471 stage=--stage
+    shift
+fi
 support="$HOME/Library/Application Support"
 data="$support/$name"
 copies="$support/$name copies"
@@ -22,11 +29,10 @@ applications="${HOME_TEST_APPLICATIONS:-/Applications}"
 installed="$applications/$name.app"
 built="$PWD/.build/$name.app"
 fresh="$PWD/.build/new/$name.app"
-earlier="$PWD/.build/earlier.app"
-label="com.localgpt.home.server"
+earlier="$PWD/.build/earlier${stage:+ stage}.app"
+label="$bundle.server"
 # Names the app by its place. The app writes it again when it opens, if Home stays on in the background.
 agent="$HOME/Library/LaunchAgents/$label.plist"
-port=8470
 place=""
 
 say() { printf '\n%s\n' "$*"; }
@@ -37,12 +43,12 @@ running() { pgrep -f "$name.app/Contents/MacOS/$name" >/dev/null || lsof -tnP -i
 # Ends the background service first, or macOS would start it again.
 turn_off() {
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    osascript -e 'if application id "com.localgpt.home" is running then tell application id "com.localgpt.home" to quit' >/dev/null 2>&1 || true
+    osascript -e "if application id \"$bundle\" is running then tell application id \"$bundle\" to quit" >/dev/null 2>&1 || true
     for _ in $(seq 60); do
         running || return 0
         sleep 1
     done
-    stop "localGPT Home is still running, or another program uses port $port. Quit it, then run this again."
+    stop "$name is still running, or another program uses port $port. Quit it, then run this again."
 }
 
 new_place() { # A folder that doesn't exist yet
@@ -67,7 +73,7 @@ check_data() {
     [[ ! -L "$1" ]] || stop "\"$1\" is a link to another place. Move the folder itself there, then run this again."
     odd="$(find "$1" ! -type f ! -type d | sed -n 1p)"
     [[ -z "$odd" ]] || stop "\"$odd\" is a link or a special file, so it can't be copied safely. Nothing was changed."
-    [[ ! -e "$1/restore-decided" ]] || stop "A backup is still being restored. Open the localGPT Home app you already have to finish it, then run this again."
+    [[ ! -e "$1/restore-decided" ]] || stop "A backup is still being restored. Open the $name app you already have to finish it, then run this again."
     [[ -f "$1/home.v1.db" ]] || stop "\"$1\" has no accounts file, so nothing was changed."
 }
 
@@ -266,7 +272,7 @@ go_back() {
 
 finish_back() {
     # Until Home has started, going back can be tried again.
-    start || stop "The earlier app and data are in place, but Home hasn't answered yet. Open localGPT Home in Applications. If that doesn't help, run this again with --back."
+    start || stop "The earlier app and data are in place, but Home hasn't answered yet. Open $name in Applications. If that doesn't help, run this again with ${stage:+$stage }--back."
     rm -f "$copies/last"
     say "Done."
 }
@@ -274,7 +280,7 @@ finish_back() {
 [[ "$(uname)" == Darwin ]] || stop "This runs on a Mac."
 [[ -w "$applications" ]] || stop "This Mac account can't add apps to Applications. Use an administrator account."
 [[ ! -L "$installed" ]] || stop "\"$installed\" is a link, so nothing was changed. Remove it, then run this again."
-case "${1:-}" in "" | --back) ;; *) stop "Use no option to install, or --back to return to the version before." ;; esac
+case "${1:-}" in "" | --back) ;; *) stop "Use no option to install, or --back to return to the version before. Put --stage first for the app that tries new versions." ;; esac
 
 unreadable=""
 trap leave EXIT
@@ -304,7 +310,7 @@ else
         if pgrep -f "$built/Contents/MacOS/" >/dev/null; then turn_off; fi
         mv "$built" "$earlier"
     fi
-    bash scripts/build-home.sh
+    bash scripts/build-home.sh $stage
     mv "$built" "$fresh"
     if [[ -d "$earlier" ]]; then mv "$earlier" "$built"; fi
 fi
@@ -349,8 +355,8 @@ else
     keep_old "before"
 fi
 if ! start; then
-    if [[ -f "$copies/last" ]]; then stop "The new app is in Applications, but Home hasn't answered yet. If macOS asks about your keychain, allow it. To return to the version before: bash scripts/install-home.sh --back"; fi
+    if [[ -f "$copies/last" ]]; then stop "The new app is in Applications, but Home hasn't answered yet. If macOS asks about your keychain, allow it. To return to the version before: bash scripts/install-home.sh ${stage:+$stage }--back"; fi
     stop "The new app is in Applications, but Home hasn't answered yet. If macOS asks about your keychain, allow it, or open the app again."
 fi
-say "Done. localGPT Home is in Applications. Choose Open in Browser in its window."
-if [[ -f "$copies/last" ]]; then echo "To return to the version before: bash scripts/install-home.sh --back"; fi
+say "Done. $name is in Applications. Choose Open in Browser in its window."
+if [[ -f "$copies/last" ]]; then echo "To return to the version before: bash scripts/install-home.sh ${stage:+$stage }--back"; fi
