@@ -60,7 +60,8 @@ form { display: grid; gap: 16px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 /* Setup and sign-in */
-.gate { min-height: 100%; overflow-wrap: anywhere; display: grid; place-items: center; padding: 24px 16px; background: var(--side); }
+.gate { min-height: 100%; overflow-wrap: anywhere; display: grid; place-items: center; background: var(--side);
+  padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 .gate > div { width: min(420px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
 .gate form { margin-top: 20px; }
 .alternative { margin: 12px 0 0; text-align: center; }
@@ -160,7 +161,8 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .empty { min-height: 100%; display: grid; place-content: center; text-align: center; }
 .empty .try { margin-top: 12px; }
 .empty .try p { margin: 8px 0 0; }
-.compose { padding: 0 20px 18px; }
+/* Scrolls where a phone on its side has no room for all of it. */
+.compose { padding: 0 20px 18px; overflow-y: auto; }
 .compose .box { border: 1px solid var(--line); border-radius: 18px; padding: 8px; background: var(--bg); }
 .compose .box:focus-within { border-color: var(--tint); }
 .compose textarea { border: 0; outline: 0; resize: none; max-height: 40vh; background: none; }
@@ -283,6 +285,19 @@ label.check > input { margin: 0; }
 .picker .models { max-height: 220px; }
 .picker .row { flex-wrap: wrap; }
 .picker p { margin: 0; }
+/* Scrolls as one, so Send stays in view on a phone. */
+.picker.whole { max-height: 36vh; overflow-y: auto; }
+@media (max-width: 760px) { .picker.whole { max-height: 27vh; } }
+.picker.whole .models { max-height: none; margin-block: 10px; }
+.picker.whole > label > input { margin-bottom: 4px; }
+/* The files that go with the next question */
+.going { padding: 0 8px 8px; font-size: 14px; }
+.going > ul { display: flex; flex-wrap: wrap; gap: 6px; max-height: 19vh; margin: 0 0 6px; padding: 0; overflow-y: auto; list-style: none; }
+.going > ul > li { display: flex; align-items: center; max-width: 100%; padding-left: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.going > ul .plain { flex: none; padding: 0; font-size: 18px; }
+@media not all and (pointer: coarse) { .going > ul .plain { min-height: 34px; min-width: 34px; } }
+.going > ul :focus-visible { outline-offset: -2px; }
+.going p, .going .results { margin: 0; overflow-wrap: anywhere; }
 .templates li { flex-wrap: nowrap; align-items: center; }
 .templates .use { flex: 1; text-align: left; overflow: hidden; }
 .templates .use > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -316,11 +331,20 @@ fieldset { border: 0; margin: 0; padding: 0; }
 legend { font-weight: 600; font-size: 14px; padding: 0; }
 .repeat p { margin: 0 0 12px; }
 .lines { margin: 8px 0 0; padding-left: 20px; }
+.group { margin: 14px 0; }
+.group .check { margin-bottom: 4px; overflow-wrap: anywhere; }
+.group blockquote { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lines + .row { margin-top: 14px; }
+.counts { overflow-x: auto; }
+.counts :is(th, td) { padding-right: 10px; }
+.counts :is(th, td):last-child { padding-right: 0; }
+.picks { max-height: 320px; overflow: auto; margin-top: 10px; }
 .files form.panel { margin-top: 12px; }
 .asked { white-space: pre-wrap; overflow-wrap: anywhere; }
 .files div.asked { max-height: 260px; overflow-y: auto; margin: 6px 0 12px; }
 .words p { margin: 0 0 12px; }
 .words > p:first-child:focus { outline: none; }
+.report { margin: 12px 0; padding: 14px; border-radius: 10px; background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 
 /* Only the recovery page is ever printed. */
 @media print {

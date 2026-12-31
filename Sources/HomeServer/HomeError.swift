@@ -4,6 +4,8 @@ import Foundation
 enum HomeError: LocalizedError, Equatable {
     case signIn, credentials, accessOff, childChat, childModel, childNotAllowed, childPaused, childHours, childDay, childAskedLately, keptChat, noChildAccounts, monthlyLimit, taskLimit, unknownTaskCost, wait(Int), notAllowed, notYours, notManager, setupDone, setupCode
     case invalid(String), missing(String), busy(String), unapproved(String), cancelled, storage
+    /// The three for other devices.
+    case device, deviceCode, macOnly
 
     var status: Int {
         switch self {
@@ -13,6 +15,8 @@ enum HomeError: LocalizedError, Equatable {
         case .setupDone, .busy, .unapproved, .cancelled, .unknownTaskCost: return 409
         case .invalid: return 400
         case .missing: return 404
+        case .device: return 401
+        case .deviceCode, .macOnly: return 403
         case .storage: return 500
         }
     }
@@ -41,6 +45,9 @@ enum HomeError: LocalizedError, Equatable {
         case .notManager: return "Only someone who manages this project can do this."
         case .setupDone: return "This home already has an owner. Sign in instead."
         case .setupCode: return "This setup link has expired. Open a new one from the localGPT Home app."
+        case .device: return "This device isn’t set up for this home. Make a code for it on the Mac where Home runs."
+        case .deviceCode: return "The code, name or password isn’t right, or the code has expired. Check them, or make a new code on the Mac."
+        case .macOnly: return "This can only be done on the Mac where Home runs."
         case .invalid(let reason), .missing(let reason), .busy(let reason), .unapproved(let reason): return reason
         case .storage: return "The home server couldn’t save or read its data. Nothing else was changed."
         }

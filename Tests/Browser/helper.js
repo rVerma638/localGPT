@@ -103,6 +103,7 @@ class FakeProvider {
 /// The home server in a process of its own, with a new folder. `kill` is a crash: nothing gets a chance to finish.
 class Server {
   output = "";
+  env = {};
 
   async start() {
     this.folder ??= fs.mkdtempSync(path.join(os.tmpdir(), "localgpt-home-test-"));
@@ -250,8 +251,8 @@ class Person {
     await this.button("Sign out " + this.name).waitFor();
   }
 
-  async signIn() {
-    if (!this.page.url().startsWith(this.home.server.origin)) await this.page.goto(this.home.server.origin);
+  async signIn(address = this.home.server.origin) {
+    if (!this.page.url().startsWith(address)) await this.page.goto(address);
     await this.page.getByLabel("Name", { exact: true }).fill(this.name);
     await this.page.getByLabel("Password", { exact: true }).fill(this.password);
     await this.button("Sign in").click();
@@ -375,11 +376,11 @@ class Home {
 
 /// Runs one independent workflow with a home of its own, and checks at the end that no browser saw an error or a key.
 /// With `desktop`, the server also has invented localGPT.app data to preview. With `tasks` it asks scheduled questions.
-/// With `children` it allows child accounts, which no app does.
-function workflow(name, body, { desktop, tasks, children, ...options } = {}) {
+/// With `children` it allows child accounts, and with `devices` other devices. No app does either.
+function workflow(name, body, { desktop, tasks, children, devices, ...options } = {}) {
   test(name, { timeout: 120_000, ...options }, async () => {
     const home = new Home();
-    if (children) home.server.env = { HOME_TEST_CHILDREN: "1" };
+    home.server.env = { ...children && { HOME_TEST_CHILDREN: "1" }, ...devices && { HOME_TEST_OTHER_DEVICES: "1" } };
     try {
       await home.provider.start();
       home.server.extras = [desktop && "desktop", tasks && "tasks"].filter(Boolean);
@@ -406,4 +407,4 @@ function workflow(name, body, { desktop, tasks, children, ...options } = {}) {
   });
 }
 
-module.exports = { ENGINE, FakeProvider, KEY, SERVER, assert, eventually, sleep, workflow };
+module.exports = { ENGINE, FakeProvider, KEY, SERVER, Server, assert, eventually, sleep, workflow };

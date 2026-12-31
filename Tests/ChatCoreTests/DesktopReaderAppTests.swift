@@ -11,6 +11,28 @@ final class DesktopReaderAppTests: XCTestCase {
         func replace(_ data: Data?, for account: String) throws { values[account] = data }
     }
 
+    /// The handoff keeps to the app's own rules only as long as the two agree on these files.
+    func testAHandoffStopsTheAppsOwnWorker() throws {
+        let due = Date(timeIntervalSince1970: 1_767_268_800)
+        let ticket = DigestTicket(action: DigestAction(id: UUID(), name: "Mornings", sourceIDs: [UUID()]),
+                                  timing: .daily(hour: 7, minute: 30, zoneID: "UTC"), first: due, isolated: true)
+        let folder = ticket.directory.deletingLastPathComponent().deletingLastPathComponent()
+        XCTAssertThrowsError(try DesktopHandoff.stop(ticket.id, in: folder)) { XCTAssertEqual($0 as? DesktopHandoff.Failure, .uncertain) }
+        try ticket.prepare()
+        defer { ticket.cleanUp() }
+        // Not started yet, so nothing shows that this is the app's own folder.
+        XCTAssertThrowsError(try DesktopHandoff.stop(ticket.id, in: folder)) { XCTAssertEqual($0 as? DesktopHandoff.Failure, .uncertain) }
+        XCTAssertFalse(ticket.isStopped)
+        let worker = try ticket.acquireWorker()
+        try ticket.publish(DigestReport(due: due, citations: []))
+        XCTAssertEqual(try DesktopHandoff.stop(ticket.id, in: folder), due)
+        XCTAssertTrue(ticket.isStopped)
+        XCTAssertThrowsError(try ticket.publish(DigestReport(due: due.addingTimeInterval(86_400), citations: [])))
+        close(worker)
+        XCTAssertThrowsError(try ticket.acquireWorker(), "a stopped schedule never starts again")
+        XCTAssertEqual(try DesktopHandoff.stop(ticket.id, in: folder), due, "asking again changes nothing")
+    }
+
     func testTheAppsOwnFilesAreRead() throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
