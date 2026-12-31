@@ -12,6 +12,11 @@ function h(tag, props = {}, ...children) {
   return node;
 }
 
+// Any other address belongs to the private network, so this is another device. The server answers it only what
+// `DeviceAccess.reachable` lists. Projects, templates, memory, scheduled questions, news of results and changes to whole
+// folders aren't in there, so another device isn't offered them.
+const onMac = ["127.0.0.1", "localhost"].includes(location.hostname);
+
 // The session lives in this page's own storage and is sent by hand. Other servers on this Mac can't read it.
 const session = {
   headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
@@ -31,7 +36,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null });
+    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -153,7 +158,7 @@ function saveFile(file, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null };
 
 // Setup and sign-in
 
@@ -292,7 +297,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null });
+  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -582,7 +587,7 @@ async function goToProject(id) {
 /// The page now in view belongs to this project, or to none.
 function enter(project) {
   // Files chosen in one project can't be used in another.
-  if (state.project !== project) Object.assign(state, { project, asking: new Set() });
+  if (state.project !== project) Object.assign(state, { project, asking: questionFiles() });
   kept.set("project", project);
   drawProjects();
   search.follow();
@@ -856,7 +861,8 @@ const newMark = () => h("span", { className: "badge new", hidden: !state.news?.l
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
-  main.replaceChildren(heading(title, detail, actions), ...content);
+  // The browser would write out a missing part as the word "null".
+  main.replaceChildren(heading(title, detail, actions), ...content.filter(Boolean));
 }
 
 function heading(title, detail, actions) {
@@ -1027,7 +1033,7 @@ async function openChat(id, message, project = state.project, demo) {
     update();
   });
   const button = h("button", { type: "button", className: "main", onclick: () => { if (state.reply) stop(); else send(); } }, "Send");
-  const ready = () => input.value.trim() && (state.chat || demo || picker.value !== "");
+  const ready = () => input.value.trim() && (state.chat || demo || picker.value !== "") && !about?.adding();
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
     button.disabled = !state.reply && !ready();
@@ -1095,10 +1101,10 @@ async function openChat(id, message, project = state.project, demo) {
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
-  // The files are chosen before the first question and stay with the chat, like its model.
-  const about = state.chat || demo ? null : filePicker(turn, project);
-  const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const lost = saved && saved.files.length < saved.chat.files.length;
+  const about = demo || saved?.chat.demo || state.account.role === "child" ? null : filePicker(turn, project, saved, problem);
+  drawFiles = () => { about?.draw(); update(); };
+  const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
   if (saved?.chat.archived) {
@@ -1111,7 +1117,7 @@ async function openChat(id, message, project = state.project, demo) {
     compose = null;
   } else {
     compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && !demo && swapped, input,
-      about?.panel, templates.panel,
+      about?.names, about?.panel, templates.panel,
       h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, state.account.role !== "child" && templates.button), button)));
   }
 
@@ -1121,7 +1127,9 @@ async function openChat(id, message, project = state.project, demo) {
   /// Sends what is in the message box, or an earlier question that someone chose to send again.
   const send = async (earlier) => {
     const text = earlier ?? input.value.trim();
-    if (state.reply || !(earlier || ready())) return;
+    if (state.reply) return;
+    if (text && about?.adding()) { fail(new Error("A file is still being added. Send your question when it’s there.")); return; }
+    if (!(earlier || ready())) return;
     problem.hidden = true;
     // A question asked here while another new chat is opening keeps this one in view.
     if (!id && starting && starting === opening) settled = turn = ++opening;
@@ -1134,6 +1142,7 @@ async function openChat(id, message, project = state.project, demo) {
       chat: state.chat?.id, project: state.chat ? undefined : project ?? undefined, provider: model?.providerID, model: model?.model, text,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
     };
+    const files = about?.now();
     // Another page opened meanwhile doesn't offer the question again, unless sending it fails. The tab keeps it until
     // the server has it, so a reload in between doesn't lose it.
     const drafts = state.drafts;
@@ -1145,7 +1154,7 @@ async function openChat(id, message, project = state.project, demo) {
         if (input.value.trim() === text) input.value = "";
         if (!drafts.has(draft)) setDraft(draft, "");
       }
-      if (about && String([...state.asking]) === String(question.files ?? [])) state.asking = new Set();
+      about?.sent(files);
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
@@ -1226,9 +1235,9 @@ async function openChat(id, message, project = state.project, demo) {
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations, usage: ending.usage }));
-    say(ending.state === "done" ? "The reply is finished." : ending.note);
+    say(["done", "held"].includes(ending.state) ? "The reply is finished." : ending.note);
     if (ending.unknown) showReload();
-    else if (ending.state !== "done") {
+    else if (!["done", "held"].includes(ending.state)) {
       const latest = await api("GET", "/chats/" + chat).catch(() => null);
       if (turn !== opening) return;
       showRetry(latest?.messages.at(-2)?.text, latest?.notFound);
@@ -1265,7 +1274,7 @@ async function openChat(id, message, project = state.project, demo) {
         place(newDraft(project), question);
         // From the demo it goes to the demo again, never to a provider without being asked.
         if (saved.chat.demo) { openDemo().catch(fail); return; }
-        state.asking = new Set(lost ? [] : saved.chat.files);
+        state.asking = questionFiles(lost ? [] : saved.files);
         openChat(null);
       }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
     open && !notFound && !saved.chat.demo && h("p", { className: "quiet" }, "Sending again is a new message to the provider, and may be charged."));
@@ -1276,7 +1285,8 @@ async function openChat(id, message, project = state.project, demo) {
     const pending = saved.messages.at(-1)?.state === "pending";
     column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map((message) => bubble(message)));
     if (saved.chat.demo) column.prepend(h("p", { className: "quiet about" }, "This is the offline demo. Home writes these replies from a script, and no AI model answers. For real answers, start a new chat and choose a model."));
-    if (saved.files.length) column.prepend(h("p", { className: "quiet about" }, "Answers in this chat come from ", saved.files.flatMap(({ entry }, index) =>
+    // Where questions can still be asked, the names are above Send.
+    if (saved.files.length && !compose.contains(input)) column.prepend(h("p", { className: "quiet about" }, "This chat asks about ", saved.files.flatMap(({ entry }, index) =>
       [index > 0 && ", ", h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title)]), "."));
     if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text, saved.notFound && saved.messages.at(-1).state === "failed");
     show(state.chat.title, model(), options(), scroll, compose);
@@ -1426,33 +1436,157 @@ const count = (number, word) => `${number.toLocaleString()} ${word}${number === 
 const describe = (entry) => entry.kind === "fact" ? "Fact"
   : [kindName[entry.kind], count(entry.length, entry.kind === "pdf" ? "page" : "line"), sizeName(entry.bytes)].join(" · ");
 
-/// Lets a new chat ask about chosen files and facts. In a project it can use the project's too.
-function filePicker(turn, project) {
-  const panel = h("div", { className: "picker", hidden: true });
-  const label = () => { button.textContent = "Ask files" + (state.asking.size ? ` (${state.asking.size})` : ""); };
+const fileTypes = ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf";
+/// Adds one file on the home Mac. `same` throws if someone else signed in meanwhile: what is left must not go to them.
+async function addFile(path, file, same) {
+  same();
+  if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
+  const response = await fetch("/api" + path, { method: "POST", body: file,
+    headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
+    .catch(() => { throw new Error("The home server isn’t answering."); });
+  const next = await response.json().catch(() => null);
+  same();
+  if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
+  return next;
+}
+
+/// What the next question of a chat goes with: files and facts as the server lists them, and how many are being added.
+/// Those of a new chat are in `state.asking`. A chat that changed them has its own in `state.changing` until it sends them.
+function questionFiles(views = []) { return { files: new Map(views.map((view) => [view.entry.id, view])), adding: 0 }; }
+
+/// Shows them again in the message box that is in view, after one arrived or was sent.
+let drawFiles = () => {};
+
+/// Chooses files and facts for a chat, in a project also the project's, and adds files to the chat alone. Their names are
+/// above Send. `saved` is the chat, if it exists. It keeps its files until a question goes with others.
+function filePicker(turn, project, saved, problem) {
+  const id = saved?.chat.id;
+  const now = () => id ? state.changing.get(id) ?? questionFiles(saved.files) : state.asking;
+  const change = (act) => {
+    const next = now();
+    act(next);
+    if (id) state.changing.set(id, next);
+    settle();
+    drawFiles();
+    return next;
+  };
+  const ids = () => [...now().files.keys()];
+  const isNew = (view) => !saved?.files.some(({ entry }) => entry.id === view.entry.id);
+  const changed = () => Boolean(id) && (now().files.size !== saved.files.length || [...now().files.values()].some(isNew));
+  /// A choice that is back to what the chat has is no choice, so a change made in another window still shows.
+  const settle = () => { if (id && !now().adding && !changed()) state.changing.delete(id); };
+  const quote = (views) => views.map(({ entry }) => `“${entry.title}”`).join(", ");
+
+  const list = h("ul", { "aria-label": "Files for your next question" }), note = h("p", { className: "quiet" }), results = h("ul", { className: "results" });
+  const names = h("div", { className: "going" }, list, note, h("div", { role: "status" }, results));
+  const takeOut = (view) => async () => {
+    const at = [...list.children].findIndex((row) => row.dataset.id === view.entry.id);
+    // One that no question went with yet is removed from the home Mac. The server keeps it if another chat has it.
+    if (view.onlyInChats && isNew(view)) {
+      await api("DELETE", "/chat-files/" + view.entry.id).catch((error) => { if (error.status !== 404) throw error; });
+    }
+    results.replaceChildren();
+    change(({ files }) => files.delete(view.entry.id));
+    if (!panel.hidden) drawChoices();
+    (list.children[Math.min(at, list.children.length - 1)]?.lastChild ?? button).focus();
+    say(`“${view.entry.title}” is taken out.`);
+  };
+  const row = (view) => h("li", { "data-id": view.entry.id }, h("button", { type: "button", className: "link", onclick: () => openReader(view.entry.id) }, view.entry.title),
+    h("button", { type: "button", className: "plain", "aria-label": "Take out " + view.entry.title, title: "Take out", onclick: (event) => run(event.currentTarget, problem, takeOut(view)) }, "×"));
+  const draw = () => {
+    const { files, adding } = now(), views = [...files.values()];
+    // Rows that stay are left alone, so the keyboard keeps its place.
+    for (const row of [...list.children]) if (!files.has(row.dataset.id)) row.remove();
+    const there = new Set([...list.children].map((row) => row.dataset.id));
+    list.append(...views.filter(({ entry }) => !there.has(entry.id)).map(row));
+    list.hidden = !views.length;
+    const added = views.filter(isNew), gone = (saved?.files ?? []).filter(({ entry }) => !files.has(entry.id));
+    note.textContent = adding && !results.childNodes.length ? "A file is still being added…" : !id ? "Nothing is sent until you press Send. Then matching passages go to the model’s provider."
+      : [added.length && `${quote(added)} ${added.length === 1 ? "goes" : "go"} along from your next question on.`,
+        gone.length && `Your next question goes without ${quote(gone)}. The conversation so far still goes along, with what was said about ${gone.length === 1 ? "it" : "them"}.`,
+      ].filter(Boolean).join(" ") || "Matching passages go along with each question.";
+    note.hidden = !views.length && !gone.length && panel.hidden && !(adding && !results.childNodes.length);
+    names.hidden = note.hidden && !results.childNodes.length;
+    input.disabled = adding > 0;
+    button.textContent = "Ask files" + (files.size ? ` (${files.size})` : "");
+  };
+
+  let offered = [];
+  const choices = h("div", {});
+  const drawChoices = () => {
+    // Those that are only in this chat can be put back until the next question goes without them.
+    const all = [...(saved?.files ?? []).filter((view) => view.onlyInChats), ...offered];
+    choices.replaceChildren(all.length
+      ? h("ul", { className: "models" }, all.map((view) => h("li", {}, h("label", {},
+        h("input", { type: "checkbox", checked: now().files.has(view.entry.id), onchange: (event) => change(({ files }) => {
+          if (event.target.checked) files.set(view.entry.id, view); else files.delete(view.entry.id);
+        }) }), h("span", {}, view.entry.title, h("small", {}, describe(view.entry) + (view.onlyInChats ? " · Only in this chat" : view.shared ? " · Shared" : view.project ? " · " + projectName(view.project) : "")))))))
+      : h("p", { className: "quiet" }, "No files or facts yet."));
+  };
+  const input = h("input", { type: "file", multiple: true, accept: fileTypes, onchange: async () => {
+    const added = [...input.files], same = session.same();
+    results.replaceChildren();
+    // These belong to this chat, also when another one is opened meanwhile.
+    const into = change((next) => { next.adding++; });
+    // One at a time, so a bad file never holds up the others. The names of those that were added are in the list already.
+    const line = h("li", {}), arrived = [];
+    results.append(line);
+    const tellAbout = (text, className = "") => line.before(h("li", { className }, text));
+    for (const file of added) {
+      line.textContent = `Adding ${file.name}…`;
+      drawFiles();
+      try {
+        const view = await addFile("/chat-files", file, same), { id: arrivedAs, fingerprint } = view.entry;
+        // Each upload is a file of its own. The same content twice in one question would only be paid for twice.
+        const twin = [...into.files.values()].find(({ entry }) => entry.fingerprint === fingerprint)?.entry.title;
+        if (twin === undefined) { into.files.set(arrivedAs, view); arrived.push(file.name); continue; }
+        tellAbout(`${file.name} is already here${twin === file.name ? "" : ` as “${twin}”`}.`);
+        // If this fails, it goes within a day like any other that isn't sent.
+        api("DELETE", "/chat-files/" + arrivedAs).catch(() => {});
+      } catch (error) { tellAbout(`${file.name}: ${error.message}`, "bad"); }
+    }
+    if (arrived.length) line.textContent = `Added ${arrived.length > 1 ? count(arrived.length, "file") : arrived[0]}. Nothing was sent.`; else line.remove();
+    into.adding--;
+    input.value = "";
+    settle();
+    drawFiles();
+    if (document.activeElement === document.body) input.focus();
+  } });
+  const panel = h("div", { className: "picker whole", hidden: true }, h("label", {}, "Add files to this chat only", input),
+    h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. They stay out of Files and facts, and go when the chat is deleted."), choices,
+    project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts"));
   const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
     panel.hidden = !panel.hidden;
     button.setAttribute("aria-expanded", String(!panel.hidden));
+    draw();
     if (panel.hidden) return;
-    if (!panel.childNodes.length) panel.append(h("p", { className: "quiet", role: "status" }, "Opening your files…"));
+    if (!choices.childNodes.length) choices.append(h("p", { className: "quiet", role: "status" }, "Opening your files…"));
     try {
-      const files = (await Promise.all([...project ? ["?project=" + project] : [], ""].map((place) => api("GET", "/files" + place)))).flatMap((view) => view.files);
+      offered = (await Promise.all([...project ? ["?project=" + project] : [], ""].map((place) => api("GET", "/files" + place)))).flatMap((view) => view.files);
       if (turn !== opening) return;
-      state.asking = new Set([...state.asking].filter((id) => files.some(({ entry }) => entry.id === id)));
-      label();
-      panel.replaceChildren(files.length
-        ? h("ul", { className: "models" }, files.map(({ entry, shared, project: from }) => h("li", {}, h("label", {},
-          h("input", { type: "checkbox", checked: state.asking.has(entry.id), onchange: (event) => {
-            if (event.target.checked) state.asking.add(entry.id); else state.asking.delete(entry.id);
-            label();
-          } }), h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : from ? " · " + projectName(from) : "")))))))
-        : h("p", { className: "quiet" }, "No files or facts yet."),
-      h("div", { className: "row" }, h("p", { className: "quiet" }, "Matching passages go to the model’s provider with each question."),
-        project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts")));
-    } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
+      const there = new Set(offered.map(({ entry }) => entry.id));
+      if ([...now().files.values()].some((view) => !view.onlyInChats && !there.has(view.entry.id))) change(({ files }) => { for (const view of files.values()) if (!view.onlyInChats && !there.has(view.entry.id)) files.delete(view.entry.id); });
+      drawChoices();
+    } catch (error) { choices.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
   } });
-  label();
-  return { panel, button, chosen: () => state.asking.size ? [...state.asking] : undefined };
+  settle();
+  draw();
+  return {
+    names, panel, button, draw, adding: () => now().adding > 0, now: () => [...now().files.values()],
+    /// The IDs to send. A chat that exists keeps its files when there are none here.
+    chosen: () => id ? (changed() ? ids() : undefined) : ids().length ? ids() : undefined,
+    /// A question went with these, so they are the chat's now. What was changed meanwhile is for the next one.
+    sent: (views) => {
+      const same = String(ids()) === String(views.map(({ entry }) => entry.id));
+      if (!id) { if (same) state.asking = questionFiles(); drawFiles(); return; }
+      saved.files = views;
+      saved.chat.files = views.map(({ entry }) => entry.id);
+      if (same) state.changing.delete(id);
+      results.replaceChildren();
+      if (!panel.hidden) drawChoices();
+      drawFiles();
+    },
+  };
 }
 
 /// Puts saved text into the message box to look over. Nothing is sent, and what was already written stays.
@@ -1626,13 +1760,13 @@ const openDigests = () => openPage("digests", "Digests", async () => {
   const timer = setInterval(async () => {
     if (turn !== opening) { clearInterval(timer); return; }
     // An open form or a waiting question stays as it is.
-    if (asking || document.hidden || digests.querySelector("form") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
+    if (asking || document.hidden || digests.querySelector("form") || schedules.querySelector(".panel") || main.contains(document.activeElement) && document.activeElement.classList.contains("danger")) return;
     asking = true;
     const before = changes, next = await api("GET", "/digests").catch(() => null);
     await readNews().catch(() => {});
     if (turn === opening) await questions.refresh();
     asking = false;
-    if (next && before === changes && turn === opening && !digests.querySelector("form")) { view = next; draw(); }
+    if (next && before === changes && turn === opening && !digests.querySelector("form") && !schedules.querySelector(".panel")) { view = next; draw(); }
   }, 5000);
   const part = (title, ...content) => h("section", { className: "section" }, h("h2", {}, title), ...content);
   return [h("p", { className: "quiet" }, "A digest picks out the open checklist items in your texts, or their first lines. It’s made on the home Mac and sends nothing to a provider. Only you see yours."), news,
@@ -1951,11 +2085,32 @@ const stateName = { active: "", paused: "Paused after moving to this Mac", stopp
 function scheduleRow(schedule, take) {
   const problem = rowProblem();
   const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })), active ? "Schedule started." : "Schedule stopped.");
-  const again = ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
+  const theirs = schedule.awaitsHandoff, asking = h("div", {});
+  const over = theirs && state.account.role === "owner" && h("button", { type: "button", onclick: () => {
+    asking.replaceChildren(takeOverPanel(schedule, take, () => { asking.replaceChildren(); over.focus(); }));
+    asking.querySelector("h3").focus();
+  } }, "Take over…");
+  const again = !theirs && ["paused", "stopped"].includes(schedule.state) || (schedule.state === "failed" && schedule.timing.frequency !== "once");
   return h("li", { "data-row": schedule.id }, h("div", { className: "head" },
-    h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
-    h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"),
-      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem);
+    h("div", {}, h("strong", {}, schedule.name), h("small", {}, rhythm(schedule.timing) + ". " + (theirs ? "Paused here. localGPT.app may still run it" : schedule.next ? "Next: " + moment(schedule.next, schedule.timing.zone) : stateName[schedule.state]))),
+    h("div", { className: "row" }, schedule.state === "active" && h("button", { type: "button", onclick: set(false) }, "Stop"), again && h("button", { type: "button", onclick: set(true) }, "Start again"), over,
+      sureButton("Remove", "Remove this schedule?", problem, async () => take(await api("DELETE", "/schedules/" + schedule.id)), "Schedule removed."))), problem, asking);
+}
+
+/// The app's schedule ends for good, so this says so and asks for a yes of its own.
+function takeOverPanel(schedule, take, close) {
+  const problem = rowProblem();
+  const yes = h("button", { type: "button", className: "main", onclick: () => run(yes, problem, async () => {
+    const next = await api("POST", "/migration/schedules/" + schedule.id, {}), mine = next.schedules.find(({ id }) => id === schedule.id);
+    take(next);
+    tell(mine?.next ? `Home runs it now. Next: ${moment(mine.next, mine.timing.zone)}.` : "localGPT.app doesn’t run it any more. No run is left in Home either.");
+  }) }, "Stop it there, run it here");
+  return h("div", { className: "panel", role: "group", "aria-label": `Take over ${schedule.name}`, onkeydown: (event) => { if (event.key === "Escape") close(); } },
+    h("h3", { tabIndex: -1 }, "Take it over from localGPT.app?"),
+    h("ul", { className: "lines" }, h("li", {}, "localGPT.app stops this schedule for good. It can’t be started again there."),
+      h("li", {}, "Home goes on after the last run there, so no time runs twice. Home must be on then."),
+      h("li", {}, "If Home can’t tell whether localGPT.app still runs it, nothing changes, and it stays paused here.")),
+    problem, h("div", { className: "row" }, yes, h("button", { type: "button", onclick: close }, "Cancel")));
 }
 
 function digestRow(digest, files, take) {
@@ -1965,7 +2120,7 @@ function digestRow(digest, files, take) {
     h("div", { className: "row" },
       ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {})), "Done. The result is at the top.") }, "Run now"),
         h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(scheduleForm(digest, take)); } }, "Schedule"),
-        h("button", { type: "button", onclick: () => { state.asking = new Set(digest.files.map(({ entry }) => entry.id)); openChat(null); } }, "Ask")],
+        h("button", { type: "button", onclick: () => { state.asking = questionFiles(digest.files); openChat(null); } }, "Ask")],
       files.length > 0 && h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(digestForm(files, take, digest)); } }, "Edit"),
       sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id)), "Digest removed."))), problem);
   return row;
@@ -2047,7 +2202,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
     }
   };
   draw();
-  return [h("p", { className: "quiet" }, "Ask about these in a new chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
+  return [h("p", { className: "quiet" }, "Ask about these in a chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
       + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
     h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
     search.form, uploadSection(view.canShare, take),
@@ -2200,7 +2355,7 @@ function factSection(canShare, take, project) {
 function uploadSection(canShare, take, project) {
   const results = h("ul", { className: "results" });
   const share = shareChoice(canShare);
-  const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf", onchange: async () => {
+  const input = h("input", { type: "file", multiple: true, accept: fileTypes, onchange: async () => {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
     input.disabled = true;
     results.replaceChildren();
@@ -2210,14 +2365,7 @@ function uploadSection(canShare, take, project) {
       const line = h("li", {}, `Adding ${file.name}…`);
       results.append(line);
       try {
-        same(); // The files that are left must not go to whoever signs in next.
-        if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
-        const response = await fetch("/api/files" + (project ? "?project=" + project : shared ? "?shared=true" : ""), { method: "POST", body: file,
-          headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
-          .catch(() => { throw new Error("The home server isn’t answering."); });
-        const next = await response.json().catch(() => null);
-        same();
-        if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
+        const next = await addFile("/files" + (project ? "?project=" + project : shared ? "?shared=true" : ""), file, same);
         line.textContent = `Added ${file.name}.`;
         take(next);
       } catch (error) { line.className = "bad"; line.textContent = `${file.name}: ${error.message}`; }
@@ -2296,15 +2444,16 @@ function searchSection(project) {
   const input = h("input", { type: "search", name: "text", required: true, maxLength: 500, "aria-label": "Search files and facts", placeholder: "Search files and facts" });
   const chosen = new Set();
   const summary = h("summary", {}), choices = h("ul", { className: "models" });
-  const ask = h("button", { type: "button", onclick: () => { state.asking = new Set(chosen); openChat(null); } }, "Ask about these");
+  const ask = h("button", { type: "button", onclick: () => { state.asking = questionFiles(known.filter(({ entry }) => chosen.has(entry.id))); openChat(null); } }, "Ask about these");
   const label = () => {
     summary.textContent = chosen.size ? `Only in ${count(chosen.size, "chosen file")}` : "Choose which to search or ask about";
     ask.hidden = !chosen.size;
   };
   const scope = h("details", {}, summary, choices, ask);
   // A project's collection, whose files are then the only ones here.
-  let within;
+  let within, known = [];
   const offer = (files, collection) => {
+    known = files;
     if (within?.id !== collection?.id) results.replaceChildren();
     within = collection;
     input.placeholder = collection ? "Search in " + collection.name : "Search files and facts";
@@ -2916,8 +3065,47 @@ const openUsage = () => openPage("usage", "Usage and activity", async () => {
   return [h("p", { className: "quiet" }, `Since ${new Date(view.month).toLocaleDateString(undefined, { day: "numeric", month: "long" })}. Providers charge by the token, and 1,000 tokens are about 750 English words. This page shows amounts, never messages.`),
     people, prices, h("section", { className: "section" }, h("h2", {}, "Activity"),
       h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
-        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))))))];
+        h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })))))),
+    state.account.role === "owner" && h("section", { className: "section" }, h("h2", {}, "Something not working?"),
+      h("p", { className: "quiet" }, "A health report says how this home is doing, without anything private. You read it first, and then you can save it for someone who helps you."),
+      h("div", { className: "row" }, h("button", { type: "button", onclick: () => openHealth() }, "Make a health report")))].filter(Boolean);
 });
+
+/// How the home is doing, for the owner. The server made the words, and the file gets exactly the ones on the page.
+const openHealth = () => openPage("usage", "Health report", async () => {
+  const problem = rowProblem(), glance = h("ul", { className: "files" }), words = h("pre", { className: "report", tabIndex: 0, role: "group", "aria-label": "The whole report" }), made = h("p", { className: "quiet", role: "status" });
+  const read = async () => {
+    const { report, text } = await api("GET", "/diagnostics");
+    glance.replaceChildren(...glanceLines(report).map(([name, fine, what]) => h("li", {}, h("strong", {}, name), " ", h("span", { className: "badge " + (fine ? "good" : "bad") }, fine ? "Fine" : "Needs a look"), h("small", {}, what))));
+    words.textContent = text;
+    made.textContent = `Made ${new Date(report.made).toLocaleString(undefined, { dateStyle: "long", timeStyle: "medium" })}. It doesn’t change by itself.`;
+  };
+  await read();
+  const save = h("button", { type: "button", className: "main", onclick: () => {
+    saveFile(new Blob([words.textContent], { type: "text/plain" }), `localGPT Home health ${new Date().toLocaleDateString("sv")}.txt`);
+    tell("Saved as a file on this device. Home sent it to nobody.");
+  } }, "Save this report");
+  const again = h("button", { type: "button", onclick: () => run(again, problem, read, "The report is new.") }, "Make a new one");
+  return [h("p", { className: "quiet" }, "It holds numbers, dates and fixed words only. No names, chats, files, addresses or keys. Home sends it nowhere, and making it contacts no provider."),
+    h("section", { className: "section" }, h("h2", {}, "At a glance"), glance),
+    h("section", { className: "section" }, h("h2", {}, "The whole report"), h("p", { className: "quiet" }, "Read it before you pass it on. The file has exactly these words."), words, made, problem, h("div", { className: "row" }, save, again))];
+});
+
+const backupAge = { never: "No backup has been downloaded yet", recent: "Downloaded within the last week", aging: "The last one is more than a week old", old: "The last one is more than a month old" };
+const lookState = { working: "Home looks for due digests as it should", notStarted: "Home hasn’t looked for due digests yet", failing: "Home’s last look for due digests failed", stalled: "Home stopped looking for due digests" };
+const providerTrouble = { key: "turned its key down", billing: "wants its billing looked at", limit: "is limiting requests", unavailable: "wasn’t available", connection: "couldn’t be reached" };
+
+/// What the owner may want to act on, as a name, whether it's fine, and a sentence. It says less than the report, never more.
+function glanceLines({ service, storage, providers, backup, scheduler }) {
+  const hours = Math.floor(service.runningMinutes / 60);
+  const ill = providers.map(({ problem }, index) => problem && `Provider ${index + 1} ${providerTrouble[problem] ?? "had a problem"} last time`).filter(Boolean);
+  const late = [scheduler.failed > 0 && `${count(scheduler.failed, "schedule")} stopped by a problem`, scheduler.overdue > 0 && `${scheduler.overdue} overdue`, scheduler.runsWithProblem > 0 && `${count(scheduler.runsWithProblem, "run")} with a problem in the last week`].filter(Boolean);
+  return [["Home", true, `Running for ${hours ? count(hours, "hour") : count(service.runningMinutes, "minute")}`],
+    ["Space on the Mac", storage.space === "enough", { enough: "Enough is free", low: "Less than 5 GB is free", unknown: "It couldn’t be read" }[storage.space]],
+    ["Providers", providers.length > 0 && !ill.length, ill.length ? ill.join(". ") : providers.length ? `${count(providers.length, "provider")}, no known problem` : "None is added yet"],
+    ["Backup", backup.freshness === "recent", backupAge[backup.freshness]],
+    ["Digests", ["working", "notStarted"].includes(scheduler.state) && !late.length, [lookState[scheduler.state], ...late].join(". ")]];
+}
 
 /// Prices that an admin read somewhere and typed in. Home has none of its own. `changed` brings the estimates up to date.
 function priceSection(providers, rates, usage, changed) {
@@ -3018,6 +3206,8 @@ const sentences = {
   modelOff: (model, provider) => `turned off ${friendly(model)} from ${provider}`, instructionsChanged: () => "changed the instructions for every chat",
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
   childProviderOn: (name) => `allowed ${name} for children`, childProviderOff: (name) => `stopped ${name} for children`,
+  childTimeGiven: (who, minutes) => `gave ${who} ${minutes} more minutes`,
+  childGuideChanged: () => "changed the words and rules for children",
   childRulesChanged: (who) => `changed the rules for ${who}`,
 };
 const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;
@@ -3188,7 +3378,7 @@ function moveSection() {
   } }, "Preview the move");
   return h("section", { className: "section" }, h("h2", {}, "Move from localGPT.app"),
     h("p", { className: "quiet" }, "See what would come to Home from localGPT.app on this Mac. Looking changes nothing here or there, and sends nothing to a provider."),
-    problem, h("div", { className: "row" }, show, cancel), result);
+    problem, h("div", { className: "row" }, show, cancel, h("button", { type: "button", onclick: () => openImport() }, "Choose what to bring over")), result);
 }
 
 function movePreview({ parts, unmatched, hasInstructions, problems }, close) {
@@ -3211,6 +3401,111 @@ function movePreview({ parts, unmatched, hasInstructions, problems }, close) {
       "Download a backup on this page before the move. Restored into a new Home, it brings everyone back to that moment.",
       "Or remove single chats, files and digests here. That doesn’t change localGPT.app."),
     h("div", { className: "row" }, h("button", { type: "button", onclick: close }, "Close preview")));
+}
+
+/// Copies what the owner chose from localGPT.app. Nothing is copied before the owner has read what it means.
+const openImport = () => openPage("backup", "Bring over from localGPT.app", async () => {
+  const [contents, backup] = await Promise.all([api("POST", "/migration/contents", {}), api("GET", "/backup")]);
+  const kinds = ["chats", "files", "facts", "digests"].filter((kind) => contents[kind].length);
+  if (!kinds.length && !contents.instructions) return [h("p", {}, "localGPT.app has nothing to bring over.")];
+  const chosen = Object.fromEntries(kinds.map((kind) => [kind, new Set(contents[kind].map(({ id }) => id))]));
+  const problem = rowProblem(), question = h("div", {}), page = h("div", {});
+
+  const group = (kind) => {
+    const picked = chosen[kind], title = h("summary", {}), all = h("button", { type: "button", onclick: () => {
+      const wanted = picked.size < contents[kind].length;
+      for (const box of boxes.querySelectorAll("input")) if (box.checked !== wanted) box.click();
+    } });
+    const draw = () => {
+      title.textContent = `${partNames[kind]}: ${picked.size} of ${contents[kind].length} chosen`;
+      all.textContent = picked.size < contents[kind].length ? "Choose all" : "Choose none";
+    };
+    const boxes = h("div", { className: "picks" }, contents[kind].map(({ id, title }) => h("label", { className: "check" },
+      h("input", { type: "checkbox", checked: true, onchange: (event) => { if (event.target.checked) picked.add(id); else picked.delete(id); draw(); } }), title || "Without a title")));
+    draw();
+    return h("details", { className: "group", "data-kind": kind }, title, h("div", { className: "row" }, all), boxes);
+  };
+  const extra = (label, checked, about) => {
+    const box = h("input", { type: "checkbox", checked });
+    return { box, node: h("div", { className: "group" }, h("label", { className: "check" }, box, label), h("div", { className: "quiet" }, about)) };
+  };
+  const schedules = extra("Schedules of the chosen digests, with their results", true, "Schedules arrive paused, so nothing runs in both apps. You can take each one over later, under Digests.");
+  const instructions = extra("Shared instructions", false, ["They apply to everyone here and replace the ones this home has now:", h("blockquote", {}, contents.instructions)]);
+
+  const next = h("button", { type: "submit", className: "main" }, "Bring over…");
+  const form = h("form", { oninput: () => question.replaceChildren(), onsubmit: (event) => {
+    event.preventDefault();
+    run(next, problem, async () => {
+      const choice = { ...Object.fromEntries(["chats", "files", "facts", "digests"].map((kind) => [kind, [...chosen[kind] ?? []]])),
+        schedules: schedules.box.checked, instructions: Boolean(contents.instructions) && instructions.box.checked };
+      if (!kinds.some((kind) => chosen[kind].size) && !choice.instructions) throw new Error("Choose something to bring over.");
+      question.replaceChildren(ask(choice));
+      question.querySelector("h3").focus();
+    });
+  } }, h("fieldset", { "aria-label": "What to bring over" }, kinds.map(group), kinds.includes("digests") && schedules.node, contents.instructions && instructions.node),
+  problem, h("div", { className: "row" }, next));
+
+  const ask = (choice) => {
+    const trouble = rowProblem(), some = kinds.filter((kind) => choice[kind].length);
+    const cancel = h("button", { type: "button", onclick: () => { question.replaceChildren(); next.focus(); } }, "Cancel");
+    const yes = h("button", { type: "button", className: "main", "data-busy": "Bringing it over…", onclick: () => run(yes, trouble, async () => {
+      const choices = form.querySelector("fieldset");
+      choices.disabled = next.disabled = cancel.disabled = true;
+      try {
+        const result = await api("POST", "/migration/import", choice);
+        const [digests, chats] = await Promise.all([api("GET", "/digests"), api("GET", "/chats")].map((answer) => answer.catch(() => null)));
+        if (!state.account) return;
+        // The new chats belong in the list, whichever page is open by now.
+        state.chats = [...state.chats, ...(chats ?? []).filter((chat) => !state.chats.some(({ id }) => id === chat.id))];
+        drawList(openNow());
+        if (!page.isConnected) { tell("What you chose from localGPT.app is here now."); return; }
+        page.replaceChildren(importResult(result, digests?.schedules.filter((schedule) => schedule.awaitsHandoff).length ?? 0));
+        page.querySelector("h2").focus();
+      } catch (error) {
+        // It’s saved in parts, so some of it can be here after a failure.
+        if (!error.status || error.status >= 500) throw new Error(error.message + " Some of it may be here already. Bring it over again to complete it. Nothing is added twice.");
+        throw error;
+      } finally { choices.disabled = next.disabled = cancel.disabled = false; }
+    }) }, "Bring these over");
+    const linked = (choice.chats.length || choice.digests.length) && ["files", "facts"].some((kind) => kinds.includes(kind) && choice[kind].length < contents[kind].length);
+    return h("div", { className: "panel", role: "group", "aria-label": "Bring these over", onkeydown: (event) => { if (event.key === "Escape" && !cancel.disabled) cancel.click(); } },
+      h("h3", { tabIndex: -1 }, "Copy this into your account?"),
+      h("p", {}, [...some.map((kind) => count(choice[kind].length, partNames[kind].slice(0, -1).toLowerCase())), choice.instructions && "the shared instructions"].filter(Boolean).join(", ") + "."),
+      h("ul", { className: "lines" }, [
+        some.length && `They go to your own account, ${state.account.name}. No one else sees them.`,
+        linked && "Files and facts that a chosen chat or digest uses come along, even if they aren’t chosen.",
+        choice.digests.length && choice.schedules && "The digests bring their schedules, paused, and their results.",
+        choice.instructions && "Everyone’s chats use the shared instructions from localGPT.app from then on.",
+        "What is here already stays as it is and isn’t added twice. Something you removed here comes back if it’s chosen.",
+        "This can’t be undone in one step. " + (backup.last ? `Your last backup is from ${new Date(backup.last).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : "No backup has been downloaded yet."),
+      ].filter(Boolean).map((line) => h("li", {}, line))),
+      trouble, h("div", { className: "row" }, yes, cancel));
+  };
+
+  page.replaceChildren(h("section", { className: "section" }, h("h2", {}, "1. Backup first"),
+    h("p", {}, "A backup is the only way to bring everyone back to how it is now. " + (backup.last ? "Last downloaded " + new Date(backup.last).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) + "." : "No backup has been downloaded yet.")),
+    h("div", { className: "row" }, h("button", { type: "button", onclick: () => openBackup() }, "Go to Backup"))),
+  h("section", { className: "section" }, h("h2", {}, "2. Choose what to bring over"),
+    h("p", { className: "quiet" }, "localGPT.app keeps everything. Home only copies, and sends nothing to a provider. Provider keys never come along."), form, question));
+  return [page];
+});
+
+function importResult({ parts, unmatched, instructions }, waiting) {
+  const shown = parts.filter(({ chosen }) => chosen), left = shown.some((part) => part.left);
+  const cell = (value) => h("td", { className: "right" }, value.toLocaleString());
+  const notes = [
+    left && "There was no room for some digests, schedules or results. Home leaves out older ones first. They are still in localGPT.app.",
+    unmatched > 0 && `${count(unmatched, "chat")} can be read but not continued, because Home has no provider for ${unmatched === 1 ? "it" : "them"}. After adding OpenAI or NVIDIA in Providers and models, bring the chats over again. Chats with the offline demo stay as they are.`,
+    waiting > 0 && `${count(waiting, "schedule")} ${waiting === 1 ? "is" : "are"} paused here, because localGPT.app may still run ${waiting === 1 ? "it" : "them"}. Under Digests you can take ${waiting === 1 ? "it" : "each one"} over.`,
+    instructions && "Everyone’s chats use the shared instructions from localGPT.app now.",
+    "localGPT.app still has everything.",
+  ].filter(Boolean);
+  return h("section", { className: "section" }, h("h2", { tabIndex: -1 }, parts.some(({ added }) => added) || instructions ? "Brought over" : "Everything was here already"),
+    shown.length > 0 && h("div", { className: "counts" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "What"), ["Chosen", "Added", "Here already", left && "No room"].filter(Boolean).map((title) => h("th", { scope: "col", className: "right" }, title)))),
+      h("tbody", {}, shown.map((part) => h("tr", {}, h("th", { scope: "row" }, partNames[part.kind]), cell(part.chosen), cell(part.added), cell(part.present), left && cell(part.left)))))),
+    h("ul", { className: "lines" }, notes.map((note) => h("li", {}, note))),
+    h("div", { className: "row" }, waiting > 0 && h("button", { type: "button", onclick: () => openDigests() }, "Go to Digests"), h("button", { type: "button", onclick: () => openImport() }, "Choose again")));
 }
 
 const openYou = () => openPage("you", "Your account", async () => {
@@ -3245,7 +3540,7 @@ const openYou = () => openPage("you", "Your account", async () => {
 });
 
 /// How the owner lets other devices in. Null where Home has no such setting, and on another device, where it can't be changed.
-const accessSettings = () => api("GET", "/admin/access").catch((error) => { if ([403, 404].includes(error.status)) return null; throw error; });
+const accessSettings = async () => !onMac ? null : api("GET", "/admin/access").catch((error) => { if ([403, 404].includes(error.status)) return null; throw error; });
 
 const accessSection = (access) => access && h("section", { className: "section" }, h("h2", {}, "Access from other devices"),
   h("p", { className: "quiet" }, access.on ? `On, at ${access.address}.` : "Off. Only this Mac can open this home."),

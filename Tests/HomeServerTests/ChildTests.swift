@@ -15,7 +15,7 @@ final class ChildTests: HomeTestCase {
 
     /// The addresses a child may use before a parent has set anything. Everything else has to refuse.
     private let open: Set<String> = [
-        "POST /api/password", "DELETE /api/sessions/others", "GET /api/usage", "GET /api/rules", "GET /api/models",
+        "POST /api/password", "DELETE /api/sessions/others", "GET /api/usage", "GET /api/rules", "POST /api/rules/more-time", "GET /api/models",
         "GET /api/chats", "GET /api/chats/:id", "PATCH /api/chats/:id", "DELETE /api/chats/:id", "POST /api/chats/search",
         "POST /api/chats/:id/stop", "GET /api/chats/:id/reply", "PUT /api/folders",
         // Always empty for a child, who has no digests or scheduled questions.

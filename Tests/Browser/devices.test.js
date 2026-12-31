@@ -27,7 +27,8 @@ class Network {
     this.cert = fs.readFileSync(file("cert"));
     this.proxy = https.createServer({ key: fs.readFileSync(file("key")), cert: this.cert }, (request, response) => {
       const headers = { ...request.headers, "x-forwarded-for": "100.64.0.9", "tailscale-user-login": "sam@example.test" };
-      const onward = http.request({ host: "127.0.0.1", port, method: request.method, path: request.url, headers }, (answer) => {
+      // A connection of its own each time: the headers ask Home to close it, so it can't be used again.
+      const onward = http.request({ agent: false, host: "127.0.0.1", port, method: request.method, path: request.url, headers }, (answer) => {
         response.writeHead(answer.statusCode, answer.headers);
         answer.pipe(response);
       });

@@ -66,20 +66,22 @@ extension HomeServer {
     }
 
     /// Access is checked again as the message is booked, because it can end while a form is still arriving.
-    func bill(_ request: Request, _ account: Account, provider: Provider, model: String, project: UUID? = nil) -> ReplyBill {
+    func bill(_ request: Request, _ account: Account, provider: Provider, model: String, project: UUID? = nil, checking: Bool = false) -> ReplyBill {
         let store = self.store
         return ReplyBill(reserve: { bytes, output in
             guard let now = Self.session(request).flatMap({ try? store.account(session: $0) }) else { throw HomeError.signIn }
             try self.checkMayAsk(now)
+            // An adult who was just made a child would otherwise ask without a child's check.
+            guard now.role.canChat == account.role.canChat else { throw HomeError.childChat }
             if let project { try store.checkMember(account.id, of: project) }
-            return try store.reserve(for: account.id, provider: provider, model: model, bytes: bytes, output: output)
+            return try store.reserve(for: account.id, provider: provider, model: model, bytes: bytes, output: output, checking: checking)
         }, settle: { entry, outcome in
             // If this can't be saved, the estimate stays, so usage is never lost.
             try? store.settle(entry, outcome)
         }, refusal: {
             // Saving the chat can wait for a backup, and a parent can change the rules meanwhile.
             do {
-                try store.db.locked { try store.checkChild(account.id, ModelChoice(provider: provider.id, model: model), scheduled: false) }
+                try store.db.locked { try store.checkChild(account.id, ModelChoice(provider: provider.id, model: model), booked: true, now: Date()) }
             } catch HomeError.signIn {
                 // Turning access off stops the reply by itself, and says so.
                 return nil

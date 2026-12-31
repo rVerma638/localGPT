@@ -37,7 +37,7 @@ struct HomeEvent: Encodable, Equatable {
         case backupCodeShown, backupMade, restored, backupKept, backupPlanChanged, backupPlanEnded
         case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged, rateChanged, rateRemoved
         case sharedAdded, sharedChanged, sharedRemoved
-        case childRulesChanged, childProviderOn, childProviderOff
+        case childRulesChanged, childGuideChanged, childProviderOn, childProviderOff, childTimeGiven
     }
 
     let at: Date
@@ -95,16 +95,20 @@ extension HomeStore {
     /// A shorter reply than this is rarely an answer, so the message isn't sent when a limit leaves less.
     static let shortestReply = 256
 
+    /// Stands in the ledger where a task's ID would be, for the check of a child's question. It counts toward the month
+    /// in tokens, and not as a message.
+    static let checkMark = "check"
+
     /// The check and the booking are one transaction, so messages sent at the same moment can't use the same tokens.
     /// The longest reply is booked too, and the provider is asked not to write more than that. A task's own limit is
     /// checked in the same transaction, and the reply is as long as both limits allow.
-    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, task: PromptTask? = nil,
+    func reserve(for person: UUID, provider: Provider, model: String, bytes: Int, output: Int, task: PromptTask? = nil, checking: Bool = false,
                  now clock: @autoclosure () -> Date = Date()) throws -> ReplyBill.Booking {
         try db.locked {
             try db.transaction {
                 // Read here, because waiting for the database can take us into the next month.
                 let now = clock()
-                try checkChild(person, ModelChoice(provider: provider.id, model: model), scheduled: task != nil)
+                try checkChild(person, ModelChoice(provider: provider.id, model: model), scheduled: task != nil, now: now)
                 let estimate = Self.tokens(inBytes: bytes)
                 var output = output
                 if let limit = try limit(of: person) {
@@ -121,7 +125,7 @@ extension HomeStore {
                 try db.execute("""
                 INSERT INTO usage(account_id, at, provider, model, input, output, held, provider_id, task_id) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
                 """, [.text(person.uuidString), .int(Int(now.timeIntervalSince1970)), .text(provider.name), .text(model), .int(estimate), .int(output),
-                      .text(provider.id.uuidString), .text(task?.id.uuidString ?? "")])
+                      .text(provider.id.uuidString), .text(checking ? Self.checkMark : task?.id.uuidString ?? "")])
                 return .init(entry: try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0], output: output)
             }
         }
@@ -149,7 +153,7 @@ extension HomeStore {
     }
 
     private func used(by person: UUID, now: Date) throws -> Usage {
-        try db.rows("SELECT count(*), coalesce(sum(input), 0), coalesce(sum(output), 0), coalesce(sum(max(held - output, 0)), 0) FROM usage WHERE account_id = ? AND at >= ?",
+        try db.rows("SELECT count(CASE WHEN task_id != '\(Self.checkMark)' THEN 1 END), coalesce(sum(input), 0), coalesce(sum(output), 0), coalesce(sum(max(held - output, 0)), 0) FROM usage WHERE account_id = ? AND at >= ?",
                     [.text(person.uuidString), .int(Int(Self.month(of: now).timeIntervalSince1970))]) {
             Usage(messages: $0.int(0), input: $0.int(1), output: $0.int(2), held: $0.int(3))
         }.first ?? Usage()
@@ -162,7 +166,7 @@ extension HomeStore {
     func usage(of person: UUID, now: Date = Date()) throws -> (used: Usage, limit: Int?, models: [ModelUsage]) {
         try db.locked {
             let models = try db.rows("""
-            SELECT u.provider, u.model, count(*), sum(u.input), sum(u.output), sum(max(u.held - u.output, 0)),
+            SELECT u.provider, u.model, count(CASE WHEN u.task_id != '\(Self.checkMark)' THEN 1 END), sum(u.input), sum(u.output), sum(max(u.held - u.output, 0)),
                 r.currency IS NOT NULL, coalesce(r.currency, ''), coalesce(r.input, ''), coalesce(r.output, ''), coalesce(r.source, '')
             FROM usage u LEFT JOIN rate r ON r.provider_id = u.provider_id AND r.model = u.model
             WHERE u.account_id = ? AND u.at >= ?

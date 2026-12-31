@@ -2,7 +2,7 @@ import Foundation
 
 /// A problem that is safe to show in the browser. It never carries a key, a prompt or a provider's reply.
 enum HomeError: LocalizedError, Equatable {
-    case signIn, credentials, accessOff, childChat, childModel, keptChat, noChildAccounts, monthlyLimit, taskLimit, unknownTaskCost, wait(Int), notAllowed, notYours, notManager, setupDone, setupCode
+    case signIn, credentials, accessOff, childChat, childModel, childNotAllowed, childPaused, childHours, childDay, childAskedLately, keptChat, noChildAccounts, monthlyLimit, taskLimit, unknownTaskCost, wait(Int), notAllowed, notYours, notManager, setupDone, setupCode
     case invalid(String), missing(String), busy(String), unapproved(String), cancelled, storage
     /// The three for other devices.
     case device, deviceCode, macOnly
@@ -10,8 +10,8 @@ enum HomeError: LocalizedError, Equatable {
     var status: Int {
         switch self {
         case .signIn, .credentials: return 401
-        case .notAllowed, .notYours, .notManager, .accessOff, .childChat, .childModel, .keptChat, .noChildAccounts, .monthlyLimit, .taskLimit, .setupCode: return 403
-        case .wait: return 429
+        case .notAllowed, .notYours, .notManager, .accessOff, .childChat, .childModel, .childNotAllowed, .childPaused, .childHours, .childDay, .keptChat, .noChildAccounts, .monthlyLimit, .taskLimit, .setupCode: return 403
+        case .wait, .childAskedLately: return 429
         case .setupDone, .busy, .unapproved, .cancelled, .unknownTaskCost: return 409
         case .invalid: return 400
         case .missing: return 404
@@ -29,6 +29,11 @@ enum HomeError: LocalizedError, Equatable {
         case .accessOff: return "Your access is turned off. Ask the person who runs this home."
         case .childChat: return "This isn’t available for child accounts yet."
         case .childModel: return "You can’t use this model now. Ask a parent to choose one for you."
+        case .childNotAllowed: return "Ask a parent about this question first."
+        case .childPaused: return "A parent paused this for now."
+        case .childHours: return "It isn’t time for this now. You can ask a parent for more time."
+        case .childDay: return "That’s all for today. You can ask a parent for more time."
+        case .childAskedLately: return "A parent answered a little while ago. You can ask again later."
         case .noChildAccounts: return "Child accounts aren’t available yet."
         case .keptChat: return "Ask a parent to let you delete chats."
         case .monthlyLimit: return "This message could go over your limit for the month, so it wasn’t sent. Replies that are still arriving, or that stopped early, count at their full possible length. The person who runs this home can raise the limit."

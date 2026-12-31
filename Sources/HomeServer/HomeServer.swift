@@ -138,6 +138,9 @@ public final class HomeServer: Sendable {
         addPeople(to: router)
         addDevices(to: router)
         addChildren(to: router)
+        addChildQuestions(to: router)
+        addChildChats(to: router)
+        addChildGuide(to: router)
         addLedger(to: router)
         addRates(to: router)
         addProviders(to: router)
@@ -151,6 +154,7 @@ public final class HomeServer: Sendable {
         addTemplates(to: router)
         addNotices(to: router)
         addKnowledge(to: router)
+        addChatFiles(to: router)
         addProjects(to: router)
         addCollections(to: router)
         addMemory(to: router)
@@ -563,7 +567,7 @@ public final class HomeServer: Sendable {
             let standing = chat.demo ? nil : allowed ? ModelStanding(try self.store.models(of: chat.providerID).first { $0.id == chat.model }) : .off
             return try Self.json(ChatView(chat: chat, messages: try chats.messages(in: chat.id),
                                           available: chat.demo ? account.role.canChat : model != nil, notFound: model?.trial == .notFound, standing: standing,
-                                          files: try self.files(chat.files, for: account, project: chat.project)))
+                                          files: try self.files(chat.files, for: account, project: chat.project) + self.chatFiles(chat.files, for: account)))
         }
         router.delete("/api/chats/:id") { request, context in
             let account = try self.account(request)
@@ -571,7 +575,10 @@ public final class HomeServer: Sendable {
             let chat = try chats.chat(try Self.id(context))
             guard try self.store.rules(for: account)?.deletesChats != false else { throw HomeError.keptChat }
             await self.replies.stop(chat.id)
+            let used = try chats.usedFiles(in: chat.id)
             try chats.delete(chat.id)
+            // The chat is gone either way. What is left of its files goes with the next chance.
+            await self.replies.alone { try? self.store.clearChatFiles(of: account, used) }
             return Response(status: .noContent)
         }
 
@@ -583,9 +590,12 @@ public final class HomeServer: Sendable {
             let model: String?
             let text: String
             let timeZone: String?
+            /// The files to ask about from this question on. A chat keeps the ones it has when this is missing.
             let files: [UUID]?
             /// Starts the chat in this project. A chat stays where it started.
             let project: UUID?
+            /// A question that a parent allowed once. The text has to be the same.
+            let allowed: UUID?
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
@@ -595,10 +605,15 @@ public final class HomeServer: Sendable {
             guard !text.isEmpty else { throw HomeError.invalid("Write a message first.") }
             guard text.utf8.count <= 200_000 else { throw HomeError.invalid("This message is too long to send.") }
             let chats = try self.store.chats(of: account, startingIn: form.project)
-            // A chat keeps the provider and model it started with.
-            let chat = try form.chat.map(chats.chat)
+            // A chat keeps the provider and model it started with. Its files can change with every question.
+            var chat = try form.chat.map(chats.chat)
+            var listed: Set<UUID> = []
+            let changed = form.files?.filter { listed.insert($0).inserted }
+            let before = Set(chat?.files ?? [])
+            if let changed { chat?.files = changed }
             let project = chat == nil ? form.project : chat?.project
             if let project { try self.store.checkMember(account.id, of: project) }
+            if let chat { try self.checkSources(of: chat, in: chats, for: account) }
             guard let provider = chat?.providerID ?? form.provider, let model = chat?.model ?? form.model else {
                 throw HomeError.invalid("Choose a model first.")
             }
@@ -619,20 +634,37 @@ public final class HomeServer: Sendable {
             let files = chat?.files ?? form.files ?? []
             guard account.role.canChat || files.isEmpty else { throw HomeError.childChat }
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
-            let instructions = ChatInstructions.forSend(text: ChatInstructions.joined(
+            var rules = try self.store.rules(for: account), check: QuestionCheck?
+            if rules != nil {
+                guard text.utf8.count <= Self.childQuestionLimit else { throw HomeError.invalid("This message is too long to send.") }
+                if let allowed = form.allowed {
+                    // Sent twice by the page. The first one used up the yes.
+                    if let first = try await self.replies.earlier(form.id.map { String($0.prefix(64)) }, person: account.id, store: chats) { return try Self.json(first) }
+                    try self.store.takeAllowed(allowed, of: account.id, chat: chat?.id, question: text)
+                    // A parent said yes, so the AI isn't told to hold back either.
+                    rules?.allow(self.store.guide.topics)
+                } else {
+                    check = try self.questionCheck(text, for: account, earlier: try chat.map { try chats.messages(in: $0.id) } ?? [], provider: chosen, model: choice,
+                                                   bill: self.bill(request, account, provider: chosen, model: choice.id, checking: true))
+                }
+            }
+            let instructions = ChatInstructions.forSend(text: ([ChatInstructions.joined(
                 home: try self.store.instructions(),
-                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), at: Date(), in: zone)
+                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone)
             do {
                 let chat = try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
-                    about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project),
+                    about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), choosing: chat == nil ? nil : changed,
+                    // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
+                    afterwards: { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } },
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    bill: self.bill(request, account, provider: chosen, model: choice.id, project: project),
+                    bill: self.bill(request, account, provider: chosen, model: choice.id, project: project), check: check,
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) })
                 await self.noteStart(of: chat.id, request)
                 return try Self.json(chat)
-            } catch let failure as ProviderFailure {
-                throw HomeError.invalid(failure.localizedDescription)
+            } catch {
+                if let allowed = form.allowed, account.role == .child { try? self.store.returnAllowed(allowed, of: account.id) }
+                throw (error as? ProviderFailure).map { HomeError.invalid($0.localizedDescription) } ?? error
             }
         }
         router.post("/api/chats/:id/stop") { request, context in

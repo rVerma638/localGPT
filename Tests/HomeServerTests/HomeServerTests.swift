@@ -27,6 +27,19 @@ actor FakeProvider {
 
     func record(_ body: String) { requests.append(body) }
 
+    /// Checks of children's questions, kept apart from the questions themselves.
+    private(set) var checks: [String] = []
+    /// How it sorts them. Nil makes a check fail before it is answered.
+    private(set) var finding: String? = #"{"topics":[],"worry":"none"}"#
+    func sort(_ topics: [String] = [], worry: String = "none") {
+        finding = #"{"topics":[\#(topics.map { "\"\($0)\"" }.joined(separator: ","))],"worry":"\#(worry)"}"#
+    }
+    func sort(reply: String?) { finding = reply }
+    func check(_ body: String) -> String? {
+        checks.append(body)
+        return finding
+    }
+
     /// Lets replies that were asked to wait finish.
     func release() {
         open = true
@@ -50,6 +63,14 @@ actor FakeProvider {
         router.post("/v1/chat/completions") { request, _ in
             var request = request
             let body = String(buffer: try await request.collectBody(upTo: 1_000_000))
+            if body.contains("You sort what a child wrote") {
+                let finding = await self.check(body)
+                if body.contains("slow check") { await self.wait() }
+                guard let finding else { return Response(status: .serviceUnavailable) }
+                let pieces = [["choices": [["delta": ["content": finding], "finish_reason": "stop"]]], ["choices": [], "usage": ["prompt_tokens": 40, "completion_tokens": 9]]] as [[String: Any]]
+                let lines = try pieces.map { "data: " + String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) + "\n\n" }
+                return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init(byteBuffer: ByteBuffer(string: lines.joined() + "data: [DONE]\n\n")))
+            }
             await self.record(body)
             if body.contains("please miss") { return Response(status: .notFound) }
             if let failure = await self.failure {
@@ -152,8 +173,8 @@ final class Browser {
 
     /// Adds a file the way the page does and returns the list that follows.
     @discardableResult
-    func add(_ name: String, _ content: Data, shared: Bool = false, project: String? = nil, expect status: Int = 200) async throws -> [String: Any] {
-        let response = try await client.execute(uri: "/api/files" + (project.map { "?project=\($0)" } ?? (shared ? "?shared=true" : "")), method: .post, headers: [
+    func add(_ name: String, _ content: Data, shared: Bool = false, project: String? = nil, to path: String = "/api/files", expect status: Int = 200) async throws -> [String: Any] {
+        let response = try await client.execute(uri: path + (project.map { "?project=\($0)" } ?? (shared ? "?shared=true" : "")), method: .post, headers: [
             .authorization: "Bearer " + (session ?? ""), .origin: "http://localhost", .contentType: "application/octet-stream",
             .init("X-File-Name")!: name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         ], body: ByteBuffer(bytes: content)) { $0 }
