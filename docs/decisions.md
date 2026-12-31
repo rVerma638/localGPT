@@ -547,6 +547,16 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Newer parts aren't offered elsewhere either, because the server answers them only on the Mac:** projects, templates, memory, scheduled questions, news of results, and renaming or removing a folder. A search there says how many more chats are in projects. To offer one of them, add its addresses to `DeviceAccess.reachable` and take out its check of `onMac` in `app.js`.
 - **A child's account shows no devices,** because children can't have any.
 
+### On a phone's home screen
+
+**Added for [#46](https://github.com/rVerma638/localGPT/issues/46), on a branch.**
+
+- **Home can be put on the home screen** and opens there without the browser around it. The page names a manifest and icons, which any device can load. They hold nothing about the home.
+- **Nothing is kept for use without a connection.** There is no service worker and no cache, and every answer says `no-store`. Opened offline, a phone shows its own message instead of Home. A small offline page would look better, but it would be the first thing Home leaves in a browser's cache, so it needs a reason.
+- **The app and Safari are two devices.** On an iPhone the app has storage of its own, and a link from the Mac opens in Safari. So the page also takes a pasted link, and Safari says to add Home to the home screen first.
+- **Home comes back by itself.** If it couldn't be reached when it opened, the page tries again when the connection returns, when someone comes back to it and every ten seconds. Nothing is sent again.
+- **What is on the screen stays there** while a phone has no connection. A removed device clears itself once it reaches Home again.
+
 **Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
 
 ## ADR 031 · Private access from other devices

@@ -127,11 +127,13 @@ async function checkAccount() {
     found = await api("GET", "/state");
   } catch (error) {
     // Home turns this address away, which also ended every session here.
-    if (error.status === 403 && !onMac && state.account) { session.end(); accessClosed(); }
+    if (error.status === 403 && !onMac && state.account) { session.end(); accessClosed(); away = true; }
     throw error;
   }
   if (found.account) state.account = found.account; else if (state.account) signedOut(Boolean(found.needsDevice));
 }
+
+const silent = "The home server isn’t answering. Check that localGPT Home is open on the Mac" + (onMac ? "." : " and that this device is on the home’s private network.");
 
 /// Throws rather than return an answer to a session that has ended.
 async function api(method, path, body, headers = session.headers()) {
@@ -144,7 +146,7 @@ async function api(method, path, body, headers = session.headers()) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac.");
+    throw new Error(silent);
   }
   const data = response.status === 204 ? null : await response.json().catch(() => null);
   same();
@@ -157,7 +159,7 @@ async function api(method, path, body, headers = session.headers()) {
 async function download(path, options = {}) {
   const same = session.same();
   const response = await fetch("/api" + path, { ...options, headers: { ...session.headers(), ...options.headers } })
-    .catch(() => { throw new Error("The home server isn’t answering. Check that localGPT Home is open on the Mac."); });
+    .catch(() => { throw new Error(silent); });
   const file = response.ok ? await response.blob() : null;
   const data = response.ok ? null : await response.json().catch(() => null);
   same();
@@ -289,7 +291,19 @@ function addDevice() {
   const removed = localStorage.getItem("device") !== null, code = codeInLink("device");
   localStorage.removeItem("device");
   if (!code) {
-    plainPage(removed ? "This device was removed" : "Add this device first", h("p", {}, (removed ? "It can’t open this home any more. To add it again, sign" : "Sign") + " in on the Mac where Home runs, open Your account and make a link for a new device. Then open the link here."));
+    const problem = rowProblem(), link = field("Link from the Mac", { name: "link", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+    // An app on a home screen has no address bar, and a link opens in the browser instead.
+    const form = h("form", { onsubmit: (event) => {
+      event.preventDefault();
+      const [address, pasted] = link.lastChild.value.trim().split("/#device=");
+      problem.textContent = !pasted ? "Paste the whole link, as the Mac shows it." : address !== location.origin ? `This link is for ${address}, and this page is ${location.origin}.` : "";
+      problem.hidden = !problem.textContent;
+      if (!problem.hidden) return;
+      history.replaceState(null, "", "/#device=" + pasted);
+      addDevice();
+    } }, link, problem, h("button", { type: "submit", className: "main" }, "Continue"));
+    plainPage(removed ? "This device was removed" : "Add this device first", h("p", {}, (removed ? "It can’t open this home any more. To add it again, sign" : "Sign") + " in on the Mac where Home runs, open Your account and make a link for a new device. Then open the link here, or paste it."),
+      form, homeScreenTip());
     return;
   }
   gate("Add this device", "Home asks for this once. After that, you sign in here as you do on the Mac.", [
@@ -303,7 +317,14 @@ function addDevice() {
     history.replaceState(null, "", "/");
     await openHome();
   });
+  const tip = homeScreenTip();
+  if (tip) root.querySelector(".gate > div").append(tip);
 }
+
+/// Only for Safari on an iPhone or iPad, which says whether the page runs from the home screen. An app there keeps its
+/// own storage, so a device added in Safari isn't added in the app.
+const homeScreenTip = () => navigator.standalone === false && h("p", { className: "quiet alternative" },
+  "To use Home like an app, first tap Share, then Add to Home Screen. Open it from there and paste the link. The app and Safari are added separately.");
 
 /// Loading the page again would show only the refusal, so it asks from here.
 function accessClosed() {
@@ -311,6 +332,14 @@ function accessClosed() {
   if (root.querySelector(".closed")) { tell("Home still isn’t open to this device."); return; }
   plainPage("Home isn’t open to this device", h("p", {}, "Access from other devices is turned off, or Home has moved to another address. The owner can check that on the Mac where Home runs."),
     h("button", { type: "button", className: "main closed", onclick: start }, "Try again"));
+}
+
+/// While Home can't be reached, it opens by itself once it can. A home screen has no button to load a page again.
+let away = false;
+async function comeBack() {
+  if (!away || document.hidden) return;
+  try { await api("GET", "/state"); } catch { return; }
+  if (away) await start();
 }
 
 const passwordPair = (label) => [
@@ -3703,8 +3732,14 @@ function takeOverSection() {
 // Start
 
 setInterval(lookAgain, 10_000);
+setInterval(comeBack, 10_000);
 addEventListener("focus", lookAgain);
 document.addEventListener("visibilitychange", lookAgain);
+for (const event of ["online", "focus"]) addEventListener(event, comeBack);
+document.addEventListener("visibilitychange", comeBack);
+addEventListener("online", lookAgain);
+// A browser can bring back a page as it was, also after its session ended.
+addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
 
 // Another tab signed in or out.
 // A link pasted into an open tab changes only the part after "#".
@@ -3713,6 +3748,7 @@ addEventListener("storage", (event) => { if (event.key === "session" || event.ke
 
 let starts = 0;
 async function start() {
+  away = false;
   // Only the newest try counts. The answer to an earlier one would end what it began.
   const turn = ++starts;
   try {
@@ -3728,8 +3764,11 @@ async function start() {
     }
   } catch (error) {
     if (turn !== starts) return;
+    away = true;
     if (error.status === 403 && !onMac) { session.end(); accessClosed(); return; }
-    root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), trouble(error, () => location.reload()))));
+    // After another try the page stays, so the keyboard does too.
+    if (root.querySelector(".gate .trouble")) tell("Still can’t open localGPT Home.");
+    else plainPage("Can’t open localGPT Home", trouble(error, start));
   }
 }
 

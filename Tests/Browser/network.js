@@ -7,12 +7,15 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
+const { assert, eventually, workflow } = require("./helper");
+
 const NAME = "home.private.test";
 
 /// Ends the encryption and passes the browser's own address on, as Tailscale Serve does. In front of it,
 /// a tap keeps every byte that crosses the network.
 class Network {
   wire = [];
+  open = new Set();
 
   async start(port) {
     this.folder = fs.mkdtempSync(path.join(os.tmpdir(), "localgpt-network-"));
@@ -39,6 +42,8 @@ class Network {
         from.on("error", () => to.destroy());
         from.pipe(to);
       }
+      this.open.add(outer);
+      outer.on("close", () => this.open.delete(outer));
     });
     await new Promise((done) => this.tap.listen(0, "127.0.0.1", done));
     this.port = this.tap.address().port;
@@ -50,6 +55,15 @@ class Network {
     await new Promise((done) => this.way.listen(0, "127.0.0.1", done));
     this.address = `https://${NAME}:${this.port}`;
   }
+
+  /// The device loses its connection, also the one a reply arrives on.
+  async down() {
+    const closed = new Promise((done) => this.tap.close(done));
+    for (const socket of this.open) socket.destroy();
+    await closed;
+  }
+
+  up() { return new Promise((done) => this.tap.listen(this.port, "127.0.0.1", done)); }
 
   /// For a browser on another device. The certificate was made for the test, so no browser knows it.
   get browser() { return { proxy: { server: "http://127.0.0.1:" + this.way.address().port }, ignoreHTTPSErrors: true }; }
@@ -63,4 +77,48 @@ class Network {
   }
 }
 
-module.exports = { NAME, Network };
+const phone = { viewport: { width: 390, height: 780 } };
+/// What the page asks by itself every ten seconds, and when someone comes back to its window.
+const look = (person) => person.page.evaluate(() => { dispatchEvent(new Event("focus")); });
+const make = (person) => person.button("Make a link for a new device");
+/// Everything this page shows or keeps.
+const everything = (person) => person.page.evaluate(() => [document.title, document.body.innerText, ...[...document.querySelectorAll("input, textarea")].map((node) => node.value),
+  ...Object.entries(sessionStorage).flat(), ...Object.entries(localStorage).flat()].join("\n"));
+
+/// A workflow with other devices allowed, and a network to them.
+function setting(name, body, options) {
+  workflow(name, async (home) => {
+    const network = new Network();
+    try {
+      await network.start(home.server.port);
+      home.setAccess = async (owner, on) => assert.equal((await owner.api("PUT", "/admin/access", { on, network: "other", address: network.address })).status, 200);
+      home.device = (name, options) => home.person(name, { ...network.browser, ...options });
+      await body(home, network);
+    } finally { network.stop(); }
+  }, { devices: true, ...options });
+}
+
+/// Makes a link on the Mac.
+async function link(person) {
+  // Opening the same page again would draw it anew under the button.
+  if (!await make(person).isVisible()) await person.goTo("Your account");
+  await make(person).press("Enter");
+  const field = person.page.getByLabel("Link for a new device");
+  await field.waitFor();
+  await eventually("the keyboard is on the link", () => field.evaluate((node) => node === document.activeElement));
+  return field.inputValue();
+}
+
+/// Uses it in the device's browser, with the keyboard only.
+async function add(device, address, label, name = device.name) {
+  await device.page.goto(address);
+  const field = device.page.getByLabel("Name for this device");
+  await field.waitFor();
+  await eventually("the keyboard is on the first field", () => field.evaluate((node) => node === document.activeElement));
+  for (const text of [label, name, device.password]) {
+    await device.page.keyboard.type(text);
+    await device.page.keyboard.press(text === device.password ? "Enter" : "Tab");
+  }
+}
+
+module.exports = { NAME, Network, add, everything, link, look, make, phone, setting };

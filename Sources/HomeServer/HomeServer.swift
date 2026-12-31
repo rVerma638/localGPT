@@ -179,7 +179,12 @@ public final class HomeServer: Sendable {
         let files: [(RouterPath, [UInt8], String)] = [
             ("/", PackageResources.index_html, "text/html; charset=utf-8"),
             ("/app.js", PackageResources.app_js, "text/javascript; charset=utf-8"),
-            ("/style.css", PackageResources.style_css, "text/css; charset=utf-8")
+            ("/style.css", PackageResources.style_css, "text/css; charset=utf-8"),
+            // For a phone's home screen.
+            ("/manifest.webmanifest", PackageResources.manifest_webmanifest, "application/manifest+json"),
+            ("/icon-180.png", PackageResources.icon_180_png, "image/png"),
+            ("/icon-192.png", PackageResources.icon_192_png, "image/png"),
+            ("/icon-512.png", PackageResources.icon_512_png, "image/png")
         ]
         for (path, bytes, type) in files {
             router.get(path) { _, _ in
@@ -788,7 +793,7 @@ struct Door: RouterMiddleware {
     let canUseDevices: @Sendable (UUID) throws -> Bool
 
     private static let rules: HTTPFields = [
-        .contentSecurityPolicy: "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+        .contentSecurityPolicy: "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
         .xContentTypeOptions: "nosniff",
         .init("Referrer-Policy")!: "no-referrer",
         .init("Cross-Origin-Resource-Policy")!: "same-origin",

@@ -1,49 +1,8 @@
 // The pages for other devices, in real browsers that reach Home through the stand-in for the private network.
 const { assert, eventually, workflow } = require("./helper");
-const { Network } = require("./network");
+const { add, everything, link, look, make, phone, setting } = require("./network");
 
-const look = (person) => person.page.evaluate(() => { dispatchEvent(new Event("focus")); });
 const row = (person, name) => person.page.getByRole("listitem").filter({ hasText: name });
-const make = (person) => person.button("Make a link for a new device");
-const phone = { viewport: { width: 390, height: 780 } };
-/// Everything this page shows or keeps.
-const everything = (person) => person.page.evaluate(() => [document.title, document.body.innerText, ...[...document.querySelectorAll("input, textarea")].map((node) => node.value),
-  ...Object.entries(sessionStorage).flat(), ...Object.entries(localStorage).flat()].join("\n"));
-
-function setting(name, body, options) {
-  workflow(name, async (home) => {
-    const network = new Network();
-    try {
-      await network.start(home.server.port);
-      home.setAccess = async (owner, on) => assert.equal((await owner.api("PUT", "/admin/access", { on, network: "other", address: network.address })).status, 200);
-      home.device = (name, options) => home.person(name, { ...network.browser, ...options });
-      await body(home, network);
-    } finally { network.stop(); }
-  }, { devices: true, ...options });
-}
-
-/// Makes a link on the Mac.
-async function link(person) {
-  // Opening the same page again would draw it anew under the button.
-  if (!await make(person).isVisible()) await person.goTo("Your account");
-  await make(person).press("Enter");
-  const field = person.page.getByLabel("Link for a new device");
-  await field.waitFor();
-  await eventually("the keyboard is on the link", () => field.evaluate((node) => node === document.activeElement));
-  return field.inputValue();
-}
-
-/// Uses it in the device's browser, with the keyboard only.
-async function add(device, address, label, name = device.name) {
-  await device.page.goto(address);
-  const field = device.page.getByLabel("Name for this device");
-  await field.waitFor();
-  await eventually("the keyboard is on the first field", () => field.evaluate((node) => node === document.activeElement));
-  for (const text of [label, name, device.password]) {
-    await device.page.keyboard.type(text);
-    await device.page.keyboard.press(text === device.password ? "Enter" : "Tab");
-  }
-}
 
 setting("Two devices are listed apart, and removing one clears it while the other goes on", async (home, network) => {
   const sam = await home.furnish();
@@ -57,7 +16,7 @@ setting("Two devices are listed apart, and removing one clears it while the othe
   const first = await home.device("Sam", phone), second = await home.device("Sam");
   await first.page.goto(network.address);
   await first.heading("Add this device first").waitFor();
-  assert.equal(await first.page.getByRole("textbox").count(), 0);
+  assert.equal(await first.page.getByLabel("Password").count(), 0);
   const address = await link(sam);
   assert.ok(address.startsWith(network.address + "/#device="));
   await add(first, address, "Phone");
