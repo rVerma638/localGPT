@@ -13,7 +13,8 @@ for tool in launchctl osascript swift; do stand_in "$tool" 'exit 0'; done
 for tool in lsof pgrep; do stand_in "$tool" 'exit 1'; done
 stand_in df 'echo; echo "x 0 0 999999999 0"'
 # Opening an app upgrades the data, and an earlier app refuses newer data.
-stand_in open 'app="$(cat "$1/version")"; file="$HOME/Library/Application Support/localGPT Home/home.v1.db"
+stand_in open 'app="$(cat "$1/version")"; file="$HOME/Library/Application Support/$(basename "$1" .app)/home.v1.db"
+/bin/mkdir -p "$(dirname "$file")"
 [[ "$app" == new || "$(cat "$file")" == old* ]] || { echo refused > "$HOME/refused"; exit 0; }
 if [[ "$app" == new ]]; then echo "new, upgraded" > "$file"; fi'
 stand_in curl '[[ -z "${SILENT:-}" ]]'
@@ -37,8 +38,8 @@ prepare() { # A Mac with the earlier app, in Applications or in the build folder
     rm -rf "$root/mac"
     mkdir -p "$root/mac/repo/scripts" "$root/mac/Applications" "$root/mac/home/Library/Application Support/localGPT Home"
     cp "$script" "$root/mac/repo/scripts/"
-    { echo 'set -e; app=".build/localGPT Home.app"; rm -rf "$app"; mkdir -p "$app/Contents/MacOS"; echo new > "$app/version"'
-      echo 'printf "#!/bin/bash\nexit \"\${REFUSE:-0}\"\n" > "$app/Contents/MacOS/localGPT Home"; chmod +x "$app/Contents/MacOS/localGPT Home"'; } > "$root/mac/repo/scripts/build-home.sh"
+    { echo 'set -e; name="localGPT Home${1:+ Stage}"; app=".build/$name.app"; rm -rf "$app"; mkdir -p "$app/Contents/MacOS"; echo new > "$app/version"'
+      echo 'printf "#!/bin/bash\nexit \"\${REFUSE:-0}\"\n" > "$app/Contents/MacOS/$name"; chmod +x "$app/Contents/MacOS/$name"'; } > "$root/mac/repo/scripts/build-home.sh"
     mkdir -p "$root/mac/repo/.build"
     if [[ "$1" == installed ]]; then app "$applications/localGPT Home.app" old; else app "$root/mac/repo/.build/localGPT Home.app" old; fi
     echo "old" > "$data/home.v1.db"
@@ -122,6 +123,34 @@ prepare installed; REFUSE=1 refused "Nothing was installed"
 prepare installed; install; ln -s "$root/outside" "$(cat "$copies/last")/data/files-shared.v1.db"; refused "is a link" --back
 [[ "$(cat "$root/outside")" == outside ]]
 echo "Refused what can't be copied safely, and changed nothing."
+
+# Stage installs, updates and goes back without a change to the real app, its data or its copies, also when it is stopped.
+real() { (cd "$root/mac" && find Applications/"localGPT Home.app" "home/Library/Application Support/localGPT Home" "home/Library/Application Support/localGPT Home copies" repo/.build/"localGPT Home.app" -type f 2>/dev/null | sort | xargs -I{} cksum "{}") || true; }
+stage="$root/mac/home/Library/Application Support/localGPT Home Stage"
+for from in installed built; do
+    prepare "$from"
+    if [[ "$from" == installed ]]; then install; fi
+    before="$(real)"; [[ -n "$before" ]]
+    install --stage || wrong "installing Stage"
+    [[ "$(version "$applications/localGPT Home Stage.app")" == new && ! -e "$stage copies/last" ]] || wrong "installing Stage"
+    if install --stage --back; then wrong "Stage went back without an earlier version"; fi
+    rm -rf "$applications/localGPT Home Stage.app"; app "$applications/localGPT Home Stage.app" old
+    cp "$applications/localGPT Home Stage.app/Contents/MacOS/localGPT Home" "$applications/localGPT Home Stage.app/Contents/MacOS/localGPT Home Stage"
+    mkdir -p "$stage"; echo old > "$stage/home.v1.db"
+    install --stage || wrong "updating Stage"
+    [[ "$(cat "$stage/home.v1.db")" == new* && -e "$stage copies/last" ]] || wrong "updating Stage"
+    install --stage --back || wrong "Stage going back"
+    [[ "$(cat "$stage/home.v1.db")" == old && "$(version "$applications/localGPT Home Stage.app")" == old ]] || wrong "Stage going back"
+    for step in $(seq 200); do
+        FAIL_AT=$step HOW=kill install --stage || true
+        if (( $(cat "$root/count") < step )); then break; fi
+        [[ "$(real)" == "$before" ]] || wrong "Stage killed at $step changed the real Home"
+    done
+    [[ "$(real)" == "$before" ]] || wrong "Stage changed the real Home"
+done
+prepare installed; mkdir -p "$stage"; echo old > "$stage/home.v1.db"; install || wrong "an install beside Stage"
+[[ "$(cat "$stage/home.v1.db")" == old && ! -e "$stage copies" ]] || wrong "the real Home changed Stage"
+echo "Stage and the real Home left each other alone."
 
 # Other things beside the app and the data, with names like those this script used or might use
 siblings() {

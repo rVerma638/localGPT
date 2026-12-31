@@ -40,7 +40,8 @@ if extras.contains("desktop") {
 let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port, desktop: desktop,
                                        runsPromptTasks: extras.contains("tasks"),
                                        childAccounts: ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1",
-                                       otherDevices: ProcessInfo.processInfo.environment["HOME_TEST_OTHER_DEVICES"] == "1")
+                                       otherDevices: ProcessInfo.processInfo.environment["HOME_TEST_OTHER_DEVICES"] == "1",
+                                       edition: HomeEdition(bundle: ProcessInfo.processInfo.environment["HOME_TEST_STAGE"] == "1" ? HomeEdition.stageBundle : nil, version: "1.2.3"))
 let entrance = try server.entrance().absoluteString
 try await server.run {
     print("ready " + entrance)

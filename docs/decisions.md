@@ -548,6 +548,17 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
 
+## ADR 052 · Stage and numbered versions
+
+**31 December 2026 · Pending the owner's Mac.** The owner asked for a stage to try things in, and for release versions.
+
+- **Stage is a second app on the same Mac.** One program, told apart by its bundle identifier. `HomeEdition` names everything the two could share: data folder, Keychain item, port, login item and app name. A test fixes the real Home's names, because they lead to the household's data.
+- **Same script.** `scripts/install-home.sh --stage` installs, updates and returns Stage with the steps of [ADR 050](#adr-050--installing-and-updating-home), so each update of Stage also tries the install itself.
+- **Stage starts empty.** It can't read the real Home's data, because it has another key. Real data gets there only by a backup that the owner restores in it. A restore pauses schedules and turns automatic backups off.
+- **Marked by the server.** The page says Stage before anyone signs in. The version is told only to someone who is signed in.
+- **A version is a tag.** `VERSION` holds the next number. A build is that release only from the unchanged commit with its tag, and says `-dev` with the commit otherwise.
+- **Releases hold no app.** It isn't signed with a certificate, so macOS would refuse a download. Each Mac builds its own.
+
 ## ADR 050 · Installing and updating Home
 
 **30 December 2026 · Pending the owner's Mac.** Updates are one-way for the data, and an app opened from the build folder upgraded it at once.

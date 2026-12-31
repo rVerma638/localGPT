@@ -345,12 +345,13 @@ class Home {
 
 /// Runs one independent workflow with a home of its own, and checks at the end that no browser saw an error or a key.
 /// With `desktop`, the server also has invented localGPT.app data to preview. With `tasks` it asks scheduled questions.
-function workflow(name, body, { desktop, tasks, ...options } = {}) {
+function workflow(name, body, { desktop, tasks, env, ...options } = {}) {
   test(name, { timeout: 120_000, ...options }, async () => {
     const home = new Home();
     try {
       await home.provider.start();
       home.server.extras = [desktop && "desktop", tasks && "tasks"].filter(Boolean);
+      Object.assign(home.server.env, env);
       await home.server.start();
       home.browser = await playwright[ENGINE].launch();
       try {
