@@ -50,13 +50,15 @@ struct FileView: Encodable {
     let shared: Bool
     /// Set for a project's file, which only the people in the project can use, and only there.
     var project: UUID?
+    /// Set for a file that was added to a chat. It is in no list, and only chats can use it.
+    var onlyInChats = false
 }
 
 /// Private and shared files, approved facts, search, and questions about them.
 extension HomeServer {
     static let fileLimit = 50 * 1024 * 1024
     static let libraryLimit = 1024 * 1024 * 1024
-    private static let fileCount = 2000
+    static let fileCount = 2000
     static let removed = HomeError.missing("This file or fact has been removed.")
     static let lost = HomeError.missing("A file or fact in this chat was removed, so nothing was sent. Start a new chat to continue.")
 
@@ -103,6 +105,7 @@ extension HomeServer {
                 return (shelf.library, FileView(entry: entry, shared: shelf.shared))
             }
         }
+        if let view = try chatFiles([id], for: account).first, let library = try store.chatFiles(of: account.id) { return (library, view) }
         for project in try store.projects(of: account.id) {
             if let view = try views(ofProject: project.id, for: account).first(where: { $0.entry.id == id }) { return (try store.library(ofProject: project.id), view) }
         }
@@ -116,6 +119,7 @@ extension HomeServer {
             try store.checkMember(account.id, of: project)
             shelves.append((try store.library(ofProject: project), false))
         }
+        if let added = try store.chatFiles(of: account.id) { shelves.append((added, false)) }
         return ReplyCenter.FileQuestion(sources: files) { [shelves] question, history in
             let chosen = Set(files)
             let known = try shelves.map { ($0.library, try $0.library.entries().filter { chosen.contains($0.id) }) }
@@ -175,6 +179,33 @@ extension HomeServer {
         return try store.library(ofProject: project)
     }
 
+    /// Reads the file that a request carries and passes it on with its size and name.
+    func receiving(_ request: Request, from person: Account, _ save: @Sendable (FileImport.Content, Int, String) throws -> Response) async throws -> Response {
+        let title = try Self.fileName(request.headers[.init("X-File-Name")!])
+        try await imports.enter(person.id)
+        do {
+            var request = request
+            guard let buffer = try? await request.collectBody(upTo: Self.fileLimit) else {
+                throw HomeError.invalid("This file is over the \(Self.fileLimit / 1_048_576) MB limit, or its upload was cut off.")
+            }
+            let bytes = Data(buffer.readableBytesView)
+            let content: FileImport.Content
+            do {
+                content = try await Task.detached(priority: .utility) { try FileImport.content(title: title, bytes: bytes) }.value
+            } catch let failure as FileImport.Failure {
+                throw HomeError.invalid(failure.localizedDescription)
+            }
+            let answer = try save(content, bytes.count, title)
+            await imports.leave(person.id)
+            return answer
+        } catch {
+            await imports.leave(person.id)
+            if case .duplicate(let title)? = error as? LibraryError { throw HomeError.busy("This file is already here as “\(title)”.") }
+            if case .full? = error as? LibraryError { throw HomeError.busy("The home Mac doesn’t have enough free space for this file.") }
+            throw error
+        }
+    }
+
     func addKnowledge(to router: Router<BasicRequestContext>) {
         router.get("/api/files") { request, _ in try self.list(try self.reader(request), project: try Self.project(request)) }
 
@@ -182,24 +213,11 @@ extension HomeServer {
         router.post("/api/files") { request, _ in
             let shared = request.uri.queryParameters.get("shared") == "true", project = try Self.project(request)
             let person = try self.editor(request, shared: shared, project: project)
-            let title = try Self.fileName(request.headers[.init("X-File-Name")!])
-            try await self.imports.enter(person.id)
-            do {
-                var request = request
-                guard let buffer = try? await request.collectBody(upTo: Self.fileLimit) else {
-                    throw HomeError.invalid("This file is over the \(Self.fileLimit / 1_048_576) MB limit, or its upload was cut off.")
-                }
-                let bytes = Data(buffer.readableBytesView)
-                let content: FileImport.Content
-                do {
-                    content = try await Task.detached(priority: .utility) { try FileImport.content(title: title, bytes: bytes) }.value
-                } catch let failure as FileImport.Failure {
-                    throw HomeError.invalid(failure.localizedDescription)
-                }
+            return try await self.receiving(request, from: person) { content, bytes, title in
                 // Someone's access can change while a large file arrives.
                 let person = try self.editor(request, shared: shared, project: project)
                 let library = try self.library(for: person, shared: shared, project: project)
-                try Self.checkRoom(in: library, for: bytes.count)
+                try Self.checkRoom(in: library, for: bytes)
                 switch content {
                 case .note(let note):
                     if let same = try library.entries().first(where: { $0.fingerprint == note.fingerprint }) {
@@ -209,13 +227,7 @@ extension HomeServer {
                 case .document(let document): try library.add(document)
                 }
                 if shared { try self.store.record(.sharedAdded, by: person, title) }
-                await self.imports.leave(person.id)
                 return try self.list(person, project: project)
-            } catch {
-                await self.imports.leave(person.id)
-                if case .duplicate(let title)? = error as? LibraryError { throw HomeError.busy("This file is already here as “\(title)”.") }
-                if case .full? = error as? LibraryError { throw HomeError.busy("The home Mac doesn’t have enough free space for this file.") }
-                throw error
             }
         }
 
@@ -312,7 +324,7 @@ extension HomeServer {
         }
     }
 
-    private static func checkRoom(in library: Library, for bytes: Int) throws {
+    static func checkRoom(in library: Library, for bytes: Int) throws {
         let entries = try library.entries()
         guard entries.count < fileCount, entries.reduce(bytes, { $0 + $1.bytes }) <= libraryLimit else {
             throw HomeError.busy("There’s no room for more here. Remove files that aren’t needed any more.")
