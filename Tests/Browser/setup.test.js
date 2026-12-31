@@ -10,6 +10,11 @@ workflow("A new owner adds a provider after a wrong key", async (home) => {
   const owner = await home.person("Sam");
   await owner.createHome();
   assert.equal(new URL(owner.page.url()).hash, "", "the setup code leaves the address");
+  await owner.goTo("Providers and models");
+  await owner.button("New chat").click();
+  await owner.heading("No models yet").waitFor();
+  assert.doesNotMatch(await owner.page.getByRole("main").innerText(), /\bnull\b/, "a page without a message box shows nothing in its place");
+  await owner.goTo("Providers and models");
   await owner.tryProvider("not-the-right-key");
   await owner.alert.waitFor();
   assert.match(await owner.alert.textContent(), /key/);

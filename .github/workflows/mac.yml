@@ -60,3 +60,10 @@ jobs:
           ! grep -E '(\*|\[::\]|0\.0\.0\.0):8470' listeners.txt
       - name: Run localGPT Home in the background without its app
         run: bash scripts/test-home-service.sh
+      # The same on both kinds of Mac, and the Intel one is slow.
+      - name: Stop the install script at every step
+        if: ${{ matrix.os == 'macos-latest' }}
+        run: bash scripts/test-install-faults.sh
+      # Last, because it leaves the app in Applications.
+      - name: Install localGPT Home, update it and go back
+        run: bash scripts/test-install.sh

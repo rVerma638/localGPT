@@ -52,6 +52,16 @@ struct ChildRules: Codable, Equatable {
     var daily = ChildDaily(messages: 30, minutes: 60)
     /// Holds everything until a parent takes it back.
     var paused = false
+    /// What to do with a question about each `ChildTopic`, by its short name. One that isn't here counts as the guide says.
+    var topics: [String: TopicLevel] = [:]
+    var voice = ChildVoice.simple
+    /// Whether parents are told when the child seems to need help.
+    var alerts = true
+    /// The one that filled in the values last. They may have been changed since.
+    var preset: String?
+    /// A suggested one that a parent turned down, so it isn't suggested again.
+    var keptFrom: String?
+    var help = ChildHelp()
 
     init() {}
 
@@ -65,26 +75,34 @@ struct ChildRules: Codable, Equatable {
         hours = try saved.decodeIfPresent(ChildHours.self, forKey: .hours) ?? standard.hours
         daily = try saved.decodeIfPresent(ChildDaily.self, forKey: .daily) ?? standard.daily
         paused = try saved.decodeIfPresent(Bool.self, forKey: .paused) ?? standard.paused
+        topics = try saved.decodeIfPresent([String: TopicLevel].self, forKey: .topics) ?? standard.topics
+        voice = try saved.decodeIfPresent(ChildVoice.self, forKey: .voice) ?? standard.voice
+        alerts = try saved.decodeIfPresent(Bool.self, forKey: .alerts) ?? standard.alerts
+        preset = try saved.decodeIfPresent(String.self, forKey: .preset)
+        keptFrom = try saved.decodeIfPresent(String.self, forKey: .keptFrom)
+        help = try saved.decodeIfPresent(ChildHelp.self, forKey: .help) ?? standard.help
     }
 }
 
 extension HomeStore {
-    private static func rulesName(_ child: UUID) -> String { "child/" + child.uuidString }
+    static func rulesName(_ child: UUID) -> String { "child/" + child.uuidString }
 
     /// Call it inside `locked`.
     func savedRules(of child: UUID) throws -> ChildRules {
-        try saved(ChildRules.self, Self.rulesName(child)) ?? ChildRules()
+        try saved(ChildRules.self, Self.rulesName(child)) ?? guide.startingRules
     }
 
     /// Nil for someone who isn't a child, whom no such rules hold back.
     func rules(for person: Account) throws -> ChildRules? {
         guard person.role == .child else { return nil }
+        try refreshGuide()
         return try db.locked { try savedRules(of: person.id) }
     }
 
     /// The child whose rules an owner or admin asked for.
     func child(_ id: UUID, for parent: UUID) throws -> (account: Account, rules: ChildRules) {
-        try db.locked { try managedChild(id, by: parent) }
+        try refreshGuide()
+        return try db.locked { try managedChild(id, by: parent) }
     }
 
     /// Call it inside `locked`.
@@ -96,6 +114,7 @@ extension HomeStore {
 
     /// The change counts from the child's next request, because the rules are read anew each time.
     func changeRules(of id: UUID, by parent: UUID, _ change: (inout ChildRules) throws -> Void) throws {
+        try refreshGuide()
         try db.locked {
             try db.transaction {
                 let (child, old) = try managedChild(id, by: parent)
