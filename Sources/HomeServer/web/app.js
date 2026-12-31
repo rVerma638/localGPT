@@ -12,9 +12,18 @@ function h(tag, props = {}, ...children) {
   return node;
 }
 
+// Any other address belongs to the private network, so this is another device. The server answers it only what
+// `DeviceAccess.reachable` lists. Projects, templates, memory, scheduled questions, news of results and changes to whole
+// folders aren't in there, so another device isn't offered them.
+const onMac = ["127.0.0.1", "localhost"].includes(location.hostname);
+
 // The session lives in this page's own storage and is sent by hand. Other servers on this Mac can't read it.
+// Another device also sends the secret it got when it was added. That stays when someone signs out.
 const session = {
-  headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
+  headers() {
+    const token = localStorage.getItem("session"), device = localStorage.getItem("device");
+    return { ...token && { Authorization: "Bearer " + token }, ...device && { "X-Home-Device": device } };
+  },
   start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
   // Counts the sessions that ended in this tab.
   ended: 0,
@@ -31,7 +40,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null });
+    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null, children: [] });
     // The page's title and last notice can name people.
     document.title = homeName;
     tell("");
@@ -104,17 +113,30 @@ function recall() {
   return { chat: kept.get("open"), project: kept.get("project") };
 }
 
-/// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
-function signedOut() {
+/// The server no longer knows this session: access was turned off, or it was signed out elsewhere. `needsDevice` says
+/// whether it still knows the device, when that was asked.
+function signedOut(needsDevice) {
   session.end();
+  if (needsDevice) { addDevice(); return; }
   signIn("You’ve been signed out. Sign in to continue.");
+  if (onMac || needsDevice === false) return;
+  api("GET", "/state").then((found) => { if (found.needsDevice && !state.account) addDevice(); }, () => {});
 }
 
 /// Reads the account again, because a role or access can change while the page is open.
 async function checkAccount() {
-  const { account } = await api("GET", "/state");
-  if (account) state.account = account; else if (state.account) signedOut();
+  let found;
+  try {
+    found = await api("GET", "/state");
+  } catch (error) {
+    // Home turns this address away, which also ended every session here.
+    if (error.status === 403 && !onMac && state.account) { session.end(); accessClosed(); away = true; }
+    throw error;
+  }
+  if (found.account) state.account = found.account; else if (state.account) signedOut(Boolean(found.needsDevice));
 }
+
+const silent = `The home server isn’t answering. Check that ${homeName} is open on the Mac` + (onMac ? "." : " and that this device is on the home’s private network.");
 
 /// Throws rather than return an answer to a session that has ended.
 async function api(method, path, body, headers = session.headers()) {
@@ -127,7 +149,7 @@ async function api(method, path, body, headers = session.headers()) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new Error(`The home server isn’t answering. Check that ${homeName} is open on the Mac.`);
+    throw new Error(silent);
   }
   const data = response.status === 204 ? null : await response.json().catch(() => null);
   same();
@@ -140,7 +162,7 @@ async function api(method, path, body, headers = session.headers()) {
 async function download(path, options = {}) {
   const same = session.same();
   const response = await fetch("/api" + path, { ...options, headers: { ...session.headers(), ...options.headers } })
-    .catch(() => { throw new Error(`The home server isn’t answering. Check that ${homeName} is open on the Mac.`); });
+    .catch(() => { throw new Error(silent); });
   const file = response.ok ? await response.blob() : null;
   const data = response.ok ? null : await response.json().catch(() => null);
   same();
@@ -156,7 +178,7 @@ function saveFile(file, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null, children: [] };
 
 // Setup and sign-in
 
@@ -221,7 +243,8 @@ function restore(code) {
   root.querySelector(".gate > div").append(h("p", { className: "alternative" }, h("button", { type: "button", className: "plain", onclick: () => setUp(code) }, "Start a new home instead")));
 }
 
-const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("join");
+const codeInLink = (name) => new URLSearchParams(location.hash.slice(1)).get(name);
+const linkCode = () => codeInLink("join");
 
 /// Opens an invitation or a link for a new password. The code stays in the address until it is used, so a reload keeps it.
 async function join(code) {
@@ -259,6 +282,69 @@ async function join(code) {
   root.querySelector("input[type=password]").focus();
 }
 
+/// A page before sign-in that only says something.
+function plainPage(title, ...content) {
+  const top = h("h1", { tabIndex: -1 }, title);
+  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, top, ...content)));
+  top.focus();
+}
+
+/// Home doesn't know this device yet, or someone removed it. What was kept here for Home is worth nothing then.
+function addDevice() {
+  const removed = localStorage.getItem("device") !== null, code = codeInLink("device");
+  localStorage.removeItem("device");
+  if (!code) {
+    const problem = rowProblem(), link = field("Link from the Mac", { name: "link", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+    // An app on a home screen has no address bar, and a link opens in the browser instead.
+    const form = h("form", { onsubmit: (event) => {
+      event.preventDefault();
+      const [address, pasted] = link.lastChild.value.trim().split("/#device=");
+      problem.textContent = !pasted ? "Paste the whole link, as the Mac shows it." : address !== location.origin ? `This link is for ${address}, and this page is ${location.origin}.` : "";
+      problem.hidden = !problem.textContent;
+      if (!problem.hidden) return;
+      history.replaceState(null, "", "/#device=" + pasted);
+      addDevice();
+    } }, link, problem, h("button", { type: "submit", className: "main" }, "Continue"));
+    plainPage(removed ? "This device was removed" : "Add this device first", h("p", {}, (removed ? "It can’t open this home any more. To add it again, sign" : "Sign") + " in on the Mac where Home runs, open Your account and make a link for a new device. Then open the link here, or paste it."),
+      form, homeScreenTip());
+    return;
+  }
+  gate("Add this device", "Home asks for this once. After that, you sign in here as you do on the Mac.", [
+    field("Name for this device", { name: "device", maxLength: 60, autocomplete: "off" }),
+    field("Your name", { name: "name", autocomplete: "username", maxLength: 60 }),
+    field("Password", { name: "password", type: "password", autocomplete: "current-password" }),
+  ], "Add device", async (form) => {
+    const { secret, ...signedIn } = await api("POST", "/devices", { code, ...form });
+    localStorage.setItem("device", secret);
+    session.start(signedIn);
+    history.replaceState(null, "", "/");
+    await openHome();
+  });
+  const tip = homeScreenTip();
+  if (tip) root.querySelector(".gate > div").append(tip);
+}
+
+/// Only for Safari on an iPhone or iPad, which says whether the page runs from the home screen. An app there keeps its
+/// own storage, so a device added in Safari isn't added in the app.
+const homeScreenTip = () => navigator.standalone === false && h("p", { className: "quiet alternative" },
+  "To use Home like an app, first tap Share, then Add to Home Screen. Open it from there and paste the link. The app and Safari are added separately.");
+
+/// Loading the page again would show only the refusal, so it asks from here.
+function accessClosed() {
+  // After another try the page stays, so the keyboard does too.
+  if (root.querySelector(".closed")) { tell("Home still isn’t open to this device."); return; }
+  plainPage("Home isn’t open to this device", h("p", {}, "Access from other devices is turned off, or Home has moved to another address. The owner can check that on the Mac where Home runs."),
+    h("button", { type: "button", className: "main closed", onclick: start }, "Try again"));
+}
+
+/// While Home can't be reached, it opens by itself once it can. A home screen has no button to load a page again.
+let away = false;
+async function comeBack() {
+  if (!away || document.hidden) return;
+  try { await api("GET", "/state"); } catch { return; }
+  if (away) await start();
+}
+
 const passwordPair = (label) => [
   field(label + ", at least 10 characters", { name: "password", type: "password", autocomplete: "new-password", minLength: 10, maxLength: 256 }),
   field(label + " again", { name: "again", type: "password", autocomplete: "new-password" }),
@@ -277,13 +363,17 @@ function signIn(intro = "Use the name and password for this home.") {
 // Frame
 
 const managesHome = () => ["owner", "admin"].includes(state.account?.role);
+const isChild = () => state.account?.role === "child";
 let frame, list, main, search;
 
 /// Shows the pages this person's role has a use for.
 function offerPages() {
+  drawWaiting();
   for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
-  for (const id of ["files", "projects", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
-  document.querySelector("#backup").hidden = state.account.role !== "owner";
+  for (const id of ["files", "projects", "digests"]) document.querySelector("#" + id).hidden = isChild();
+  if (!onMac) document.querySelector("#projects").hidden = true;
+  document.querySelector("#rules").hidden = !isChild();
+  document.querySelector("#backup").hidden = state.account.role !== "owner" || !onMac;
 }
 
 // Listens on the document, because Safari gives a clicked button no focus and keys then go to the page itself.
@@ -295,7 +385,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null });
+  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null, children: [] });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -322,11 +412,13 @@ async function openHome() {
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
         h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
         h("button", { type: "button", id: "backup", className: "plain", onclick: go(openBackup) }, "Backup"),
+        h("button", { type: "button", id: "rules", className: "plain", onclick: go(openRules) }, "Your rules"),
         h("button", { type: "button", id: "you", className: "plain apart", onclick: go(openYou) }, "Your account"),
         h("button", { type: "button", className: "plain", onclick: leave }, "Sign out " + state.account.name))),
     main);
   root.replaceChildren(frame);
   offerPages();
+  lookAfterChildren();
   const turn = opening;
   let chats, models, projects;
   try {
@@ -379,8 +471,10 @@ async function finishLeaving() {
   const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), ...content)));
   page("Signing out…");
   try {
-    await api("DELETE", "/session", undefined, { Authorization: "Bearer " + localStorage.getItem("signingOut") });
+    await api("DELETE", "/session", undefined, { ...session.headers(), Authorization: "Bearer " + localStorage.getItem("signingOut") });
   } catch (error) {
+    // The device was removed meanwhile, which ended its sessions.
+    if (error.status === 401 && !onMac) { localStorage.removeItem("signingOut"); addDevice(); return; }
     const again = h("button", { type: "button", className: "main", onclick: finishLeaving }, "Try again");
     page("Sign-out isn’t finished", h("p", { role: "alert" }, error.message),
       h("p", { className: "quiet" }, "Your chats are hidden in this browser, but the home server hasn’t confirmed that your session has ended."), again);
@@ -410,7 +504,7 @@ function drawList(current) {
     return h("details", { className: "folder", open: !state.shut.has(name) || chats.some((chat) => chat.id === current),
       ontoggle: (event) => { if (event.target.open) state.shut.delete(name); else state.shut.add(name); } },
     h("summary", {}, `${name} (${chats.length})`), chats.map(row),
-    h("button", { type: "button", className: "edit", "aria-label": `Rename or remove the folder ${name}`, onclick: () => editFolder(name) }, "Rename or remove"));
+    onMac && h("button", { type: "button", className: "edit", "aria-label": `Rename or remove the folder ${name}`, onclick: () => editFolder(name) }, "Rename or remove"));
   };
   const folders = folderNames(here).map(folder);
   const open = list.querySelector("details.archived")?.open || archived.some((chat) => chat.id === current);
@@ -420,11 +514,11 @@ function drawList(current) {
     ...here.length ? [] : [h("p", { className: "quiet" }, state.project ? "Your chats in this project will appear here. Nobody else sees them." : "Your chats will appear here.")]);
   list.scrollTop = place;
   document.title = homeName;
-  for (const page of ["new", "project", "files", "projects", "digests", "admin", "people", "usage", "backup", "you"]) {
+  for (const page of ["new", "project", "files", "projects", "digests", "admin", "people", "usage", "backup", "rules", "you"]) {
     const button = document.getElementById(page);
     if ((current ?? "new") === page) {
       button.setAttribute("aria-current", "page");
-      if (current) document.title = button.textContent + " · " + homeName;
+      if (current) document.title = button.firstChild.textContent + " · " + homeName;
     } else button.removeAttribute("aria-current");
   }
   offerPages();
@@ -504,11 +598,13 @@ function chatSearch() {
     let content;
     try {
       if (from.value && to.value && from.value > to.value) throw new Error("The first day is after the last one.");
-      const matches = await api("POST", "/chats/search", { text, filter: { ...filter, project: within ?? undefined } });
+      const all = await api("POST", "/chats/search", { text, filter: { ...filter, project: within ?? undefined } });
+      const matches = onMac ? all : all.filter((match) => !match.project), others = all.length - matches.length;
       content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat") + place()), ...matches.map((match) => h("button", { type: "button", title: match.title,
         onclick: () => { openMenu(false); openChat(match.chat, match.message); } },
       h("span", {}, match.title), h("small", {}, [match.project !== within && projectName(match.project), match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
         : [h("p", { className: "quiet", role: "status" }, `No chats${place()} ` + (!on ? "have these words." : text ? "have these words with these filters." : "match these filters."))];
+      if (others) content.push(h("p", { className: "quiet" }, `${count(others, "more chat")} in projects. Open ${others === 1 ? "it" : "them"} on the Mac where Home runs.`));
     } catch (error) {
       content = [h("p", { className: "bad" }, error.message)];
       if (error.status === 404) readProjects().catch(() => {});
@@ -592,7 +688,7 @@ function enter(project) {
 }
 
 /// Children can't be in a project yet, and the server refuses their question.
-const loadProjects = async () => state.account.role === "child" ? [] : api("GET", "/projects");
+const loadProjects = async () => isChild() || !onMac ? [] : api("GET", "/projects");
 
 let projectTurn = 0;
 
@@ -819,11 +915,22 @@ async function lookAgain() {
     if (state.account?.id !== id) return;
     // Also when another page was opened meanwhile. The next look only sees that nothing changed since this one.
     if (state.account.role !== role) offerPages();
+    lookAfterChildren();
     await readProjects();
     if (state.account?.id === id) await readNews();
     if (turn !== opening || state.account?.id !== id) return;
-    if (state.account.role === role) { await refreshPage?.(turn); return; }
+    if (state.account.role === role) {
+      // On every page of a child, because the helpline can change on any of them.
+      const own = isChild() ? await ownRules() : null;
+      if (turn === opening) await refreshPage?.(turn, own);
+      return;
+    }
     const page = pageNow();
+    // A child's page says what the parents can see, so nothing drawn before stays.
+    if ((role === "child") !== isChild()) {
+      if (page && reopen && !document.getElementById(page).hidden) reopen(); else openChat(page ? null : state.chat?.id ?? null);
+      return;
+    }
     if (page === "you" && ![...main.querySelectorAll("input")].some((input) => input.value)) openYou();
     else if (page && document.getElementById(page).hidden) openChat(null);
     else await refreshPage?.(turn);
@@ -835,6 +942,7 @@ let newsTurn = 0, opened = 0;
 /// Results that Home made by itself and that weren't opened yet, for the person who is signed in. With `results` it
 /// marks those as opened first.
 async function readNews(results) {
+  if (!onMac) return;
   // What was asked for before a result was opened would bring its mark back.
   if (opened && !results) return;
   const turn = ++newsTurn;
@@ -860,7 +968,7 @@ const newMark = () => h("span", { className: "badge new", hidden: !state.news?.l
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
   // The browser would write out a missing part as the word "null".
-  main.replaceChildren(heading(title, detail, actions), ...content.filter(Boolean));
+  main.replaceChildren(...[heading(title, detail, actions), helpline(), ...content].filter(Boolean));
 }
 
 function heading(title, detail, actions) {
@@ -955,6 +1063,8 @@ async function openChat(id, message, project = state.project, demo) {
   state.reply = null;
   reopen = null;
   let saved = null;
+  // Without them the page can still ask, and the server decides.
+  const rules = isChild() ? ownRules().catch(() => null) : null;
   if (id) {
     const arrived = expect(turn, "Chat");
     try {
@@ -979,6 +1089,7 @@ async function openChat(id, message, project = state.project, demo) {
     // A page that stays in view keeps the models its picker was made from.
     if (models && (turn === opening || !state.models.length)) takeModels(models);
   }
+  const own = await rules;
   if (turn !== opening || !state.account) return;
   settled = turn;
   state.chat = saved?.chat ?? null;
@@ -1077,7 +1188,7 @@ async function openChat(id, message, project = state.project, demo) {
       } }, "Move to folder"),
       h("button", { type: "button", onclick: save("md") }, "Export as Markdown"),
       h("button", { type: "button", onclick: save("json") }, "Export as JSON"),
-      sureButton("Delete", "Delete for good?", problem, async () => {
+      (!isChild() || own?.rules.deletesChats) && sureButton("Delete", "Delete for good?", problem, async () => {
         await api("DELETE", "/chats/" + id);
         setDraft(id, "");
         state.chats = state.chats.filter((chat) => chat.id !== id);
@@ -1100,11 +1211,11 @@ async function openChat(id, message, project = state.project, demo) {
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
   const lost = saved && saved.files.length < saved.chat.files.length;
-  const about = demo || saved?.chat.demo || state.account.role === "child" ? null : filePicker(turn, project, saved, problem);
+  const about = demo || saved?.chat.demo || isChild() ? null : filePicker(turn, project, saved, problem);
   drawFiles = () => { about?.draw(); update(); };
   const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
-  let compose;
+  let compose, limits = null;
   if (saved?.chat.archived) {
     compose = closed("This chat is archived. ", h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, () => change({ archived: false })) }, "Restore to continue"));
   } else if (lost) {
@@ -1113,17 +1224,26 @@ async function openChat(id, message, project = state.project, demo) {
     compose = closed("This chat’s model is no longer available. Start a new chat to continue.");
   } else if (!saved && !demo && !state.models.length) {
     compose = null;
+    // A parent may be choosing one right now.
+    if (isChild()) refreshPage = async (now) => {
+      if (now !== turn || now !== opening || !(await api("GET", "/models")).length) return;
+      if (now === opening) openChat(null);
+    };
   } else {
-    compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && !demo && swapped, input,
+    const box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, input,
       about?.names, about?.panel, templates.panel,
-      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, state.account.role !== "child" && templates.button), button)));
+      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, onMac && !isChild() && templates.button), button));
+    // The box goes away while a child can't ask, so what went wrong stays outside it.
+    if (isChild()) limits = childLimits(id, own, box, problem, (item) => send(item.question, item.id));
+    compose = h("div", { className: "compose" }, limits && h("div", { className: "column limits" }, limits.panel, problem), box);
+    if (limits) refreshPage = (now, rules) => { if (now === turn) limits.take(rules); };
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   const toEnd = () => { scroll.scrollTop = scroll.scrollHeight; };
 
-  /// Sends what is in the message box, or an earlier question that someone chose to send again.
-  const send = async (earlier) => {
+  /// Sends what is in the message box, or an earlier question that someone chose to send again. `allowed` is a parent's yes to it.
+  const send = async (earlier, allowed) => {
     const text = earlier ?? input.value.trim();
     if (state.reply) return;
     if (text && about?.adding()) { fail(new Error("A file is still being added. Send your question when it’s there.")); return; }
@@ -1137,7 +1257,7 @@ async function openChat(id, message, project = state.project, demo) {
     input.readOnly = !earlier; // So nothing typed meanwhile is lost with the sent text.
     const model = demo ? { providerID: demo.provider, model: demo.model } : state.models[picker.value];
     const question = {
-      chat: state.chat?.id, project: state.chat ? undefined : project ?? undefined, provider: model?.providerID, model: model?.model, text,
+      chat: state.chat?.id, project: state.chat ? undefined : project ?? undefined, provider: model?.providerID, model: model?.model, text, allowed,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
     };
     const files = about?.now();
@@ -1174,6 +1294,7 @@ async function openChat(id, message, project = state.project, demo) {
       state.reply = null;
       fail(error);
       update();
+      limits?.look();
     } finally { input.readOnly = false; }
   };
 
@@ -1185,6 +1306,7 @@ async function openChat(id, message, project = state.project, demo) {
     const holder = bubble({ role: "assistant", text: "", state: "pending" });
     column.append(holder);
     toEnd();
+    limits?.look();
     let text = "", ending = null, due = false;
     const draw = () => {
       due = false;
@@ -1243,6 +1365,7 @@ async function openChat(id, message, project = state.project, demo) {
     if (stay) toEnd();
     state.reply = null;
     update();
+    limits?.look();
   };
 
   const next = (...content) => column.append(h("div", { className: "next", "data-retry": "" }, ...content));
@@ -1275,7 +1398,7 @@ async function openChat(id, message, project = state.project, demo) {
         state.asking = questionFiles(lost ? [] : saved.files);
         openChat(null);
       }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
-    open && !notFound && !saved.chat.demo && h("p", { className: "quiet" }, "Sending again is a new message to the provider, and may be charged."));
+    open && !notFound && !saved.chat.demo && h("p", { className: "quiet" }, isChild() ? "Sending again can count as another question." : "Sending again is a new message to the provider, and may be charged."));
   };
   const clearRetry = () => column.querySelectorAll("[data-retry]").forEach((node) => node.remove());
 
@@ -1302,14 +1425,14 @@ async function openChat(id, message, project = state.project, demo) {
     const suggested = state.projects.find((other) => other.id === project)?.settings.model;
     if (state.models.length && state.gone) problem.textContent = `${modelName(state.gone)}, the model ${suggested ? "suggested for this project" : "you chose"}, is no longer available. Choose another one.`;
     else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on worked when last used. "
-      + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : "Ask an admin to turn on another one, or choose one to try again."));
+      + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : `Ask ${isChild() ? "a parent" : "an admin"} to turn on another one, or choose one to try again.`));
     problem.hidden = !problem.textContent;
     column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
-      h("p", { className: "quiet" }, state.models.length ? (project ? "This chat can use the project’s files and instructions. Only you see it. " : "Your chats are saved on the home Mac. ") + "Messages go to the provider of the model you choose."
+      isChild() ? childNote() : h("p", { className: "quiet" }, state.models.length ? (project ? "This chat can use the project’s files and instructions. Only you see it. " : "Your chats are saved on the home Mac. ") + "Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
       !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
       state.models.length > 0 && best === undefined && !state.gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models"),
-      !project && state.account.role !== "child" && h("div", { className: "try" }, h("button", { type: "button", className: "plain", onclick: (event) => run(event.currentTarget, noDemo, openDemo) }, "Try the offline demo"), noDemo)));
+      !project && !isChild() && h("div", { className: "try" }, h("button", { type: "button", className: "plain", onclick: (event) => run(event.currentTarget, noDemo, openDemo) }, "Try the offline demo"), noDemo)));
     column.classList.add("empty");
     show("New chat", project && "In the project " + projectName(project), null, scroll, compose);
   }
@@ -1330,13 +1453,133 @@ function bubble(message) {
   if (message.role === "user") return h("div", { className: "message user", "data-id": message.id }, message.text);
   const note = message.note && h("div", { className: "note" + (message.state === "failed" ? " bad" : "") }, message.note);
   const waiting = message.state === "pending" && h("span", { className: "waiting", role: "status" }, "Thinking…");
+  const fromHome = message.state === "held" && h("div", { className: "note" }, "Home wrote this, not the AI.");
   const holder = h("div", { className: "message", "data-id": message.id }, message.text ? markdown(message.text) : [], waiting);
   if (message.citations && message.text) holder.append(...cite(holder, message));
   if (note) holder.append(note);
+  if (fromHome) holder.append(fromHome);
   if (message.usage) holder.append(h("div", { className: "note used", title: "Tokens are the pieces of words that providers count and charge for." },
     `${message.usage.input.toLocaleString()} tokens read · ${message.usage.output.toLocaleString()} written`));
   if (message.text && !waiting) holder.append(copyButton("Copy reply", message.text));
   return holder;
+}
+
+// A child's account
+
+/// Reads the rules that this child can see, and the helpline if the parents turned one on.
+async function ownRules() {
+  const own = await api("GET", "/rules");
+  state.helpline = own.rules?.helpline ?? null;
+  const shown = main.querySelector(":scope > .helpline"), next = helpline();
+  if (shown?.textContent !== next?.textContent) {
+    shown?.remove();
+    if (next) main.querySelector(":scope > header")?.after(next);
+  }
+  return own;
+}
+
+/// A setting of the parents that starts off. Without it, the page names no helpline.
+function helpline() {
+  if (!isChild() || !state.helpline) return null;
+  const { name, contact } = state.helpline;
+  return h("aside", { className: "helpline", "aria-label": "Helpline" }, `Need help? You can contact ${name}: `, withNumbers(contact));
+}
+
+/// A parent's words for how to reach someone, with the numbers in them ready to call.
+const withNumbers = (text) => text.split(/(\+?\d[\d\s().-]*\d)/).map((part, index) => index % 2 ? h("a", { href: "tel:" + part.replace(/[^+\d]/g, "") }, part) : part);
+
+/// What a child reads before the first question.
+const childNote = () => [h("p", {}, "Your parents can read your chats. ", h("button", { type: "button", className: "link", onclick: openRules }, "More about that")),
+  h("p", { className: "quiet" }, state.models.length ? "You’re talking with an AI. It isn’t a person, and it can be wrong. Don’t tell it your full name, address, school or passwords."
+    : "Ask a parent to choose a model for you.")];
+
+const clock = (date) => new Date(date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+/// "at 7:00 AM", "tomorrow at 7:00 AM" or "on Monday at 7:00 AM".
+function whenNext(date) {
+  const days = Math.round((new Date(date).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+  return (days < 1 ? "" : days === 1 ? "tomorrow " : `on ${new Date(date).toLocaleDateString(undefined, { weekday: "long" })} `) + "at " + clock(date);
+}
+
+/// How things stand, in a sentence. Nothing when no limit is set.
+function timeWords({ state, messagesLeft, minutesLeft, opens, extraUntil }) {
+  if (state === "paused") return "A parent paused your chats for now. You can still read your earlier ones.";
+  if (state === "closed") return "It isn’t time for new questions now." + (opens ? ` You can ask again ${whenNext(opens)}.` : "");
+  if (state === "used") return "That’s all for today.";
+  if (extraUntil) return `A parent gave you more time, until ${clock(extraUntil)}.`;
+  const left = [messagesLeft !== undefined && count(messagesLeft, "question"), minutesLeft !== undefined && `about ${count(minutesLeft, "minute")}`].filter(Boolean);
+  return left.length ? `You have ${left.join(" and ")} left today.` : "";
+}
+
+/// Asks the parents, once. `take` gets the rules as they are then.
+function moreTime(time, problem, take) {
+  if (time.state === "paused") return null;
+  if (time.asked) return h("p", { role: "status" }, "You asked for more time. A parent hasn’t answered yet.");
+  const ask = h("button", { type: "button", onclick: () => run(ask, problem, async () => take(await api("POST", "/rules/more-time", {})), "Your parents can see that you asked.") }, "Ask for more time");
+  return ask;
+}
+
+/// Above the message box: how much is left, or why it isn't there, and what a parent allowed since.
+function childLimits(chat, own, box, problem, ask) {
+  const panel = h("div", {});
+  let shown = null;
+  const take = (next) => {
+    // A question that was the day's last can still be stopped, so the box stays until its reply is there.
+    const content = JSON.stringify([next, Boolean(state.reply)]);
+    if (!next?.time || content === shown) return;
+    // Someone who can't ask any more keeps the keyboard's place.
+    const held = box.contains(document.activeElement) || panel.contains(document.activeElement);
+    shown = content;
+    const open = next.time.state === "open", words = timeWords(next.time);
+    box.hidden = !open && !state.reply;
+    if (!open) problem.hidden = true;
+    const allowed = open && !state.reply ? next.rules.allowed.filter((item) => chat ? item.chat === chat : state.chats.some((other) => other.id === item.chat && !other.archived)) : [];
+    panel.replaceChildren(...[
+      ...allowed.map((item) => h("div", { className: "panel" }, h("p", {}, `A parent said yes to your question: “${item.question}”`), h("div", { className: "row" }, chat
+        ? h("button", { type: "button", className: "main", onclick: () => ask(item) }, "Ask it now")
+        : h("button", { type: "button", className: "main", onclick: () => openChat(item.chat) }, "Go to that chat")))),
+      words && h("p", { className: open ? "quiet" : "", role: "status" }, words),
+      !open && moreTime(next.time, problem, take),
+    ].filter(Boolean));
+    if (held && document.activeElement === document.body) (open ? box.querySelector("textarea") : panel.querySelector("button") ?? main.querySelector("h1"))?.focus({ preventScroll: true });
+  };
+  take(own);
+  return { panel, take, look: async () => { const turn = opening, next = await ownRules().catch(() => null); if (next && turn === opening) take(next); } };
+}
+
+const openRules = () => openPage("rules", "Your rules", async () => {
+  const mine = opening, problem = rowProblem(), page = h("div", {});
+  let shown = null;
+  const take = (next) => {
+    if (JSON.stringify(next) === shown) return;
+    shown = JSON.stringify(next);
+    page.replaceChildren(...childRules(next, problem, take));
+  };
+  take(await ownRules());
+  refreshPage = (turn, next) => { if (mine === turn && !page.querySelector(":disabled")) take(next); };
+  return page;
+});
+
+/// It has to match what the server lets parents see. When one changes, so does the other.
+function childRules({ rules, time }, problem, take) {
+  const words = timeWords(time);
+  return [h("section", { className: "section" }, h("h2", {}, "What your parents can see"),
+    h("p", {}, "Your parents can read your chats. Here, that means the people who look after this home’s accounts."),
+    rules.parentsReadChatsSince && h("p", {}, `They can’t read the chats you started before this became a child’s account, on ${new Date(rules.parentsReadChatsSince).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.`),
+    h("ul", { className: "lines" },
+      h("li", {}, "They see how much you ask, and when you sign in."),
+      h("li", {}, "When Home keeps a question for a parent, it shows them that question, so they can talk with you about it."),
+      h("li", {}, rules.alerts ? "If a question sounds as if you are very sad, scared or in danger, they can get a note to check in with you. It doesn’t always say why."
+        : "They get no note when a question sounds as if you are very sad, scared or in danger.")),
+    h("p", {}, "If you don’t want your parents to read something, don’t write it here."),
+    rules.emergency && h("p", {}, "If someone is in danger right now, call ", withNumbers(rules.emergency), "."),
+    h("p", { className: "quiet" }, "Nobody else in this home can see your chats. Your questions go to the AI, which can be a company outside your home.")),
+  h("section", { className: "section" }, h("h2", {}, "What you can do"),
+    h("p", { className: "quiet" }, "Your parents choose this. Talk to them if you want something to change."),
+    words && h("p", {}, words), problem, h("div", { className: "row" }, moreTime(time, problem, take)),
+    h("ul", { className: "lines" },
+      h("li", {}, rules.deletesChats ? "You can delete your chats." : "You can’t delete chats. You can archive them, which takes them out of the list."),
+      h("li", {}, rules.internet ? "Some AIs may look things up on the internet for you." : "The AI can’t look things up on the internet.")))];
 }
 
 // Saving a chat as a file. Each part is chosen by name, so nothing else the server sends can end up in the file.
@@ -1359,7 +1602,7 @@ function closeCode(text) {
   return open ? text + (text.endsWith("\n") ? "" : "\n") + open : text;
 }
 
-const unfinished = { pending: "This reply was still arriving.", stopped: "This reply was stopped.", failed: "This reply isn’t complete." };
+const unfinished = { pending: "This reply was still arriving.", stopped: "This reply was stopped.", failed: "This reply isn’t complete.", held: "Home wrote this, not the AI." };
 const plainMarkdown = (text) => text.replace(/[\\`*_[\]<>#|~]/g, "\\$&");
 
 const exports = {
@@ -1480,7 +1723,7 @@ function filePicker(turn, project, saved, problem) {
   const takeOut = (view) => async () => {
     const at = [...list.children].findIndex((row) => row.dataset.id === view.entry.id);
     // One that no question went with yet is removed from the home Mac. The server keeps it if another chat has it.
-    if (view.onlyInChats && isNew(view)) {
+    if (onMac && view.onlyInChats && isNew(view)) {
       await api("DELETE", "/chat-files/" + view.entry.id).catch((error) => { if (error.status !== 404) throw error; });
     }
     results.replaceChildren();
@@ -1550,8 +1793,8 @@ function filePicker(turn, project, saved, problem) {
     drawFiles();
     if (document.activeElement === document.body) input.focus();
   } });
-  const panel = h("div", { className: "picker whole", hidden: true }, h("label", {}, "Add files to this chat only", input),
-    h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. They stay out of Files and facts, and go when the chat is deleted."), choices,
+  const panel = h("div", { className: "picker whole", hidden: true }, onMac && h("label", {}, "Add files to this chat only", input),
+    onMac && h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. They stay out of Files and facts, and go when the chat is deleted."), choices,
     project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts"));
   const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
     panel.hidden = !panel.hidden;
@@ -1844,6 +2087,7 @@ function approvalPanel({ task, note }, from, { approve, close }) {
 
 /// Questions that Home asks by itself, and what became of each run. Without any, and while Home can't ask, there is nothing to show.
 async function questionParts() {
+  if (!onMac) return { draw() {}, async refresh() {}, parts: [] };
   let view = await api("GET", "/tasks"), changes = 0;
   const tasks = h("div", {}), runs = h("div", {});
   const from = ({ model, provider, files, missing }) => [`${friendly(model)} · ${provider}`, ...files, missing > 0 && `${count(missing, "file")} removed`].filter(Boolean).join(", ");
@@ -2202,10 +2446,10 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
   draw();
   return [h("p", { className: "quiet" }, "Ask about these in a chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
       + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
-    h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
+    onMac && h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
     search.form, uploadSection(view.canShare, take),
     h("section", { className: "section" }, h("h2", {}, "Yours"), own), h("section", { className: "section" }, h("h2", {}, "Shared with everyone"), shared),
-    factSection(view.canShare, take)];
+    factSection(view.canShare, take)].filter(Boolean);
 });
 
 function fileRow({ entry }, canChange, take, places) {
@@ -2955,25 +3199,31 @@ const roleNames = { owner: "Owner", admin: "Admin", member: "Member", child: "Ch
 
 const openPeople = () => openPage("people", "People", async () => {
   const mine = opening;
-  let view = await api("GET", "/admin/people");
+  let [view, devices] = await Promise.all([api("GET", "/admin/people"), deviceList(false), lookAfterChildren()]);
   const list = h("div", {});
-  const draw = () => list.replaceChildren(...view.people.map((entry) => personSection(entry, view, take)));
-  const take = (next) => { view = next; draw(); };
+  let news, fresh = null;
+  const draw = () => { news = state.children; list.replaceChildren(...view.people.map((entry) => personSection(entry, view, take, fresh))); };
+  /// `rules` are those of a child who was just invited.
+  const take = (next, rules = null) => { view = next; fresh = rules; draw(); };
   draw();
   refreshPage = async (turn) => {
     // Never under someone's hands: a new link is shown only once, and a question may be waiting for its answer.
     const busy = () => mine !== turn || turn !== opening || view.linkFor || list.querySelector("[data-asking], :disabled");
+    if (mine === turn && turn === opening) await devices?.look();
     if (busy()) return;
     const before = view, next = await api("GET", "/admin/people");
-    if (!busy() && view === before && JSON.stringify(next) !== JSON.stringify(view)) take(next);
+    if (!busy() && view === before && JSON.stringify([next, state.children]) !== JSON.stringify([view, news])) take(next);
   };
-  return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. No page here shows another person’s chats."),
-    list, inviteSection(view.canInviteAdmins, take)];
+  return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. "
+    + (view.canInviteChildren ? "The owner and admins are the parents of a child’s account and set its rules." : "No page here shows another person’s chats.")),
+    list, devices?.node, onMac ? inviteSection(view, take)
+      : h("p", { className: "quiet" }, "Invite people on the Mac where Home runs. Invitations and links for a new password open only there."
+        + (view.canInviteChildren ? " A child’s rules and questions are there too." : ""))].filter(Boolean);
 });
 
 const day = (date) => new Date(date).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
 
-function personSection({ person, isYou, canManage, canChangeRole }, view, take) {
+function personSection({ person, isYou, canManage, canChangeRole }, view, take, fresh) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const path = "/admin/people/" + person.id;
   const status = person.status === "off" ? "Access turned off"
@@ -2981,46 +3231,399 @@ function personSection({ person, isYou, canManage, canChangeRole }, view, take) 
       : person.linkExpires && `A link for a new password works until ${day(person.linkExpires)}.`;
   const change = (method, end, body) => async () => take(await api(method, path + end, body));
   const button = (label, action, done) => { const control = h("button", { type: "button", onclick: () => run(control, problem, action, done) }, label); return control; };
-  const other = person.role === "admin" ? "member" : "admin";
+  const other = person.role === "member" ? "admin" : "member";
   return h("section", { className: "section", "data-row": person.id },
     h("div", { className: "head" }, h("h2", {}, person.name + (isYou ? " (you)" : "")), h("span", { className: "quiet" }, roleNames[person.role])),
     status && h("p", { className: "quiet" }, status), problem,
     view.linkFor === person.id && linkPanel(view.link, person),
+    fresh?.id === person.id && childSetUp(person.name, fresh, async (values) => { await api("PATCH", path + "/rules", values); take(view); }),
+    person.role === "child" && canManage && childNewsLines(person.id).map((line) => h("p", {}, line)),
     canManage && h("div", { className: "row" },
+      onMac && person.role === "child" && h("button", { type: "button", className: "main", onclick: () => openChild(person) }, "Rules and questions"),
       person.status === "off" && button("Turn on access", change("PATCH", "", { access: true }), `${person.name} can sign in again.`),
-      person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
-      person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
-      canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other }), `${person.name} is now ${other === "admin" ? "an admin" : "a member"}.`),
+      onMac && person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
+      onMac && person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
+      onMac && canChangeRole && person.role === "child" && person.status !== "off" && sureButton("Make member", "End all rules?", problem, change("PATCH", "", { role: "member" }), `${person.name} is now a member, without a child’s rules.`),
+      onMac && canChangeRole && person.role === "member" && view.canInviteChildren && person.status !== "off" && sureButton("Make child account", "Close files, projects and schedules?", problem, change("PATCH", "", { role: "child" }), `${person.name} now has a child’s account. Choose a model in its rules.`),
+      canChangeRole && person.role !== "child" && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other }), `${person.name} is now ${other === "admin" ? "an admin" : "a member"}.`),
       person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false }), `${person.name} is signed out and can’t sign in.`),
       person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""), "Invitation cancelled.")));
 }
 
 function linkPanel(code, person) {
-  const link = h("input", { readOnly: true, value: `${location.origin}/#join=${code}`, onfocus: () => link.select() });
+  return copyPanel((person.status === "invited" ? "Invitation for " : "New password link for ") + person.name, `${location.origin}/#join=${code}`,
+    `It works once, for 3 days, and is shown only now. Anyone who has it can sign in as ${person.name}, so share it privately. Other devices can’t use it, so open it in a browser on this Mac.`);
+}
+
+/// A link that is shown once, with a button that copies it.
+function copyPanel(label, address, about) {
+  const link = h("input", { readOnly: true, value: address, onfocus: () => link.select() });
   const copy = h("button", { type: "button", className: "main", onclick: async () => {
     try { await navigator.clipboard.writeText(link.value); copy.textContent = "Copied"; } catch { link.focus(); copy.textContent = "Press ⌘C to copy"; }
   } }, "Copy link");
-  const here = ["127.0.0.1", "localhost"].includes(location.hostname);
-  return h("div", { className: "panel" }, h("label", {}, (person.status === "invited" ? "Invitation for " : "New password link for ") + person.name, link),
-    h("div", { className: "row" }, copy),
-    h("p", { className: "quiet" }, `It works once, for 3 days, and is shown only now. Anyone who has it can sign in as ${person.name}, so share it privately.`
-      + (here ? " Other devices can’t connect yet, so open it in a browser on this Mac." : "")));
+  return h("div", { className: "panel" }, h("label", {}, label, link), h("div", { className: "row" }, copy), h("p", { className: "quiet" }, about));
 }
 
-function inviteSection(canInviteAdmins, take) {
+// Devices
+
+/// Home keeps only the day a device was last used, by the world's clock.
+function lastUsed(date) {
+  const days = Math.floor(Date.now() / 864e5) - Math.floor(new Date(date) / 864e5);
+  return days <= 0 ? "Used today" : days === 1 ? "Last used yesterday" : "Last used " + new Date(date).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/// This person's own devices, or for admins everyone else's. Null where Home lets no other devices in, and for a child.
+async function deviceList(yours) {
+  if (state.account.role === "child") return null;
+  const read = () => api("GET", "/devices").catch((error) => { if (error.status === 404) return null; throw error; });
+  let devices = await read();
+  if (!devices) return null;
+  const node = h("div", {});
+  const row = ({ device, person, isThis }) => {
+    const problem = rowProblem();
+    return h("li", { "data-row": device.id }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, device.name), isThis && [" ", h("span", { className: "badge" }, "This device")],
+        h("small", {}, [!yours && person, lastUsed(device.lastUsed), "Added " + new Date(device.added).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })].filter(Boolean).join(" · "))),
+      sureButton("Remove", isThis ? "Remove and sign out here?" : `Remove ${device.name}?`, problem, async () => {
+        await api("DELETE", "/devices/" + device.id);
+        if (isThis) { session.end(); addDevice(); } else await look(true);
+      }, `${device.name} is signed out and can’t open this home any more.`)), problem);
+  };
+  const draw = () => {
+    const shown = devices.filter((each) => each.isYours === yours);
+    if (yours) node.replaceChildren(shown.length ? h("ul", { className: "files" }, shown.map(row)) : h("p", { className: "quiet" }, "You haven’t added another device."));
+    else node.replaceChildren(...shown.length ? [h("section", { className: "section" }, h("h2", {}, "Other people’s devices"), h("ul", { className: "files" }, shown.map(row)))] : []);
+  };
+  /// Draws the list again when it changed, but never under someone's hands. Says how many of them there are now.
+  const look = async (now) => {
+    const next = await read() ?? [];
+    if (JSON.stringify(next) !== JSON.stringify(devices) && (now || !node.contains(document.activeElement) && !node.querySelector("[data-asking], :disabled"))) { devices = next; draw(); }
+    return devices.length;
+  };
+  draw();
+  return { node, look };
+}
+
+/// A new device needs a link from the Mac once, so a password alone never opens Home from elsewhere.
+function deviceSection(devices) {
+  const problem = rowProblem(), link = h("div", {});
+  let before = null;
+  const make = h("button", { type: "button", onclick: () => run(make, problem, async () => {
+    const made = await api("POST", "/devices/code", {});
+    before = await devices.look();
+    link.replaceChildren(copyPanel("Link for a new device", made.link,
+      `Open it on the device before ${new Date(made.expires).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}, then enter your name and password there. It works once and is shown only now.`));
+    link.querySelector("input").focus();
+  }) }, "Make a link for a new device");
+  return {
+    node: h("section", { className: "section" }, h("h2", {}, "Your devices"),
+      h("p", { className: "quiet" }, "Phones, tablets and other computers that can open this home. Remove one that is lost, and it’s signed out at once. The Mac where Home runs isn’t listed."),
+      devices.node, onMac ? [problem, h("div", { className: "row actions" }, make), link] : h("p", { className: "quiet" }, "Devices are added on the Mac where Home runs.")),
+    /// The link is used up once the device is there.
+    async look() { const now = await devices.look(); if (before !== null && now > before) { before = null; link.replaceChildren(); } },
+  };
+}
+
+function inviteSection({ canInviteAdmins, canInviteChildren }, take) {
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const save = h("button", { type: "submit", className: "main" }, "Create invitation");
+  const about = h("p", { className: "quiet", hidden: true }, "A child can ask nothing until you choose a model in its rules. Hours, limits and topics start with careful values that you can change.");
+  const fit = () => { about.hidden = role.value !== "child"; };
+  const role = h("select", { name: "role", onchange: fit }, h("option", { value: "member" }, "Member"),
+    canInviteAdmins && h("option", { value: "admin" }, "Admin"), canInviteChildren && h("option", { value: "child" }, "Child"));
   const form = h("form", { className: "panel", onsubmit: (event) => {
     event.preventDefault();
     run(save, problem, async () => {
-      take(await api("POST", "/admin/people", Object.fromEntries(new FormData(form))));
+      const view = await api("POST", "/admin/people", Object.fromEntries(new FormData(form)));
+      // The questions about a new child come with its rules. Without them, they are asked on its own page.
+      const rules = role.value === "child" ? await api("GET", `/admin/people/${view.linkFor}/rules`).catch(() => null) : null;
+      await lookAfterChildren();
+      take(view, rules);
       form.reset();
+      fit();
       root.querySelector("main .panel input[readonly]")?.focus();
     });
   } }, field("Name they’ll sign in with", { name: "name", maxLength: 60, autocomplete: "off" }),
-  h("label", {}, "Role", h("select", { name: "role" }, h("option", { value: "member" }, "Member"), canInviteAdmins && h("option", { value: "admin" }, "Admin"))),
+  h("label", {}, "Role", role), about,
   problem, h("div", { className: "row" }, save));
   return h("section", { className: "section" }, h("h2", {}, "Invite someone"), form);
+}
+
+// A child's rules, for parents
+
+/// What a child's page and Home's reply to a worry offer besides a grown-up. A helpline starts off, and until a parent
+/// has answered, the choice stays open.
+function helpChoice({ rules: { help }, helplines }) {
+  const known = helplines.findIndex((line) => line.name === help.line?.name && line.contact === help.line?.contact), own = help.line && known < 0;
+  const name = h("input", { maxLength: 80, required: true, autocomplete: "off", value: own ? help.line.name : "" });
+  const contact = h("input", { maxLength: 80, required: true, autocomplete: "off", placeholder: "Such as: call 555-0100", value: own ? help.line.contact : "" });
+  const other = h("div", { className: "fields" }, h("label", {}, "Name of the helpline", name), h("label", {}, "How to reach it", contact));
+  const pick = h("select", { required: true, onchange: () => fit() }, !help.decided && h("option", { value: "", disabled: true }, "Choose one, or none"), h("option", { value: "none" }, "None"),
+    helplines.map((line, index) => h("option", { value: index }, `${line.name}: ${line.contact}`)), h("option", { value: "own" }, "Another one"));
+  const about = h("p", { className: "quiet" });
+  const emergency = h("input", { type: "checkbox", checked: help.emergency.shown, onchange: () => fit() });
+  const number = h("input", { type: "tel", maxLength: 20, required: true, autocomplete: "off", value: help.emergency.number, "aria-label": "Emergency number" });
+  // A field that is out of sight must not hold back the form.
+  const fit = () => {
+    other.hidden = name.disabled = contact.disabled = pick.value !== "own";
+    number.hidden = number.disabled = !emergency.checked;
+    about.textContent = ["", "none"].includes(pick.value) ? "Without one, the child’s page and Home’s replies name no helpline." : "It shows at the top of every page of the child, and in Home’s reply to a worry. "
+      + (pick.value === "own" ? "Try it yourself first, to be sure that it is right." : "It is for the United States.");
+  };
+  pick.value = own ? "own" : known >= 0 ? String(known) : help.decided ? "none" : "";
+  fit();
+  return { fields: h("div", { className: "fields" }, h("label", {}, "Helpline", pick), about, other,
+    h("label", { className: "check" }, emergency, h("span", {}, "Name the emergency number", h("small", {}, "On the child’s page with the rules, and in Home’s reply to a worry."))), number),
+  values: () => ({ helpline: pick.value === "none" ? {} : pick.value === "own" ? { name: name.value.trim(), contact: contact.value.trim() } : helplines[pick.value],
+    emergency: { shown: emergency.checked, number: number.value.trim() || help.emergency.number } }) };
+}
+
+/// What Home doesn't tell the parents, in the server's own words.
+const alertNote = (words) => h("p", { className: "warning" }, h("strong", {}, words.replace(/\. .*$/s, ".")), words.replace(/^[^.]*\./, ""));
+
+/// Asked once, when a child's account is new.
+function childSetUp(name, view, save) {
+  const problem = rowProblem(), choice = helpChoice(view), button = h("button", { type: "submit", className: "main" }, "Save");
+  const year = view.rules.born ? null : h("input", { type: "number", inputMode: "numeric", min: new Date().getFullYear() - 20, max: new Date().getFullYear(), placeholder: "Not needed" });
+  return h("form", { className: "panel", "aria-label": `Set up ${name}’s account`, onsubmit: (event) => {
+    event.preventDefault();
+    run(button, problem, () => save({ ...choice.values(), ...year?.value && { born: { year: Number(year.value) } } }), "Saved. You can change it later.");
+  } }, h("h3", {}, `Set up ${name}’s account`), year && h("label", {}, "Year of birth, to start with rules for the age", year),
+  h("p", {}, `Should ${name}’s page show a helpline?`), choice.fields, alertNote(view.alertNote), problem, h("div", { className: "row" }, button));
+}
+
+/// Reads what waits for the parents. A failure shows nothing new, because the next look comes soon.
+async function lookAfterChildren() {
+  if (!managesHome() || !onMac) return;
+  const children = await api("GET", "/admin/children").catch(() => null);
+  if (!children || !state.account) return;
+  state.children = children;
+  drawWaiting();
+}
+
+function drawWaiting() {
+  const button = document.querySelector("#people"), waiting = state.children.reduce((sum, { waiting, time }) => sum + waiting + (time.asked ? 1 : 0), 0);
+  button?.querySelector(".badge")?.remove();
+  if (waiting && managesHome()) button?.append(h("span", { className: "badge good" }, ` ${waiting} waiting`));
+}
+
+const childNewsLines = (id) => state.children.filter((child) => child.id === id).flatMap(({ time, waiting }) =>
+  [time.asked && "Asked for more time.", waiting > 0 && `${count(waiting, "question")} or alert${waiting === 1 ? "" : "s"} to look at.`, time.state === "paused" && "Paused."].filter(Boolean));
+
+const openChild = (person) => openPage("people", person.name, async () => {
+  const mine = opening, path = "/admin/people/" + person.id, name = person.name;
+  let view, questions;
+  const now = h("div", {}), asked = h("div", {}), rules = h("div", {});
+  const change = async (method, end, body, place) => takeRules(await api(method, path + end, body), place);
+  const save = (values, place) => change("PATCH", "/rules", values, place);
+  const drawNow = () => now.replaceChildren(...childNow(name, view, save, (minutes) => change("PUT", "/more-time", minutes === undefined ? {} : { minutes })));
+  const drawAsked = () => asked.replaceChildren(...childQuestions(name, questions, async (id, decision) => {
+    questions = await api("PUT", `${path}/questions/${id}`, { decision });
+    drawAsked();
+    lookAfterChildren();
+    // The topics may have changed with it.
+    if (decision === "always") takeRules(await api("GET", path + "/rules"));
+  }));
+  /// The settings are drawn again only after a change, so nothing under someone's hands goes away. The keyboard goes on
+  /// from `place`.
+  function takeRules(next, place) {
+    view = next;
+    drawNow();
+    const open = [...rules.querySelectorAll("details[open]")].map((part) => part.id);
+    rules.replaceChildren(...childSettings(name, view, save, takeProvider));
+    for (const part of rules.querySelectorAll("details")) part.open = open.includes(part.id);
+    if (place) rules.querySelector(place)?.focus({ preventScroll: true });
+    lookAfterChildren();
+  }
+  const takeProvider = async () => takeRules(await api("GET", path + "/rules"), "#rule-models summary");
+  [view, questions] = await Promise.all([api("GET", path + "/rules"), api("GET", path + "/questions")]);
+  takeRules(view);
+  drawAsked();
+  refreshPage = async (turn) => {
+    const busy = () => mine !== turn || turn !== opening || main.querySelector("[data-asking], button:disabled");
+    if (busy()) return;
+    const before = [view, questions], next = await Promise.all([api("GET", path + "/rules"), api("GET", path + "/questions")]);
+    if (busy() || view !== before[0] || questions !== before[1]) return;
+    if (JSON.stringify(next[0].time) !== JSON.stringify(view.time)) { view = { ...view, time: next[0].time }; drawNow(); }
+    if (JSON.stringify(next[1]) !== JSON.stringify(questions)) { questions = next[1]; drawAsked(); }
+  };
+  return [h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people")), now, asked, rules];
+});
+
+/// Today: how much was used, a wish for more time, and the pause.
+function childNow(name, { time, rules }, save, give) {
+  const problem = rowProblem();
+  const act = (label, action, done, className) => { const button = h("button", { type: "button", className, onclick: () => run(button, problem, action, done) }, label); return button; };
+  const minutes = [[15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]].map(([minutes, label]) => act("Give " + label, () => give(minutes), `${name} has ${label} from now.`));
+  const words = { open: time.extraUntil ? `Extra time until ${clock(time.extraUntil)}.` : "Can ask questions now.", closed: "Outside the hours" + (time.opens ? `, until ${whenNext(time.opens).replace(/^at /, "")}.` : "."),
+    used: "Today’s limit is used up.", paused: "Paused. No question is answered until you end it." }[time.state];
+  return [h("section", { className: "section" }, h("h2", {}, "Today"),
+    h("p", { role: "status" }, `${words} ${count(time.used.messages, "question")} and ${time.used.minutes ? "about " + count(time.used.minutes, "minute") : "less than a minute"} today.`), problem,
+    time.asked && time.state !== "paused" ? h("div", { className: "panel" }, h("p", {}, `${name} asked for more time at ${clock(time.asked)}.`), h("div", { className: "row" }, ...minutes, act("Not now", () => give(), `${name} can ask again in half an hour.`)))
+      : time.state !== "paused" && h("details", {}, h("summary", {}, "Give more time"), h("div", { className: "row actions" }, ...minutes, time.extraUntil && act("End the extra time", () => give(), "The extra time is over."))),
+    h("div", { className: "row actions" }, rules.paused ? act("End the pause", () => save({ paused: false }), `${name} can go on, within the rules.`, "main")
+      : act("Pause now", () => save({ paused: true }), `Paused. Replies to ${name} have stopped.`)))];
+}
+
+/// Questions that Home kept for a parent, and alerts. The ones nobody has looked at come first.
+function childQuestions(name, questions, decide) {
+  const waiting = questions.filter(({ state }) => state === "waiting"), earlier = questions.filter(({ state }) => state !== "waiting");
+  const row = (item) => {
+    const problem = rowProblem();
+    const act = (label, decision, done) => { const button = h("button", { type: "button", onclick: () => run(button, problem, () => decide(item.id, decision), done) }, label); return button; };
+    const answer = { waiting: "", allowed: "You said yes. It hasn’t been asked again yet.", used: "You said yes, and it was asked again.", kept: "You kept it for a talk.", seen: "" }[item.state];
+    // Alerts about self-harm and hints to check in come without the question, and there is no more to them than their words.
+    const alert = ["alert", "selfHarm"].includes(item.kind) && h("strong", {}, "Alert: ");
+    return h("li", {}, h("p", {}, alert, item.question ? `“${item.question}”` : item.why), h("small", {}, moment(item.at)), item.question && h("p", { className: "quiet" }, item.why), answer && h("p", {}, answer), problem,
+      h("div", { className: "row" }, item.kind !== "held" ? item.state === "waiting" && act("I’ve read it", "seen", "Marked as read.")
+        : item.state !== "used" && [item.state !== "allowed" && act("Allow it once", "once", `${name} can ask it again now.`),
+          item.state !== "allowed" && act(`Always allow: ${item.topics.join(", ")}`, "always", "Questions like this are answered with care from now on."),
+          item.state !== "kept" && act("Keep it for a talk", "keep", "It stays unanswered.")]));
+  };
+  return [h("section", { className: "section" }, h("h2", {}, "Questions and alerts"),
+    h("p", { className: "quiet" }, "You see them only here, when you open Home. It doesn’t send a message to your phone."),
+    waiting.length ? h("ul", { className: "files" }, waiting.map(row)) : h("p", {}, "Nothing is waiting for you."),
+    earlier.length > 0 && h("details", {}, h("summary", {}, `Earlier (${earlier.length})`), h("ul", { className: "files" }, earlier.map(row))))];
+}
+
+const levels = [["open", "Answer it"], ["careful", "Answer with care"], ["parent", "Ask a parent first"]];
+const voices = [["simple", "Easy words, for a young child"], ["older", "Clear words, for a child who reads well"], ["teen", "Plain words, for a teenager"]];
+const options = (list, value) => list.map(([name, label]) => h("option", { value: name, selected: name === value }, label));
+const asTime = (minutes) => `${String(Math.floor(minutes / 60) % 24).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+const asMinutes = (text) => { const [hours, minutes] = text.split(":").map(Number); return hours * 60 + minutes; };
+const spanWords = (span) => span ? `${clockTime({ hour: Math.floor(span.from / 60), minute: span.from % 60 })} to ${span.to === 1440 ? "midnight" : clockTime({ hour: Math.floor(span.to / 60), minute: span.to % 60 })}` : "no time";
+
+/// Every rule, in groups that open. Help and alerts stay open, because a parent has to see what Home doesn't do.
+function childSettings(name, view, save, takeProvider) {
+  const { rules, age, presets, suggested, providers, topicTitles } = view;
+  /// A group with one button for all of it.
+  const group = (id, title, now, fields, values, extra) => {
+    const problem = rowProblem(), button = h("button", { type: "submit", className: "main" }, "Save");
+    return h("details", { id: "rule-" + id, className: "rule" }, h("summary", {}, title, h("small", {}, now)),
+      // Safari can take a cleared time for a wrong one and then not send the form, without a word. `values` checks the times.
+      h("form", { noValidate: id === "time", onsubmit: (event) => { event.preventDefault(); run(button, problem, async () => save(values(), `#rule-${id} summary`), "Saved."); } }, fields.flat(), problem, h("div", { className: "row" }, button, extra)));
+  };
+  /// A single yes or no, saved at once. It goes back when that fails.
+  const choice = (key, label, about) => {
+    const problem = rowProblem();
+    const box = h("input", { type: "checkbox", checked: rules[key], "data-rule": key, onchange: async () => {
+      box.disabled = true;
+      problem.hidden = true;
+      try { await save({ [key]: box.checked }, `[data-rule=${key}]`); tell("Saved."); } catch (error) { box.checked = !box.checked; problem.textContent = error.message; problem.hidden = false; box.disabled = false; box.focus(); }
+    } });
+    return h("div", {}, h("label", { className: "check" }, box, h("span", {}, label, about && h("small", {}, about))), problem);
+  };
+  const presetName = (preset) => presets.find((other) => other.name === preset)?.ages.toLowerCase();
+
+  // Help
+  const line = helpChoice(view), lineProblem = rowProblem(), lineSave = h("button", { type: "submit" }, "Save help");
+  // Until a parent has answered, the question comes first and alone.
+  const help = !rules.help.decided ? h("section", { id: "rule-help", className: "section" }, childSetUp(name, view, (values) => save(values, "#rule-help select")))
+    : h("section", { id: "rule-help", className: "section" }, h("h2", {}, "Help and alerts"),
+      choice("alerts", `Alert the parents when ${name} seems very sad, scared or in danger`, "The AI guesses this from the question, so it can miss something or be wrong. Nothing is checked outside the hours or during a pause."), alertNote(view.alertNote),
+      h("form", { onsubmit: (event) => { event.preventDefault(); run(lineSave, lineProblem, () => save(line.values(), "#rule-help select"), "Saved."); } }, line.fields, lineProblem, h("div", { className: "row" }, lineSave)));
+
+  // Age
+  const born = rules.born ?? {}, thisYear = new Date().getFullYear();
+  const year = h("input", { type: "number", inputMode: "numeric", min: thisYear - 20, max: thisYear, value: born.year ?? "" });
+  const month = h("select", {}, options([["", "Not given"], ...Array.from({ length: 12 }, (_, index) => [String(index + 1), new Date(2023, index, 1).toLocaleDateString(undefined, { month: "long" })])], String(born.month ?? "")));
+  const day = h("input", { type: "number", inputMode: "numeric", min: 1, max: 31, value: born.day ?? "" });
+  const preset = h("select", {}, h("option", { value: "" }, "Choose an age"), presets.map((other) => h("option", { value: other.name }, other.ages)));
+  const presetProblem = rowProblem(), presetSave = h("button", { type: "submit" }, "Use these rules");
+  const number = (input) => input.value === "" ? undefined : Number(input.value);
+  const suggestion = suggested && (() => {
+    const problem = rowProblem(), use = h("button", { type: "button", className: "main", onclick: () => run(use, problem, () => save({ preset: suggested }), "The rules for this age are in place.") }, "Use them");
+    const keep = h("button", { type: "button", onclick: () => run(keep, problem, () => save({ keptFrom: suggested }), "Nothing changed.") }, "Keep the rules as they are");
+    return h("div", { className: "panel" }, h("p", {}, `${name} is ${age} now. Home has starting rules for ages ${presetName(suggested)}: hours, limits, topics and words. They would replace the ones you have.`), problem, h("div", { className: "row" }, use, keep));
+  })();
+
+  // Hours and limits
+  const days = rules.hours.days, same = h("input", { type: "checkbox", checked: days.every((span) => JSON.stringify(span) === JSON.stringify(days[0])), onchange: () => fitDays() });
+  const spans = days.map((span, index) => {
+    const from = h("input", { type: "time", value: span ? asTime(span.from) : "", "aria-label": `${weekdays[index]} from` }), to = h("input", { type: "time", value: span ? asTime(span.to) : "", "aria-label": `${weekdays[index]} to` });
+    const label = h("span", {}, weekdays[index]);
+    return { from, to, row: h("div", { className: "span", role: "group", "aria-label": weekdays[index] }, label, from, h("span", {}, "to"), to), label, day: weekdays[index] };
+  });
+  const fitDays = () => spans.forEach(({ row, label, from, to, day }, index) => {
+    row.hidden = same.checked && index > 0;
+    const title = same.checked && index === 0 ? "Every day" : day;
+    label.textContent = title;
+    row.setAttribute("aria-label", title);
+    from.setAttribute("aria-label", title + " from");
+    to.setAttribute("aria-label", title + " to");
+  });
+  fitDays();
+  const readDays = () => {
+    const read = spans.map(({ from, to, day }, index) => {
+      if (same.checked && index > 0) return null;
+      const half = from.validity.badInput || to.validity.badInput;
+      if (!from.value && !to.value && !half) return null;
+      if (!from.value || !to.value) throw new Error(`Enter both times for ${same.checked ? "every day" : day}, or leave both empty for no time.`);
+      const span = { from: asMinutes(from.value), to: asMinutes(to.value) || 1440 };
+      if (span.from >= span.to) throw new Error(`The end has to be after the start${same.checked ? "" : " on " + day}. Use 12:00 AM for the end of the day.`);
+      return span;
+    });
+    return same.checked ? Array(7).fill(read[0]) : read;
+  };
+  const most = (key, max) => h("input", { type: "number", inputMode: "numeric", min: 0, max, value: rules.daily[key] ?? "", placeholder: "No limit" });
+  const messages = most("messages", 10000), minutes = most("minutes", 1440);
+  const limit = (input, name) => {
+    if (!input.checkValidity()) throw new Error(`${name} has to be a whole number from 0 to ${Number(input.max).toLocaleString()}, or empty for no limit.`);
+    return number(input);
+  };
+  const hoursNow = same.checked ? spanWords(days[0]) : "different each day";
+  const limitsNow = [rules.daily.messages !== undefined && count(rules.daily.messages, "question"), rules.daily.minutes !== undefined && count(rules.daily.minutes, "minute")].filter(Boolean).join(" and ");
+
+  // Topics
+  const topics = Object.keys(topicTitles).map((topic) => [topic, h("select", {}, options(levels, rules.topics[topic]))]);
+  const voice = h("select", {}, options(voices, rules.voice));
+  const askFirst = topics.filter(([topic]) => rules.topics[topic] === "parent").length;
+
+  // Models
+  const chosen = (provider, model) => rules.models.some((other) => other.provider === provider && other.model === model);
+  const boxes = providers.flatMap((provider) => provider.models.map((model) => ({ provider, model, box: h("input", { type: "checkbox", checked: chosen(provider.id, model.id) }) })));
+  const usable = boxes.filter(({ provider, model, box }) => box.checked && provider.confirmed && (rules.internet || !model.searchesWeb));
+
+  return [help, h("section", { className: "section" }, h("h2", {}, "Rules"), h("p", { className: "quiet" }, "A change counts from the next question. The owner and every admin can change them."), suggestion,
+    group("models", "Models", usable.length ? usable.map(({ model }) => friendly(model.id, model.label)).join(", ") : "None. No question can be asked yet",
+      [providers.length ? providers.map((provider) => providerForChildren(provider, boxes.filter((entry) => entry.provider === provider), rules.internet, takeProvider)) : h("p", {}, "No provider is set up yet. Add one in Providers and models.")],
+      () => ({ models: boxes.filter(({ box }) => box.checked).map(({ provider, model }) => ({ provider: provider.id, model: model.id })) })),
+    group("time", "Hours and limits", `${hoursNow}${limitsNow ? " · " + limitsNow + " a day" : " · no daily limit"}`, [
+      h("label", { className: "check" }, same, "The same hours every day"), h("div", { className: "spans" }, spans.map(({ row }) => row)),
+      h("p", { className: "quiet" }, `Leave both times empty for no time. The clock is ${rules.hours.zone ? "that of " + rules.hours.zone : "the Mac’s"}.`),
+      h("label", {}, "Questions a day", messages), h("label", {}, "Minutes a day", minutes), h("p", { className: "quiet" }, "Minutes are an estimate. Each question counts as five, and questions close together share them.")],
+    () => ({ hours: { days: readDays(), zone: rules.hours.zone }, daily: { messages: limit(messages, "Questions a day"), minutes: limit(minutes, "Minutes a day") } })),
+    group("topics", "Topics and words", `${askFirst ? count(askFirst, "topic") + " for a parent first" : "every topic is answered"}`, [
+      h("p", { className: "quiet" }, `Home asks the AI what each question is about, before anything is answered. It can be wrong. ${name} isn’t told these settings.`),
+      topics.map(([topic, select]) => h("label", {}, topicTitles[topic], select)), h("label", {}, "How the AI talks", voice)],
+    () => ({ topics: Object.fromEntries(topics.filter(([topic, select]) => select.value !== rules.topics[topic]).map(([topic, select]) => [topic, select.value])), voice: voice.value })),
+    h("details", { id: "rule-age", className: "rule" }, h("summary", {}, "Age", h("small", {}, age === undefined ? "not given" : count(age, "year"))),
+      ageForm(), h("form", { onsubmit: (event) => { event.preventDefault(); run(presetSave, presetProblem, async () => { if (!preset.value) throw new Error("Choose an age first."); await save({ preset: preset.value }, "#rule-age summary"); }, "The rules for this age are in place."); } },
+        h("label", {}, "Start again with the rules for an age", preset), h("p", { className: "quiet" }, "This replaces the hours, limits, topics and words. Models, alerts and the rest stay." + (rules.preset ? ` The last ones used were for ages ${presetName(rules.preset)}.` : "")), presetProblem, h("div", { className: "row" }, presetSave))),
+    h("details", { id: "rule-more", className: "rule" }, h("summary", {}, "Internet and deleting chats", h("small", {}, [rules.internet ? "internet on" : "internet off", rules.deletesChats ? "can delete chats" : "can’t delete chats"].join(" · "))),
+      choice("internet", "Allow AIs that look things up on the internet", "Home gives no AI a search of its own. Some AIs search by themselves, and only their names show it."),
+      choice("deletesChats", `${name} can delete chats`, "A deleted chat is gone for you as well.")))];
+
+  function ageForm() {
+    const problem = rowProblem(), button = h("button", { type: "submit", className: "main" }, "Save birthday");
+    return h("form", { onsubmit: (event) => { event.preventDefault(); run(button, problem, () => save({ born: { year: number(year), month: number(month), day: number(day) } }, "#rule-age summary"), year.value ? "Birthday saved." : "Birthday removed."); } },
+      h("div", { className: "birth" }, h("label", {}, "Year of birth", year), h("label", {}, "Month", month), h("label", {}, "Day", day)),
+      h("p", { className: "quiet" }, `The year is enough. It stays in this home. ${name} doesn’t see it, and no AI gets it.`), problem, h("div", { className: "row" }, button));
+  }
+}
+
+/// The note on a provider's terms, a parent's yes to it, and which of its models the child gets.
+function providerForChildren(provider, boxes, internet, take) {
+  const { terms, confirmed } = provider, problem = rowProblem();
+  const yes = h("button", { type: "button", onclick: () => run(yes, problem, async () => { await api("PUT", `/admin/providers/${provider.id}/children`, { fingerprint: provider.fingerprint }); await take(); }, `${provider.name} is allowed for children.`) }, `Allow ${provider.name} for children`);
+  return h("fieldset", { className: "provider" }, h("legend", {}, provider.name),
+    h("p", { className: terms.advice === "against" ? "bad" : "" }, terms.says),
+    h("p", { className: "quiet" }, terms.link && [webLink(terms.link, "Read the terms"), ". "], terms.checked && `Last read on ${new Date(terms.checked + "T12:00").toLocaleDateString(undefined, { dateStyle: "long" })}. `,
+      confirmed ? `${confirmed.by} allowed it for all children on ${new Date(confirmed.at).toLocaleDateString(undefined, { dateStyle: "long" })}.` : "No child can use it until a parent allows it. That counts for every child in this home."),
+    problem, h("div", { className: "row" }, confirmed ? sureButton("Stop it for children", "Stop it for every child?", problem, async () => { await api("DELETE", `/admin/providers/${provider.id}/children`); await take(); }, `No child can use ${provider.name} now.`) : yes),
+    confirmed && (boxes.length ? h("ul", { className: "models" }, boxes.map(({ model, box }) => h("li", {}, h("label", {}, box, h("span", {}, friendly(model.id, model.label),
+      model.searchesWeb && h("small", {}, internet ? "Searches the internet by itself" : "Searches the internet by itself, so it needs that turned on"))))))
+      : h("p", {}, "None of its models is turned on in this home.")));
 }
 
 // Usage
@@ -3064,7 +3667,7 @@ const openUsage = () => openPage("usage", "Usage and activity", async () => {
     people, prices, h("section", { className: "section" }, h("h2", {}, "Activity"),
       h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
         h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })))))),
-    state.account.role === "owner" && h("section", { className: "section" }, h("h2", {}, "Something not working?"),
+    onMac && state.account.role === "owner" && h("section", { className: "section" }, h("h2", {}, "Something not working?"),
       h("p", { className: "quiet" }, "A health report says how this home is doing, without anything private. You read it first, and then you can save it for someone who helps you."),
       h("div", { className: "row" }, h("button", { type: "button", onclick: () => openHealth() }, "Make a health report")))].filter(Boolean);
 });
@@ -3507,6 +4110,8 @@ function importResult({ parts, unmatched, instructions }, waiting) {
 }
 
 const openYou = () => openPage("you", "Your account", async () => {
+  const mine = opening, list = await deviceList(true), devices = list && deviceSection(list);
+  refreshPage = async (turn) => { if (mine === turn && turn === opening) await devices?.look(); };
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const done = h("span", { className: "quiet", role: "status" });
   const save = h("button", { type: "submit", className: "main" }, "Change password");
@@ -3530,13 +4135,104 @@ const openYou = () => openPage("you", "Your account", async () => {
   }) }, "Sign out other browsers");
   const { version } = await api("GET", "/state");
   return [h("section", { className: "section" }, h("h2", {}, state.account.name), h("p", { className: "quiet" }, roleNames[state.account.role]), form),
+    state.account.role === "owner" && accessSection(await accessSettings()),
     h("section", { className: "section" }, h("h2", {}, "This month"), meter(await api("GET", "/usage")).filter(Boolean),
-      h("p", { className: "quiet" }, "Admins can see how much you use and when you sign in. They have no page that shows what you write.")),
-    h("section", { className: "section" }, trouble, h("div", { className: "row" }, others, ended)),
-    state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
-    state.account.role === "admin" && takeOverSection(),
+      h("p", { className: "quiet" }, isChild() ? ["Your parents can read your chats, and see how much you use and when you sign in. ", h("button", { type: "button", className: "link", onclick: openRules }, "More about that")]
+        : "Admins can see how much you use and when you sign in. They have no page that shows what you write.")),
+    devices?.node,
+    h("section", { className: "section" }, devices && h("p", { className: "quiet" }, "Signing out other browsers includes your other devices. They stay in the list and can sign in again."),
+      trouble, h("div", { className: "row" }, others, ended)),
+    // The printed code works only on the Mac.
+    onMac && state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
+    onMac && state.account.role === "admin" && takeOverSection(),
     version && h("p", { className: "quiet" }, `${homeName} ${version}`)].filter(Boolean);
 });
+
+/// How the owner lets other devices in. Null where Home has no such setting, and on another device, where it can't be changed.
+const accessSettings = async () => !onMac ? null : api("GET", "/admin/access").catch((error) => { if ([403, 404].includes(error.status)) return null; throw error; });
+
+const accessSection = (access) => access && h("section", { className: "section" }, h("h2", {}, "Access from other devices"),
+  h("p", { className: "quiet" }, access.on ? `On, at ${access.address}.` : "Off. Only this Mac can open this home."),
+  h("div", { className: "row" }, h("button", { type: "button", onclick: () => openAccess() }, access.on ? "Change access" : "Set up access")));
+
+const openAccess = () => openPage("you", "Access from other devices", async () => {
+  const mine = opening;
+  let access = await accessSettings();
+  if (!access) throw new Error("Access from other devices can’t be changed here.");
+  const now = h("section", { className: "section" }), network = h("section", { className: "section" });
+  const take = (next) => {
+    access = next;
+    draw();
+    now.querySelector("h2").focus();
+  };
+  const draw = () => {
+    now.replaceChildren(...accessNow(access, take));
+    network.replaceChildren(h("h2", {}, access.on ? "Use another network or address" : "Network"), networkForm(access, take));
+  };
+  draw();
+  refreshPage = async (turn) => {
+    // Never under someone's hands.
+    const busy = () => mine !== turn || turn !== opening || network.contains(document.activeElement) || main.querySelector(".column :is([data-asking], .panel, :disabled)");
+    if (busy()) return;
+    const next = await accessSettings();
+    if (!busy() && next && JSON.stringify(next) !== JSON.stringify(access)) { access = next; draw(); }
+  };
+  return [h("p", { className: "quiet" }, "Phones and other computers in a private network of yours can open this home. Home itself still answers only this Mac. The network’s own program on this Mac passes them on, and you set that up there."), now, network];
+});
+
+function accessNow({ on, network, address, networks }, take) {
+  if (!on) return [h("h2", { tabIndex: -1 }, "Access is off"), h("p", {}, "Only this Mac can open this home.")];
+  const problem = rowProblem();
+  return [h("h2", { tabIndex: -1 }, "Access is on"),
+    h("p", {}, `Home answers devices that come through ${networks.find(({ id }) => id === network)?.name ?? "the network"} at `, h("strong", { className: "address" }, address), "."),
+    h("p", { className: "quiet" }, "Home can’t tell whether the network works, or whether it is private. Try the address on another device."),
+    h("p", {}, "Turning it off signs out every other device at once and stops the replies they started. They stay in the list and can sign in again when it’s back on. This Mac goes on as before."), problem,
+    h("div", { className: "row" }, sureButton("Turn access off", "Sign out every other device?", problem, async () => take(await api("PUT", "/admin/access", { on: false })), "Access is off. Only this Mac can open this home."))];
+}
+
+/// The address as the server saves it, or null when it can't be one. The server checks it again.
+function homeAddress(text) {
+  try {
+    const { protocol, origin, username, password, pathname, search, hash } = new URL(text.trim());
+    return protocol === "https:" && pathname === "/" && !(username || password || search || hash) ? origin : null;
+  } catch { return null; }
+}
+
+/// Nothing changes before the owner has read what ends and said yes to that.
+function networkForm(access, take) {
+  const problem = rowProblem(), question = h("div", {});
+  const address = field("Address", { name: "address", inputMode: "url", autocomplete: "off", autocapitalize: "none", spellcheck: false, maxLength: 300, value: access.address, placeholder: "https://home.example.ts.net" });
+  const next = h("button", { type: "submit" }, access.on ? "Switch…" : "Turn access on…");
+  const form = h("form", { oninput: () => question.replaceChildren(), onsubmit: (event) => {
+    event.preventDefault();
+    run(next, problem, async () => {
+      const chosen = access.networks.find(({ id }) => id === new FormData(form).get("network")), wanted = homeAddress(address.lastChild.value);
+      if (!wanted) throw new Error("Enter the full address, such as https://home.example.ts.net, with nothing after it.");
+      const moved = chosen.id !== access.network || wanted !== access.address;
+      if (access.on && !moved) throw new Error("Home uses this network and address already.");
+      const devices = await api("GET", "/devices");
+      question.replaceChildren(ask(chosen, wanted, moved && access.address !== "", devices.length));
+      question.querySelector("h3").focus();
+    });
+  } }, h("fieldset", {}, h("legend", {}, "How other devices reach this Mac"), access.networks.map(({ id, name, note }) =>
+    h("label", { className: "check network" }, h("input", { type: "radio", name: "network", value: id, checked: id === access.network }), h("span", {}, name, h("small", {}, note))))),
+  address, problem, h("div", { className: "row" }, next));
+
+  const ask = (chosen, wanted, moved, devices) => {
+    const trouble = rowProblem();
+    const yes = h("button", { type: "button", className: "main", onclick: () => run(yes, trouble, async () => take(await api("PUT", "/admin/access", { on: true, network: chosen.id, address: wanted })),
+      access.on ? "Home uses the new address now." : "Access is on.") }, access.on ? "Switch now" : "Turn access on");
+    const leave = () => { question.replaceChildren(); next.focus(); };
+    return h("div", { className: "panel", role: "group", "aria-label": yes.textContent, onkeydown: (event) => { if (event.key === "Escape") leave(); } },
+      h("h3", { tabIndex: -1 }, access.on ? "Switch to this address?" : "Let other devices in?"),
+      h("p", {}, `${chosen.name}, at `, h("strong", { className: "address" }, wanted)),
+      h("ul", {}, h("li", {}, "Any device that reaches this address can see that a home is here. To open it, a new device needs a link from this Mac and the password of the person who uses it."),
+        devices > 0 && h("li", {}, `${count(devices, "device")} added before ` + (!moved ? "can sign in again." : devices === 1 ? "is removed and needs a new link." : "are removed and need a new link.")),
+        access.on && h("li", {}, "Everyone on another device is signed out at once, and the replies they started stop.")),
+      trouble, h("div", { className: "row" }, yes, h("button", { type: "button", onclick: leave }, "Cancel")));
+  };
+  return h("div", {}, form, question);
+}
 
 /// The printed code lets an admin take over when the owner can't be reached.
 function recoverySection(exists) {
@@ -3575,24 +4271,44 @@ function takeOverSection() {
 // Start
 
 setInterval(lookAgain, 10_000);
+setInterval(comeBack, 10_000);
 addEventListener("focus", lookAgain);
 document.addEventListener("visibilitychange", lookAgain);
+for (const event of ["online", "focus"]) addEventListener(event, comeBack);
+document.addEventListener("visibilitychange", comeBack);
+addEventListener("online", lookAgain);
+// A browser can bring back a page as it was, also after its session ended.
+addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
 
 // Another tab signed in or out.
 // A link pasted into an open tab changes only the part after "#".
-addEventListener("hashchange", () => { if (linkCode()) location.reload(); });
+addEventListener("hashchange", () => { if (linkCode() || codeInLink("device")) location.reload(); });
 addEventListener("storage", (event) => { if (event.key === "session" || event.key === null) location.reload(); });
 
-if (localStorage.getItem("signingOut") !== null) await finishLeaving();
-else try {
-  const { needsSetup, account } = await api("GET", "/state");
-  if (account) state.account = account; else session.end();
-  if (needsSetup) setUp(new URLSearchParams(location.hash.slice(1)).get("setup"));
-  else if (linkCode()) await join(linkCode());
-  else {
-    if (location.hash) history.replaceState(null, "", "/");
-    if (account) await openHome(); else signIn();
+let starts = 0;
+async function start() {
+  away = false;
+  // Only the newest try counts. The answer to an earlier one would end what it began.
+  const turn = ++starts;
+  try {
+    const { needsSetup, needsDevice, account } = await api("GET", "/state");
+    if (turn !== starts) return;
+    if (account) state.account = account; else session.end();
+    if (needsDevice) addDevice();
+    else if (needsSetup) setUp(codeInLink("setup"));
+    else if (linkCode()) await join(linkCode());
+    else {
+      if (location.hash) history.replaceState(null, "", "/");
+      if (account) await openHome(); else signIn();
+    }
+  } catch (error) {
+    if (turn !== starts) return;
+    away = true;
+    if (error.status === 403 && !onMac) { session.end(); accessClosed(); return; }
+    // After another try the page stays, so the keyboard does too.
+    if (root.querySelector(".gate .trouble")) tell(`Still can’t open ${homeName}.`);
+    else plainPage("Can’t open " + homeName, trouble(error, start));
   }
-} catch (error) {
-  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Can’t open " + homeName), trouble(error, () => location.reload()))));
 }
+
+if (localStorage.getItem("signingOut") !== null) await finishLeaving(); else await start();

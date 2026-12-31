@@ -536,7 +536,28 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 `GET /api/state` adds `needsDevice: true` on a device that isn't enrolled. All of these answer 404 where the prototype is off, after the check of who asks.
 
-**Not part of it:** a page ([#44](https://github.com/rVerma638/localGPT/issues/44)), joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
+### On the page
+
+**Added for [#44](https://github.com/rVerma638/localGPT/issues/44), on a branch.** Shown only where `GET /api/devices` answers, so in neither app today.
+
+- **Your account lists a person's own devices** with name, day of last use and when each was added. An admin sees everyone else's under People. Either can remove one.
+- **Signing out and removing are different.** A device that signs out, or is signed out from the Mac, stays in the list and needs only the password. A removed one needs a new link from the Mac.
+- **A removed device clears itself** when its reply stops, at its next request, or within ten seconds. It then forgets its secret. The same happens when access is turned off, but the device keeps its secret, because Home keeps the device.
+- **What works only on the Mac isn't offered elsewhere:** links for devices, invitations and new passwords, the recovery code and Backup.
+- **Newer parts aren't offered elsewhere either, because the server answers them only on the Mac:** projects, templates, memory, scheduled questions, news of results, and renaming or removing a folder. A search there says how many more chats are in projects. To offer one of them, add its addresses to `DeviceAccess.reachable` and take out its check of `onMac` in `app.js`.
+- **A child's account shows no devices,** because children can't have any.
+
+### On a phone's home screen
+
+**Added for [#46](https://github.com/rVerma638/localGPT/issues/46), on a branch.**
+
+- **Home can be put on the home screen** and opens there without the browser around it. The page names a manifest and icons, which any device can load. They hold nothing about the home.
+- **Nothing is kept for use without a connection.** There is no service worker and no cache, and every answer says `no-store`. Opened offline, a phone shows its own message instead of Home. A small offline page would look better, but it would be the first thing Home leaves in a browser's cache, so it needs a reason.
+- **The app and Safari are two devices.** On an iPhone the app has storage of its own, and a link from the Mac opens in Safari. So the page also takes a pasted link, and Safari says to add Home to the home screen first.
+- **Home comes back by itself.** If it couldn't be reached when it opened, the page tries again when the connection returns, when someone comes back to it and every ten seconds. Nothing is sent again.
+- **What is on the screen stays there** while a phone has no connection. A removed device clears itself once it reaches Home again.
+
+**Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
 
 ## ADR 031 · Private access from other devices
 

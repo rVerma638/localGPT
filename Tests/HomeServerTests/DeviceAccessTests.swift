@@ -216,6 +216,11 @@ final class DeviceAccessTests: HomeTestCase {
         ])
         try await withAccess { owner, server, _, provider in
             let phone = try await self.device(owner, server), stranger = Remote(server)
+            // A phone asks for these by itself, without the device's secret.
+            for path in ["/", "/app.js", "/style.css", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png"] {
+                let answer = try await stranger.send(.get, path)
+                XCTAssertEqual(answer.status, 200, path)
+            }
             for route in AccessTests.routes {
                 let form = route.method == .get || route.method == .delete ? nil : route.form
                 // The real provider, so a change that got through would show.

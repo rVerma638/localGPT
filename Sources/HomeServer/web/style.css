@@ -60,7 +60,8 @@ form { display: grid; gap: 16px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 /* Setup and sign-in */
-.gate { min-height: 100%; overflow-wrap: anywhere; display: grid; place-items: center; padding: 24px 16px; background: var(--side); }
+.gate { min-height: 100%; overflow-wrap: anywhere; display: grid; place-items: center; background: var(--side);
+  padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 .gate > div { width: min(420px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
 /* Stage, the app for trying new versions, never looks like the household's real Home. */
 .stage::before { content: ""; position: fixed; z-index: 4; inset: 0 0 auto; height: 4px; background: #c2570c; pointer-events: none; }
@@ -172,6 +173,31 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .compose select { border: 0; min-height: 40px; width: auto; max-width: 70%; background-color: transparent; font-size: 14px; color: var(--quiet); }
 .compose .bad { margin: 0 8px 8px; font-size: 14px; }
 
+/* A child's account */
+.helpline { flex: none; padding: 8px 20px; background: var(--side); border-bottom: 1px solid var(--line); font-size: 14px; }
+.helpline a { font-weight: 600; white-space: nowrap; }
+.section .lines + p { margin-top: 12px; }
+.limits p { margin: 0 8px 10px; }
+.limits button { margin: 0 8px 10px; }
+.limits .panel { margin: 0 0 10px; }
+.limits .panel > *, .limits .panel button { margin: 0; }
+
+/* A child's rules, for parents */
+.warning { padding: 10px 14px; border-left: 3px solid var(--bad); background: var(--side); }
+.rule { border-top: 1px solid var(--line); }
+.rule > summary { padding: 12px 0; font-weight: 600; }
+.rule > summary small { display: block; color: var(--quiet); font-weight: 400; font-size: 14px; }
+.rule > :not(summary) { margin-bottom: 18px; }
+.check small { display: block; color: var(--quiet); font-size: 14px; }
+.spans { display: grid; gap: 8px; }
+.span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.span > :first-child { flex: 1 1 100%; }
+.span > input:not([type=checkbox]) { flex: 0 1 130px; width: auto; min-width: 0; }
+@media (min-width: 600px) { .span > :first-child { flex: 0 0 110px; } }
+.birth { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 12px; }
+.provider + .provider { margin-top: 8px; }
+nav .badge { margin-left: 6px; }
+
 /* Providers */
 .section { padding-block: 24px; border-top: 1px solid var(--line); }
 .section:first-of-type { border-top: 0; padding-top: 8px; }
@@ -219,7 +245,7 @@ summary { cursor: pointer; color: var(--tint); }
   .compose .choices button { padding-inline: 8px; }
   .compose .row > .main { margin-left: auto; }
   .compose select { flex: 1 0 100%; max-width: 100%; min-height: 44px; }
-  header { padding-inline: 12px; }
+  header, .helpline { padding-inline: 12px; }
   main { padding-left: env(safe-area-inset-left); }
   .panel { padding: 14px; }
 }
@@ -269,6 +295,11 @@ button.marker { min-height: 0; padding: 0 6px; margin: 0 2px; border-radius: 6px
 .head > :first-child { flex: 1 1 240px; }
 .check { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 400; }
 label.check > input { margin: 0; }
+.check.network { align-items: start; margin: 10px 0; }
+.check.network > input { flex: none; width: 18px; height: 18px; min-height: 0; margin-top: 3px; padding: 0; }
+.check small { display: block; color: var(--quiet); font-size: 14px; }
+.address { overflow-wrap: anywhere; }
+.panel ul { padding-left: 20px; }
 .sorting { display: grid; gap: 10px; margin: 12px 0 18px; }
 .sorting .panel { margin-top: 4px; }
 .search { gap: 8px; margin-bottom: 24px; }

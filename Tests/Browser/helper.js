@@ -31,6 +31,8 @@ async function eventually(what, check, time = WAIT) {
 /// A stand-in AI provider. Words in brackets in the newest question choose how it answers.
 class FakeProvider {
   requests = [];
+  /// Children's questions, as Home had them sorted before an answer.
+  checks = [];
   #held = [];
 
   static markdown = [
@@ -57,12 +59,18 @@ class FakeProvider {
     if (request.url === "/v1/models") {
       return response.end(JSON.stringify({ data: ["family-large", "family-small", "text-embedding-1"].map((id) => ({ id })) }));
     }
-    const question = JSON.parse(body).messages.at(-1).content;
-    this.requests.push(question);
+    const { messages } = JSON.parse(body), question = messages.at(-1).content;
+    const sorts = messages[0].content.startsWith("You sort what a child wrote");
+    (sorts ? this.checks : this.requests).push(question);
     const send = (value) => response.write("data: " + JSON.stringify(value) + "\n\n");
     const say = (content) => send({ choices: [{ delta: { content } }] });
     response.writeHead(200, { "Content-Type": "text/event-stream" });
-    if (question.includes("[hold]")) {
+    if (sorts) {
+      // "[drugs]" or "[danger]" in a child's question says what it is about.
+      const last = JSON.parse(question).at(-1).text;
+      say(JSON.stringify({ topics: ["adult", "drugs", "risky"].filter((topic) => last.includes(`[${topic}]`)),
+        worry: ["sad", "bullied", "danger", "self", "home", "home-self"].find((worry) => last.includes(`[${worry}]`)) ?? "none" }));
+    } else if (question.includes("[hold]")) {
       say("The first part ");
       await new Promise((done) => this.#held.push(done));
       say("and the last part.");
@@ -243,8 +251,8 @@ class Person {
     await this.button("Sign out " + this.name).waitFor();
   }
 
-  async signIn() {
-    if (!this.page.url().startsWith(this.home.server.origin)) await this.page.goto(this.home.server.origin);
+  async signIn(address = this.home.server.origin) {
+    if (!this.page.url().startsWith(address)) await this.page.goto(address);
     await this.page.getByLabel("Name", { exact: true }).fill(this.name);
     await this.page.getByLabel("Password", { exact: true }).fill(this.password);
     await this.button("Sign in").click();
@@ -260,6 +268,15 @@ class Person {
   async pressTwice(label, question, within = this.page) {
     await this.button(label, within).click();
     await this.button(question, within).click();
+  }
+
+  /// The page looks for news when its window comes to the front. While it is already looking it leaves that out, so
+  /// it is told more than once.
+  async lookAgain() {
+    for (let turn = 0; turn < 4; turn++) {
+      await this.page.evaluate(() => { dispatchEvent(new Event("focus")); });
+      await sleep(150);
+    }
   }
 
   /// Asks the server directly with this browser's session, as a changed or hostile page could.
@@ -330,13 +347,27 @@ class Home {
     return person;
   }
 
+  /// A made-up child whose parent chose the stand-in's large model. `rules` are changes to what children start with.
+  async child(owner, rules, name = "Robin") {
+    const { body: { link, linkFor: id } } = await owner.api("POST", "/admin/people", { name, role: "child" });
+    const child = await this.person(name);
+    await child.join(`${this.server.origin}/#join=${link}`);
+    const { body: { providers: [provider] } } = await owner.api("GET", `/admin/people/${id}/rules`);
+    await owner.api("PUT", `/admin/providers/${provider.id}/children`, { fingerprint: provider.fingerprint });
+    const change = async (values) => assert.equal((await owner.api("PATCH", `/admin/people/${id}/rules`, values)).status, 200, JSON.stringify(values));
+    // Always open unless a workflow says otherwise, so the time of day doesn't matter.
+    await change({ models: [{ provider: provider.id, model: "family-large" }], hours: { days: Array(7).fill({ from: 0, to: 1440 }) }, ...rules });
+    await child.lookAgain();
+    return Object.assign(child, { id, change });
+  }
+
   async close() {
     for (const { page } of this.people) await page.context().close();
     // A stream that is cut off has no body to read.
     const received = await Promise.race([Promise.all(this.#bodies), sleep(5000).then(() => { throw new Error("Some answers could not be read."); })]);
     if (this.people.length) assert.ok(received.some((body) => body.includes("needsSetup")), "answers were read");
     assert.ok(!received.some((body) => body.includes(KEY)), "the provider's key reached a browser");
-    for (const secret of [KEY, ...Object.values(PASSWORD), ...this.provider.requests]) {
+    for (const secret of [KEY, ...Object.values(PASSWORD), ...this.provider.requests, ...this.provider.checks]) {
       assert.ok(!this.server.output.includes(secret), "the server printed something private");
     }
     assert.deepEqual(this.problems, []);
@@ -345,13 +376,14 @@ class Home {
 
 /// Runs one independent workflow with a home of its own, and checks at the end that no browser saw an error or a key.
 /// With `desktop`, the server also has invented localGPT.app data to preview. With `tasks` it asks scheduled questions.
-function workflow(name, body, { desktop, tasks, env, ...options } = {}) {
+/// With `children` it allows child accounts, and with `devices` other devices. No app does either.
+function workflow(name, body, { desktop, tasks, children, devices, env, ...options } = {}) {
   test(name, { timeout: 120_000, ...options }, async () => {
     const home = new Home();
+    home.server.env = { ...children && { HOME_TEST_CHILDREN: "1" }, ...devices && { HOME_TEST_OTHER_DEVICES: "1" }, ...env };
     try {
       await home.provider.start();
       home.server.extras = [desktop && "desktop", tasks && "tasks"].filter(Boolean);
-      Object.assign(home.server.env, env);
       await home.server.start();
       home.browser = await playwright[ENGINE].launch();
       try {
