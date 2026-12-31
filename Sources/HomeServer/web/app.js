@@ -3565,8 +3565,8 @@ const openChild = (person) => openPage("people", person.name, async () => {
   drawAsked();
   refreshPage = async (turn) => {
     const busy = () => mine !== turn || turn !== opening || main.querySelector("[data-asking], button:disabled");
-    if (busy()) return;
-    const before = [view, questions], next = await Promise.all([api("GET", path + "/rules"), api("GET", path + "/questions")]);
+    if (mine !== turn) return;
+    const before = [view, questions], next = await readAgain(mine, () => Promise.all([api("GET", path + "/rules"), api("GET", path + "/questions")]));
     if (busy() || view !== before[0] || questions !== before[1]) return;
     if (JSON.stringify(next[0].time) !== JSON.stringify(view.time)) { view = { ...view, time: next[0].time }; drawNow(); }
     if (JSON.stringify(next[1]) !== JSON.stringify(questions)) { questions = next[1]; drawAsked(); }
@@ -3593,14 +3593,30 @@ const openChildChat = (person, { id, title }) => openPage("people", title ?? `${
     h("p", { className: "quiet" }, `What ${person.name} wrote is on the right.`), list];
 });
 
+/// Reads again for an open page about a child. When Home now refuses, because the account isn't a child's any more, this
+/// person isn't a parent any more or the chat is gone, everything that was shown goes at once, also from under the keyboard.
+async function readAgain(turn, read) {
+  try { return await read(); } catch (error) {
+    if (turn === opening && [400, 403, 404].includes(error.status)) {
+      refreshPage = null;
+      reopen = openPeople;
+      show("Not available any more", null, null, h("div", { className: "scroll" }, h("div", { className: "column" },
+        h("p", { role: "alert" }, error.message), h("div", { className: "row" }, h("button", { type: "button", onclick: openPeople }, "All people")))));
+      main.querySelector("h1").focus();
+    }
+    throw error;
+  }
+}
+
 /// Draws what is at `path`, and again when it has changed, unless the keyboard is in it.
 async function followPage(path, draw, place) {
   const mine = opening;
   let shown = await api("GET", path);
   draw(shown);
   refreshPage = async (turn) => {
-    const next = await api("GET", path);
-    if (mine !== turn || turn !== opening || place.contains(document.activeElement) || JSON.stringify(next) === JSON.stringify(shown)) return;
+    if (mine !== turn) return;
+    const next = await readAgain(mine, () => api("GET", path));
+    if (turn !== opening || place.contains(document.activeElement) || JSON.stringify(next) === JSON.stringify(shown)) return;
     draw(shown = next);
   };
 }
