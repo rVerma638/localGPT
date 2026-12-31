@@ -77,6 +77,23 @@ The app is replaced only after that. If the script is interrupted, run it again.
 
 An upgrade of the data can't be undone, so earlier builds refuse to open it afterwards. `bash scripts/install-home.sh --back` returns to the app and data from before the last update, and keeps the newer ones beside the copies. The copies open only with the key in this Mac's login Keychain, so they don't replace a backup.
 
+### Versions and Stage
+
+The app window and **Your account** show the version. `0.2.0` is a release. `0.2.0-dev (65e42818)` is a build of that commit on the way to 0.2.0. To install a release, run `git fetch --tags`, then `git checkout v0.1.0` with the version you want, then the install script.
+
+Try a new version in **localGPT Home Stage** first. It is a second app with its own data, Keychain item and address (`http://127.0.0.1:8471`), so your real Home stays as it is and can be on at the same time. An orange line and the name Stage tell them apart.
+
+```sh
+bash scripts/install-home.sh --stage         # install or update Stage
+bash scripts/install-home.sh --stage --back  # return Stage to the version before
+```
+
+Stage starts empty. To try a version with your own chats and files, download a backup from the real Home and choose **Restore a backup instead** in Stage. Schedules arrive paused and automatic backups off. The copy includes your provider keys, so questions asked in Stage can cost money too.
+
+To remove Stage, turn off **Keep Home on in the background** in its window, quit it, and delete the app and the two folders that start with `localGPT Home Stage` in `~/Library/Application Support`.
+
+To make a release: put its number in `VERSION`, merge, wait for both Mac checks on that commit, try it in Stage, and publish a GitHub release with the tag `v` and the number on exactly that commit. Then raise `VERSION` for the next one.
+
 On the first day, make a backup code and a recovery code, print both, and download a backup.
 
 ### People
@@ -108,7 +125,7 @@ swift test
 bash scripts/test-background.sh  # separate offline quit-and-return test
 bash scripts/build-app.sh
 open .build/localGPT.app
-bash scripts/build-home.sh  # localGPT Home, the family server, without installing it
+bash scripts/build-home.sh  # localGPT Home, the family server, without installing it. --stage builds Stage
 node Tests/Browser/access.js "<setup link>"  # page checks on an empty Home, needs Playwright
 node Tests/Browser/choices.js "<setup link>"  # the same for files and digests
 node Tests/Browser/session.js "<setup link>"  # late answers after another person signs in, also on an empty Home

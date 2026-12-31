@@ -94,4 +94,32 @@ final class PresenceTests: HomeTestCase {
         try Data("not a property list".utf8).write(to: file)
         XCTAssertFalse(isCurrent("7", new))
     }
+
+    func testStageSharesNothingWithTheRealHome() throws {
+        let home = HomeEdition(bundle: "com.localgpt.home"), stage = HomeEdition(bundle: "com.localgpt.home.stage")
+        // These names lead to the household's data, so they must never change by accident.
+        XCTAssertEqual([home.name, home.bundle, home.keychainService, home.agentLabel, String(home.port)],
+                       ["localGPT Home", "com.localgpt.home", "localGPT.home.v1", "com.localgpt.home.server", "8470"])
+        XCTAssertEqual([stage.name, stage.bundle, stage.keychainService, stage.agentLabel, String(stage.port)],
+                       ["localGPT Home Stage", "com.localgpt.home.stage", "localGPT.home.stage.v1", "com.localgpt.home.stage.server", "8471"])
+        XCTAssertFalse(HomeEdition().isStage)
+        let agent = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: LoginAgent.contents(program: "/a", argument: "--serve", edition: stage), format: nil) as? [String: Any])
+        XCTAssertEqual(agent["Label"] as? String, "com.localgpt.home.stage.server")
+        XCTAssertEqual(agent["AssociatedBundleIdentifiers"] as? String, "com.localgpt.home.stage")
+    }
+
+    func testOnlyStageMarksItsPageAndOnlyPeopleSeeTheVersion() async throws {
+        for isStage in [false, true] {
+            let edition = HomeEdition(bundle: isStage ? HomeEdition.stageBundle : nil, version: "1.2.3")
+            let server = try HomeServer(folder: folder.appendingPathComponent(edition.name), key: key, edition: edition)
+            try await server.application().test(.router) { client in
+                let page = try await client.execute(uri: "/", method: .get) { String(buffer: $0.body) }
+                XCTAssertEqual(page.contains("<body class=\"stage\">"), isStage)
+                XCTAssertTrue(page.contains("<title>\(edition.name)</title>"))
+                let state = try await client.execute(uri: "/api/state", method: .get) { String(buffer: $0.body) }
+                XCTAssertFalse(state.contains("version"))
+            }
+        }
+    }
 }

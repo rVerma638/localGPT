@@ -44,3 +44,22 @@ answers
 [[ ! -e "$support/localGPT Home/added-later" && "$(count undone)" == 1 ]]
 if bash scripts/install-home.sh --back; then echo "Went back twice"; exit 1; fi
 echo "Went back, and kept what was newer."
+
+# Stage runs beside the real Home, with its own data, key and address.
+state="$(answers)"
+bash scripts/build-home.sh --stage
+bash scripts/install-home.sh --stage
+stage=http://127.0.0.1:8471
+curl -fsS "$stage/api/state" | grep '"needsSetup":true'
+curl -fsS "$stage/" | grep '<body class="stage">'
+[[ "$(answers)" == "$state" ]]
+if curl -fsS "$page/" | grep 'class="stage"'; then echo "The real Home says it is Stage"; exit 1; fi
+[[ -f "$support/localGPT Home Stage/home.v1.db" ]]
+security find-generic-password -s localGPT.home.stage.v1 >/dev/null
+security find-generic-password -s localGPT.home.v1 >/dev/null
+lsof -nP -iTCP:8471 -sTCP:LISTEN | grep '127.0.0.1:8471'
+bash scripts/install-home.sh --stage | grep "The upgrade works on a copy"
+[[ "$(answers)" == "$state" ]]
+bash scripts/install-home.sh --stage --back
+[[ "$(answers)" == "$state" ]]
+echo "Stage was installed, updated and returned while the real Home stayed on."

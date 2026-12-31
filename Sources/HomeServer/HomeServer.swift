@@ -36,6 +36,7 @@ public final class HomeServer: Sendable {
     let childAccounts: Bool
     private let mainKey: Data
     let build: String
+    let edition: HomeEdition
     private let port: Int
     let desktop: DesktopSource?
     /// Held for as long as this object lives.
@@ -44,24 +45,24 @@ public final class HomeServer: Sendable {
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort,
-                            desktop: DesktopSource? = nil) async throws -> HomeServer {
-        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, runsPromptTasks: false)
+                            desktop: DesktopSource? = nil, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
+        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, runsPromptTasks: false, edition: edition)
     }
 
     /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
     /// `otherDevices` allows the prototype for a private network.
     package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, runsPromptTasks: Bool,
-                             childAccounts: Bool = false, otherDevices: Bool = false) async throws -> HomeServer {
+                             childAccounts: Bool = false, otherDevices: Bool = false, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
         return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, runsPromptTasks: runsPromptTasks,
-                              childAccounts: childAccounts, otherDevices: otherDevices)
+                              childAccounts: childAccounts, otherDevices: otherDevices, edition: edition)
     }
 
     init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil, runsPromptTasks: Bool = false,
-         childAccounts: Bool = false, otherDevices: Bool = false) throws {
+         childAccounts: Bool = false, otherDevices: Bool = false, edition: HomeEdition = HomeEdition()) throws {
         self.lock = lock
         self.desktop = desktop
         self.childAccounts = childAccounts
@@ -76,6 +77,7 @@ public final class HomeServer: Sendable {
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
         self.build = build
+        self.edition = edition
         self.port = port
     }
 
@@ -176,8 +178,14 @@ public final class HomeServer: Sendable {
     // MARK: Pages
 
     private func addPages(to router: Router<BasicRequestContext>) {
+        // In the page itself, so it is marked from the first moment, also before anyone signs in.
+        let index = edition.isStage
+            ? Array(String(decoding: PackageResources.index_html, as: UTF8.self)
+                .replacingOccurrences(of: "<title>localGPT Home</title>", with: "<title>\(edition.name)</title>")
+                .replacingOccurrences(of: "<body>", with: "<body class=\"stage\">").utf8)
+            : PackageResources.index_html
         let files: [(RouterPath, [UInt8], String)] = [
-            ("/", PackageResources.index_html, "text/html; charset=utf-8"),
+            ("/", index, "text/html; charset=utf-8"),
             ("/app.js", PackageResources.app_js, "text/javascript; charset=utf-8"),
             ("/style.css", PackageResources.style_css, "text/css; charset=utf-8"),
             // For a phone's home screen.
@@ -247,6 +255,8 @@ public final class HomeServer: Sendable {
         let account: Account?
         /// True on another device that has to be enrolled before anyone can sign in there. Left out otherwise.
         var needsDevice: Bool?
+        /// Only for someone who is signed in. Left out when the build has none.
+        var version: String?
     }
 
     private func addAccounts(to router: Router<BasicRequestContext>) {
@@ -255,7 +265,8 @@ public final class HomeServer: Sendable {
             let account: Account?
             do { account = try self.account(request) } catch HomeError.signIn { account = nil }
             return try Self.json(State(needsSetup: account == nil ? !self.store.hasOwner() : false, account: account,
-                                        needsDevice: DeviceAccess.isUnknown ? true : nil))
+                                        needsDevice: DeviceAccess.isUnknown ? true : nil,
+                                        version: account == nil || self.edition.version.isEmpty ? nil : self.edition.version))
         }
 
         router.get("/api/presence/:challenge") { _, context in

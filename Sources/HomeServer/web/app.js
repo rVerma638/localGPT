@@ -42,10 +42,13 @@ const session = {
     kept.clear();
     Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null, helpline: null, children: [] });
     // The page's title and last notice can name people.
-    document.title = "localGPT Home";
+    document.title = homeName;
     tell("");
   },
 };
+
+/// The server marks the page of Stage, the second app for trying new versions.
+const homeName = document.body.classList.contains("stage") ? "localGPT Home Stage" : "localGPT Home";
 
 // Kept outside the page that is redrawn, because a screen reader only follows a region that was already there.
 const notice = h("div", { className: "notice", role: "status" });
@@ -133,7 +136,7 @@ async function checkAccount() {
   if (found.account) state.account = found.account; else if (state.account) signedOut(Boolean(found.needsDevice));
 }
 
-const silent = "The home server isn’t answering. Check that localGPT Home is open on the Mac" + (onMac ? "." : " and that this device is on the home’s private network.");
+const silent = `The home server isn’t answering. Check that ${homeName} is open on the Mac` + (onMac ? "." : " and that this device is on the home’s private network.");
 
 /// Throws rather than return an answer to a session that has ended.
 async function api(method, path, body, headers = session.headers()) {
@@ -209,7 +212,7 @@ const field = (label, props) => h("label", {}, label, h("input", { required: tru
 function setUp(code) {
   if (!code) {
     root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Finish setting up"),
-      h("p", {}, "Open the localGPT Home app on the Mac and choose Open in Browser. That link lets you create the owner account."))));
+      h("p", {}, `Open the ${homeName} app on the Mac and choose Open in Browser. That link lets you create the owner account.`))));
     return;
   }
   gate("Create the owner account", "You’ll use this name and password to sign in. Keep the password in your password manager. No one can reset it for you.", [
@@ -232,7 +235,7 @@ function restore(code) {
   ], "Restore", async ({ file, paper }) => {
     const response = await fetch("/api/restore", { method: "POST", body: file,
       headers: { "Content-Type": "application/octet-stream", "X-Setup-Code": code, "X-Backup-Code": paper.replace(/[^\x20-\x7e]/g, "") } })
-      .catch(() => { throw new Error("The home server stopped answering. Check that localGPT Home is open on the Mac, then try again."); });
+      .catch(() => { throw new Error(`The home server stopped answering. Check that ${homeName} is open on the Mac, then try again.`); });
     if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "The backup couldn’t be restored.");
     history.replaceState(null, "", "/");
     signIn("The backup is restored. Sign in with the name and password you used before.");
@@ -251,7 +254,7 @@ async function join(code) {
     holder = await api("POST", "/join/check", { code });
   } catch (error) {
     page("This link can’t be opened", h("p", { role: "alert" }, error.message),
-      h("button", { type: "button", className: "main", onclick: () => location.assign("/") }, "Go to localGPT Home"));
+      h("button", { type: "button", className: "main", onclick: () => location.assign("/") }, "Go to " + homeName));
     return;
   }
   if (state.account) {
@@ -394,7 +397,7 @@ async function openHome() {
     onclick: (event) => { if (event.target === frame) openMenu(false); } },
     h("button", { type: "button", className: "skip", onclick: () => (main.querySelector("textarea") ?? main.querySelector("h1"))?.focus() }, "Skip to the page"),
     h("nav", { "aria-label": "Main" },
-      h("strong", {}, "localGPT Home"),
+      h("strong", {}, homeName),
       h("details", { id: "where", hidden: true }),
       h("button", { type: "button", id: "project", className: "plain", hidden: true, onclick: go(() => openProject(state.project)) }, "Files, people and settings"),
       h("button", { type: "button", id: "new", title: "Option N", onclick: go(() => openChat(null)) }, "New chat"),
@@ -510,12 +513,12 @@ function drawList(current) {
     ...archived.length ? [h("details", { className: "archived", open }, h("summary", {}, `Archived (${archived.length})`), archived.map(row))] : [],
     ...here.length ? [] : [h("p", { className: "quiet" }, state.project ? "Your chats in this project will appear here. Nobody else sees them." : "Your chats will appear here.")]);
   list.scrollTop = place;
-  document.title = "localGPT Home";
+  document.title = homeName;
   for (const page of ["new", "project", "files", "projects", "digests", "admin", "people", "usage", "backup", "rules", "you"]) {
     const button = document.getElementById(page);
     if ((current ?? "new") === page) {
       button.setAttribute("aria-current", "page");
-      if (current) document.title = button.firstChild.textContent + " · localGPT Home";
+      if (current) document.title = button.firstChild.textContent + " · " + homeName;
     } else button.removeAttribute("aria-current");
   }
   offerPages();
@@ -4130,6 +4133,7 @@ const openYou = () => openPage("you", "Your account", async () => {
     await api("DELETE", "/sessions/others");
     ended.textContent = "Done. Only this browser is signed in.";
   }) }, "Sign out other browsers");
+  const { version } = await api("GET", "/state");
   return [h("section", { className: "section" }, h("h2", {}, state.account.name), h("p", { className: "quiet" }, roleNames[state.account.role]), form),
     state.account.role === "owner" && accessSection(await accessSettings()),
     h("section", { className: "section" }, h("h2", {}, "This month"), meter(await api("GET", "/usage")).filter(Boolean),
@@ -4140,7 +4144,8 @@ const openYou = () => openPage("you", "Your account", async () => {
       trouble, h("div", { className: "row" }, others, ended)),
     // The printed code works only on the Mac.
     onMac && state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
-    onMac && state.account.role === "admin" && takeOverSection()].filter(Boolean);
+    onMac && state.account.role === "admin" && takeOverSection(),
+    version && h("p", { className: "quiet" }, `${homeName} ${version}`)].filter(Boolean);
 });
 
 /// How the owner lets other devices in. Null where Home has no such setting, and on another device, where it can't be changed.
@@ -4301,8 +4306,8 @@ async function start() {
     away = true;
     if (error.status === 403 && !onMac) { session.end(); accessClosed(); return; }
     // After another try the page stays, so the keyboard does too.
-    if (root.querySelector(".gate .trouble")) tell("Still can’t open localGPT Home.");
-    else plainPage("Can’t open localGPT Home", trouble(error, start));
+    if (root.querySelector(".gate .trouble")) tell(`Still can’t open ${homeName}.`);
+    else plainPage("Can’t open " + homeName, trouble(error, start));
   }
 }
 
