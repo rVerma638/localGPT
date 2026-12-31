@@ -12,9 +12,18 @@ function h(tag, props = {}, ...children) {
   return node;
 }
 
+// Any other address belongs to the private network, so this is another device. The server answers it only what
+// `DeviceAccess.reachable` lists. Projects, templates, memory, scheduled questions, news of results and changes to whole
+// folders aren't in there, so another device isn't offered them.
+const onMac = ["127.0.0.1", "localhost"].includes(location.hostname);
+
 // The session lives in this page's own storage and is sent by hand. Other servers on this Mac can't read it.
+// Another device also sends the secret it got when it was added. That stays when someone signs out.
 const session = {
-  headers: () => { const token = localStorage.getItem("session"); return token ? { Authorization: "Bearer " + token } : {}; },
+  headers() {
+    const token = localStorage.getItem("session"), device = localStorage.getItem("device");
+    return { ...token && { Authorization: "Bearer " + token }, ...device && { "X-Home-Device": device } };
+  },
   start({ session: token, account }) { localStorage.setItem("session", token); state.account = account; },
   // Counts the sessions that ended in this tab.
   ended: 0,
@@ -101,16 +110,27 @@ function recall() {
   return { chat: kept.get("open"), project: kept.get("project") };
 }
 
-/// The server no longer knows this session: access was turned off, or it was signed out elsewhere.
-function signedOut() {
+/// The server no longer knows this session: access was turned off, or it was signed out elsewhere. `needsDevice` says
+/// whether it still knows the device, when that was asked.
+function signedOut(needsDevice) {
   session.end();
+  if (needsDevice) { addDevice(); return; }
   signIn("You’ve been signed out. Sign in to continue.");
+  if (onMac || needsDevice === false) return;
+  api("GET", "/state").then((found) => { if (found.needsDevice && !state.account) addDevice(); }, () => {});
 }
 
 /// Reads the account again, because a role or access can change while the page is open.
 async function checkAccount() {
-  const { account } = await api("GET", "/state");
-  if (account) state.account = account; else if (state.account) signedOut();
+  let found;
+  try {
+    found = await api("GET", "/state");
+  } catch (error) {
+    // Home turns this address away, which also ended every session here.
+    if (error.status === 403 && !onMac && state.account) { session.end(); accessClosed(); }
+    throw error;
+  }
+  if (found.account) state.account = found.account; else if (state.account) signedOut(Boolean(found.needsDevice));
 }
 
 /// Throws rather than return an answer to a session that has ended.
@@ -218,7 +238,8 @@ function restore(code) {
   root.querySelector(".gate > div").append(h("p", { className: "alternative" }, h("button", { type: "button", className: "plain", onclick: () => setUp(code) }, "Start a new home instead")));
 }
 
-const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("join");
+const codeInLink = (name) => new URLSearchParams(location.hash.slice(1)).get(name);
+const linkCode = () => codeInLink("join");
 
 /// Opens an invitation or a link for a new password. The code stays in the address until it is used, so a reload keeps it.
 async function join(code) {
@@ -256,6 +277,42 @@ async function join(code) {
   root.querySelector("input[type=password]").focus();
 }
 
+/// A page before sign-in that only says something.
+function plainPage(title, ...content) {
+  const top = h("h1", { tabIndex: -1 }, title);
+  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, top, ...content)));
+  top.focus();
+}
+
+/// Home doesn't know this device yet, or someone removed it. What was kept here for Home is worth nothing then.
+function addDevice() {
+  const removed = localStorage.getItem("device") !== null, code = codeInLink("device");
+  localStorage.removeItem("device");
+  if (!code) {
+    plainPage(removed ? "This device was removed" : "Add this device first", h("p", {}, (removed ? "It can’t open this home any more. To add it again, sign" : "Sign") + " in on the Mac where Home runs, open Your account and make a link for a new device. Then open the link here."));
+    return;
+  }
+  gate("Add this device", "Home asks for this once. After that, you sign in here as you do on the Mac.", [
+    field("Name for this device", { name: "device", maxLength: 60, autocomplete: "off" }),
+    field("Your name", { name: "name", autocomplete: "username", maxLength: 60 }),
+    field("Password", { name: "password", type: "password", autocomplete: "current-password" }),
+  ], "Add device", async (form) => {
+    const { secret, ...signedIn } = await api("POST", "/devices", { code, ...form });
+    localStorage.setItem("device", secret);
+    session.start(signedIn);
+    history.replaceState(null, "", "/");
+    await openHome();
+  });
+}
+
+/// Loading the page again would show only the refusal, so it asks from here.
+function accessClosed() {
+  // After another try the page stays, so the keyboard does too.
+  if (root.querySelector(".closed")) { tell("Home still isn’t open to this device."); return; }
+  plainPage("Home isn’t open to this device", h("p", {}, "Access from other devices is turned off, or Home has moved to another address. The owner can check that on the Mac where Home runs."),
+    h("button", { type: "button", className: "main closed", onclick: start }, "Try again"));
+}
+
 const passwordPair = (label) => [
   field(label + ", at least 10 characters", { name: "password", type: "password", autocomplete: "new-password", minLength: 10, maxLength: 256 }),
   field(label + " again", { name: "again", type: "password", autocomplete: "new-password" }),
@@ -280,7 +337,8 @@ let frame, list, main, search;
 function offerPages() {
   for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
   for (const id of ["files", "projects", "digests"]) document.querySelector("#" + id).hidden = state.account.role === "child";
-  document.querySelector("#backup").hidden = state.account.role !== "owner";
+  if (!onMac) document.querySelector("#projects").hidden = true;
+  document.querySelector("#backup").hidden = state.account.role !== "owner" || !onMac;
 }
 
 // Listens on the document, because Safari gives a clicked button no focus and keys then go to the page itself.
@@ -376,8 +434,10 @@ async function finishLeaving() {
   const page = (title, ...content) => root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, title), ...content)));
   page("Signing out…");
   try {
-    await api("DELETE", "/session", undefined, { Authorization: "Bearer " + localStorage.getItem("signingOut") });
+    await api("DELETE", "/session", undefined, { ...session.headers(), Authorization: "Bearer " + localStorage.getItem("signingOut") });
   } catch (error) {
+    // The device was removed meanwhile, which ended its sessions.
+    if (error.status === 401 && !onMac) { localStorage.removeItem("signingOut"); addDevice(); return; }
     const again = h("button", { type: "button", className: "main", onclick: finishLeaving }, "Try again");
     page("Sign-out isn’t finished", h("p", { role: "alert" }, error.message),
       h("p", { className: "quiet" }, "Your chats are hidden in this browser, but the home server hasn’t confirmed that your session has ended."), again);
@@ -407,7 +467,7 @@ function drawList(current) {
     return h("details", { className: "folder", open: !state.shut.has(name) || chats.some((chat) => chat.id === current),
       ontoggle: (event) => { if (event.target.open) state.shut.delete(name); else state.shut.add(name); } },
     h("summary", {}, `${name} (${chats.length})`), chats.map(row),
-    h("button", { type: "button", className: "edit", "aria-label": `Rename or remove the folder ${name}`, onclick: () => editFolder(name) }, "Rename or remove"));
+    onMac && h("button", { type: "button", className: "edit", "aria-label": `Rename or remove the folder ${name}`, onclick: () => editFolder(name) }, "Rename or remove"));
   };
   const folders = folderNames(here).map(folder);
   const open = list.querySelector("details.archived")?.open || archived.some((chat) => chat.id === current);
@@ -501,11 +561,13 @@ function chatSearch() {
     let content;
     try {
       if (from.value && to.value && from.value > to.value) throw new Error("The first day is after the last one.");
-      const matches = await api("POST", "/chats/search", { text, filter: { ...filter, project: within ?? undefined } });
+      const all = await api("POST", "/chats/search", { text, filter: { ...filter, project: within ?? undefined } });
+      const matches = onMac ? all : all.filter((match) => !match.project), others = all.length - matches.length;
       content = matches.length ? [h("p", { className: "quiet", role: "status" }, count(matches.length, "chat") + place()), ...matches.map((match) => h("button", { type: "button", title: match.title,
         onclick: () => { openMenu(false); openChat(match.chat, match.message); } },
       h("span", {}, match.title), h("small", {}, [match.project !== within && projectName(match.project), match.archived && "Archived", match.excerpt].filter(Boolean).join(" · "))))]
         : [h("p", { className: "quiet", role: "status" }, `No chats${place()} ` + (!on ? "have these words." : text ? "have these words with these filters." : "match these filters."))];
+      if (others) content.push(h("p", { className: "quiet" }, `${count(others, "more chat")} in projects. Open ${others === 1 ? "it" : "them"} on the Mac where Home runs.`));
     } catch (error) {
       content = [h("p", { className: "bad" }, error.message)];
       if (error.status === 404) readProjects().catch(() => {});
@@ -589,7 +651,7 @@ function enter(project) {
 }
 
 /// Children can't be in a project yet, and the server refuses their question.
-const loadProjects = async () => state.account.role === "child" ? [] : api("GET", "/projects");
+const loadProjects = async () => state.account.role === "child" || !onMac ? [] : api("GET", "/projects");
 
 let projectTurn = 0;
 
@@ -832,6 +894,7 @@ let newsTurn = 0, opened = 0;
 /// Results that Home made by itself and that weren't opened yet, for the person who is signed in. With `results` it
 /// marks those as opened first.
 async function readNews(results) {
+  if (!onMac) return;
   // What was asked for before a result was opened would bring its mark back.
   if (opened && !results) return;
   const turn = ++newsTurn;
@@ -1113,7 +1176,7 @@ async function openChat(id, message, project = state.project, demo) {
   } else {
     compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && !demo && swapped, input,
       about?.names, about?.panel, templates.panel,
-      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, state.account.role !== "child" && templates.button), button)));
+      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, onMac && state.account.role !== "child" && templates.button), button)));
   }
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -1477,7 +1540,7 @@ function filePicker(turn, project, saved, problem) {
   const takeOut = (view) => async () => {
     const at = [...list.children].findIndex((row) => row.dataset.id === view.entry.id);
     // One that no question went with yet is removed from the home Mac. The server keeps it if another chat has it.
-    if (view.onlyInChats && isNew(view)) {
+    if (onMac && view.onlyInChats && isNew(view)) {
       await api("DELETE", "/chat-files/" + view.entry.id).catch((error) => { if (error.status !== 404) throw error; });
     }
     results.replaceChildren();
@@ -1547,8 +1610,8 @@ function filePicker(turn, project, saved, problem) {
     drawFiles();
     if (document.activeElement === document.body) input.focus();
   } });
-  const panel = h("div", { className: "picker whole", hidden: true }, h("label", {}, "Add files to this chat only", input),
-    h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. They stay out of Files and facts, and go when the chat is deleted."), choices,
+  const panel = h("div", { className: "picker whole", hidden: true }, onMac && h("label", {}, "Add files to this chat only", input),
+    onMac && h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. They stay out of Files and facts, and go when the chat is deleted."), choices,
     project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts"));
   const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
     panel.hidden = !panel.hidden;
@@ -1841,6 +1904,7 @@ function approvalPanel({ task, note }, from, { approve, close }) {
 
 /// Questions that Home asks by itself, and what became of each run. Without any, and while Home can't ask, there is nothing to show.
 async function questionParts() {
+  if (!onMac) return { draw() {}, async refresh() {}, parts: [] };
   let view = await api("GET", "/tasks"), changes = 0;
   const tasks = h("div", {}), runs = h("div", {});
   const from = ({ model, provider, files, missing }) => [`${friendly(model)} · ${provider}`, ...files, missing > 0 && `${count(missing, "file")} removed`].filter(Boolean).join(", ");
@@ -2199,10 +2263,10 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
   draw();
   return [h("p", { className: "quiet" }, "Ask about these in a chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
       + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
-    h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
+    onMac && h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
     search.form, uploadSection(view.canShare, take),
     h("section", { className: "section" }, h("h2", {}, "Yours"), own), h("section", { className: "section" }, h("h2", {}, "Shared with everyone"), shared),
-    factSection(view.canShare, take)];
+    factSection(view.canShare, take)].filter(Boolean);
 });
 
 function fileRow({ entry }, canChange, take, places) {
@@ -2952,7 +3016,7 @@ const roleNames = { owner: "Owner", admin: "Admin", member: "Member", child: "Ch
 
 const openPeople = () => openPage("people", "People", async () => {
   const mine = opening;
-  let view = await api("GET", "/admin/people");
+  let [view, devices] = await Promise.all([api("GET", "/admin/people"), deviceList(false)]);
   const list = h("div", {});
   const draw = () => list.replaceChildren(...view.people.map((entry) => personSection(entry, view, take)));
   const take = (next) => { view = next; draw(); };
@@ -2960,12 +3024,14 @@ const openPeople = () => openPage("people", "People", async () => {
   refreshPage = async (turn) => {
     // Never under someone's hands: a new link is shown only once, and a question may be waiting for its answer.
     const busy = () => mine !== turn || turn !== opening || view.linkFor || list.querySelector("[data-asking], :disabled");
+    if (mine === turn && turn === opening) await devices?.look();
     if (busy()) return;
     const before = view, next = await api("GET", "/admin/people");
     if (!busy() && view === before && JSON.stringify(next) !== JSON.stringify(view)) take(next);
   };
   return [h("p", { className: "quiet" }, "Members can chat. Admins can also manage providers, models and members. The owner manages everyone. No page here shows another person’s chats."),
-    list, inviteSection(view.canInviteAdmins, take)];
+    list, devices?.node, onMac ? inviteSection(view.canInviteAdmins, take)
+      : h("p", { className: "quiet" }, "Invite people on the Mac where Home runs. Invitations and links for a new password open only there.")].filter(Boolean);
 });
 
 const day = (date) => new Date(date).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
@@ -2985,23 +3051,85 @@ function personSection({ person, isYou, canManage, canChangeRole }, view, take) 
     view.linkFor === person.id && linkPanel(view.link, person),
     canManage && h("div", { className: "row" },
       person.status === "off" && button("Turn on access", change("PATCH", "", { access: true }), `${person.name} can sign in again.`),
-      person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
-      person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
+      onMac && person.status === "invited" && button("New invitation link", change("POST", "/link", {})),
+      onMac && person.status === "active" && button("Link for a new password", change("POST", "/link", {})),
       canChangeRole && person.status !== "off" && button(other === "admin" ? "Make admin" : "Make member", change("PATCH", "", { role: other }), `${person.name} is now ${other === "admin" ? "an admin" : "a member"}.`),
       person.status === "active" && sureButton("Turn off access", "Sign out and turn off?", problem, change("PATCH", "", { access: false }), `${person.name} is signed out and can’t sign in.`),
       person.status === "invited" && sureButton("Cancel invitation", "Cancel it for good?", problem, change("DELETE", ""), "Invitation cancelled.")));
 }
 
 function linkPanel(code, person) {
-  const link = h("input", { readOnly: true, value: `${location.origin}/#join=${code}`, onfocus: () => link.select() });
+  return copyPanel((person.status === "invited" ? "Invitation for " : "New password link for ") + person.name, `${location.origin}/#join=${code}`,
+    `It works once, for 3 days, and is shown only now. Anyone who has it can sign in as ${person.name}, so share it privately. Other devices can’t use it, so open it in a browser on this Mac.`);
+}
+
+/// A link that is shown once, with a button that copies it.
+function copyPanel(label, address, about) {
+  const link = h("input", { readOnly: true, value: address, onfocus: () => link.select() });
   const copy = h("button", { type: "button", className: "main", onclick: async () => {
     try { await navigator.clipboard.writeText(link.value); copy.textContent = "Copied"; } catch { link.focus(); copy.textContent = "Press ⌘C to copy"; }
   } }, "Copy link");
-  const here = ["127.0.0.1", "localhost"].includes(location.hostname);
-  return h("div", { className: "panel" }, h("label", {}, (person.status === "invited" ? "Invitation for " : "New password link for ") + person.name, link),
-    h("div", { className: "row" }, copy),
-    h("p", { className: "quiet" }, `It works once, for 3 days, and is shown only now. Anyone who has it can sign in as ${person.name}, so share it privately.`
-      + (here ? " Other devices can’t connect yet, so open it in a browser on this Mac." : "")));
+  return h("div", { className: "panel" }, h("label", {}, label, link), h("div", { className: "row" }, copy), h("p", { className: "quiet" }, about));
+}
+
+// Devices
+
+/// Home keeps only the day a device was last used, by the world's clock.
+function lastUsed(date) {
+  const days = Math.floor(Date.now() / 864e5) - Math.floor(new Date(date) / 864e5);
+  return days <= 0 ? "Used today" : days === 1 ? "Last used yesterday" : "Last used " + new Date(date).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/// This person's own devices, or for admins everyone else's. Null where Home lets no other devices in, and for a child.
+async function deviceList(yours) {
+  if (state.account.role === "child") return null;
+  const read = () => api("GET", "/devices").catch((error) => { if (error.status === 404) return null; throw error; });
+  let devices = await read();
+  if (!devices) return null;
+  const node = h("div", {});
+  const row = ({ device, person, isThis }) => {
+    const problem = rowProblem();
+    return h("li", { "data-row": device.id }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, device.name), isThis && [" ", h("span", { className: "badge" }, "This device")],
+        h("small", {}, [!yours && person, lastUsed(device.lastUsed), "Added " + new Date(device.added).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })].filter(Boolean).join(" · "))),
+      sureButton("Remove", isThis ? "Remove and sign out here?" : `Remove ${device.name}?`, problem, async () => {
+        await api("DELETE", "/devices/" + device.id);
+        if (isThis) { session.end(); addDevice(); } else await look(true);
+      }, `${device.name} is signed out and can’t open this home any more.`)), problem);
+  };
+  const draw = () => {
+    const shown = devices.filter((each) => each.isYours === yours);
+    if (yours) node.replaceChildren(shown.length ? h("ul", { className: "files" }, shown.map(row)) : h("p", { className: "quiet" }, "You haven’t added another device."));
+    else node.replaceChildren(...shown.length ? [h("section", { className: "section" }, h("h2", {}, "Other people’s devices"), h("ul", { className: "files" }, shown.map(row)))] : []);
+  };
+  /// Draws the list again when it changed, but never under someone's hands. Says how many of them there are now.
+  const look = async (now) => {
+    const next = await read() ?? [];
+    if (JSON.stringify(next) !== JSON.stringify(devices) && (now || !node.contains(document.activeElement) && !node.querySelector("[data-asking], :disabled"))) { devices = next; draw(); }
+    return devices.length;
+  };
+  draw();
+  return { node, look };
+}
+
+/// A new device needs a link from the Mac once, so a password alone never opens Home from elsewhere.
+function deviceSection(devices) {
+  const problem = rowProblem(), link = h("div", {});
+  let before = null;
+  const make = h("button", { type: "button", onclick: () => run(make, problem, async () => {
+    const made = await api("POST", "/devices/code", {});
+    before = await devices.look();
+    link.replaceChildren(copyPanel("Link for a new device", made.link,
+      `Open it on the device before ${new Date(made.expires).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}, then enter your name and password there. It works once and is shown only now.`));
+    link.querySelector("input").focus();
+  }) }, "Make a link for a new device");
+  return {
+    node: h("section", { className: "section" }, h("h2", {}, "Your devices"),
+      h("p", { className: "quiet" }, "Phones, tablets and other computers that can open this home. Remove one that is lost, and it’s signed out at once. The Mac where Home runs isn’t listed."),
+      devices.node, onMac ? [problem, h("div", { className: "row actions" }, make), link] : h("p", { className: "quiet" }, "Devices are added on the Mac where Home runs.")),
+    /// The link is used up once the device is there.
+    async look() { const now = await devices.look(); if (before !== null && now > before) { before = null; link.replaceChildren(); } },
+  };
 }
 
 function inviteSection(canInviteAdmins, take) {
@@ -3061,7 +3189,7 @@ const openUsage = () => openPage("usage", "Usage and activity", async () => {
     people, prices, h("section", { className: "section" }, h("h2", {}, "Activity"),
       h("ul", { className: "events" }, events.map((event) => h("li", {}, h("span", {}, sentence(event)),
         h("time", { className: "quiet", dateTime: event.at }, new Date(event.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })))))),
-    state.account.role === "owner" && h("section", { className: "section" }, h("h2", {}, "Something not working?"),
+    onMac && state.account.role === "owner" && h("section", { className: "section" }, h("h2", {}, "Something not working?"),
       h("p", { className: "quiet" }, "A health report says how this home is doing, without anything private. You read it first, and then you can save it for someone who helps you."),
       h("div", { className: "row" }, h("button", { type: "button", onclick: () => openHealth() }, "Make a health report")))].filter(Boolean);
 });
@@ -3504,6 +3632,8 @@ function importResult({ parts, unmatched, instructions }, waiting) {
 }
 
 const openYou = () => openPage("you", "Your account", async () => {
+  const mine = opening, list = await deviceList(true), devices = list && deviceSection(list);
+  refreshPage = async (turn) => { if (mine === turn && turn === opening) await devices?.look(); };
   const problem = h("p", { className: "bad", role: "alert", hidden: true });
   const done = h("span", { className: "quiet", role: "status" });
   const save = h("button", { type: "submit", className: "main" }, "Change password");
@@ -3528,9 +3658,12 @@ const openYou = () => openPage("you", "Your account", async () => {
   return [h("section", { className: "section" }, h("h2", {}, state.account.name), h("p", { className: "quiet" }, roleNames[state.account.role]), form),
     h("section", { className: "section" }, h("h2", {}, "This month"), meter(await api("GET", "/usage")).filter(Boolean),
       h("p", { className: "quiet" }, "Admins can see how much you use and when you sign in. They have no page that shows what you write.")),
-    h("section", { className: "section" }, trouble, h("div", { className: "row" }, others, ended)),
-    state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
-    state.account.role === "admin" && takeOverSection()].filter(Boolean);
+    devices?.node,
+    h("section", { className: "section" }, devices && h("p", { className: "quiet" }, "Signing out other browsers includes your other devices. They stay in the list and can sign in again."),
+      trouble, h("div", { className: "row" }, others, ended)),
+    // The printed code works only on the Mac.
+    onMac && state.account.role === "owner" && recoverySection((await api("GET", "/recovery")).exists),
+    onMac && state.account.role === "admin" && takeOverSection()].filter(Boolean);
 });
 
 /// The printed code lets an admin take over when the owner can't be reached.
@@ -3575,19 +3708,29 @@ document.addEventListener("visibilitychange", lookAgain);
 
 // Another tab signed in or out.
 // A link pasted into an open tab changes only the part after "#".
-addEventListener("hashchange", () => { if (linkCode()) location.reload(); });
+addEventListener("hashchange", () => { if (linkCode() || codeInLink("device")) location.reload(); });
 addEventListener("storage", (event) => { if (event.key === "session" || event.key === null) location.reload(); });
 
-if (localStorage.getItem("signingOut") !== null) await finishLeaving();
-else try {
-  const { needsSetup, account } = await api("GET", "/state");
-  if (account) state.account = account; else session.end();
-  if (needsSetup) setUp(new URLSearchParams(location.hash.slice(1)).get("setup"));
-  else if (linkCode()) await join(linkCode());
-  else {
-    if (location.hash) history.replaceState(null, "", "/");
-    if (account) await openHome(); else signIn();
+let starts = 0;
+async function start() {
+  // Only the newest try counts. The answer to an earlier one would end what it began.
+  const turn = ++starts;
+  try {
+    const { needsSetup, needsDevice, account } = await api("GET", "/state");
+    if (turn !== starts) return;
+    if (account) state.account = account; else session.end();
+    if (needsDevice) addDevice();
+    else if (needsSetup) setUp(codeInLink("setup"));
+    else if (linkCode()) await join(linkCode());
+    else {
+      if (location.hash) history.replaceState(null, "", "/");
+      if (account) await openHome(); else signIn();
+    }
+  } catch (error) {
+    if (turn !== starts) return;
+    if (error.status === 403 && !onMac) { session.end(); accessClosed(); return; }
+    root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), trouble(error, () => location.reload()))));
   }
-} catch (error) {
-  root.replaceChildren(h("div", { className: "gate", role: "main" }, h("div", {}, h("h1", {}, "Can’t open localGPT Home"), trouble(error, () => location.reload()))));
 }
+
+if (localStorage.getItem("signingOut") !== null) await finishLeaving(); else await start();

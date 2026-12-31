@@ -206,7 +206,7 @@ Everything runs in a temporary folder with made-up people, a stand-in provider a
 | 17 | Search every log, the output and the activity log for the seeded passwords, codes, secrets and chat words | None is found |
 | 18 | Send made-up identity headers directly and through the proxy | They change nothing |
 
-`DeviceAccessTests` and `Tests/Browser/devices.test.js` run these checks. No page exists yet, so in check 11 the test sees the refusal that makes the page clear itself, not the page. Joining Home with an invitation from another device isn't built.
+`DeviceAccessTests` and `Tests/Browser/devices.test.js` run these checks. `Tests/Browser/device-pages.test.js` repeats checks 6, 7, 11 and 13 with the page itself ([#44](https://github.com/rVerma638/localGPT/issues/44)). Joining Home with an invitation from another device isn't built.
 
 Left for real devices, only after the owner says so: how Serve passes the address on, Safari on an iPhone, waking and restarting the Mac, a phone away from home, removing a device from the real network, and expiry of its key.
 
