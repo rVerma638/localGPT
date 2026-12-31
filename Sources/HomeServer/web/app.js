@@ -16,7 +16,6 @@ function h(tag, props = {}, ...children) {
 // `DeviceAccess.reachable` lists. Projects, templates, memory, scheduled questions, news of results and changes to whole
 // folders aren't in there, so another device isn't offered them.
 const onMac = ["127.0.0.1", "localhost"].includes(location.hostname);
-const silent = "The home server isn’t answering. Check that localGPT Home is open on the Mac" + (onMac ? "." : " and that this device is on the home’s private network.");
 
 // The session lives in this page's own storage and is sent by hand. Other servers on this Mac can't read it.
 // Another device also sends the secret it got when it was added. That stays when someone signs out.
@@ -133,6 +132,8 @@ async function checkAccount() {
   }
   if (found.account) state.account = found.account; else if (state.account) signedOut(Boolean(found.needsDevice));
 }
+
+const silent = "The home server isn’t answering. Check that localGPT Home is open on the Mac" + (onMac ? "." : " and that this device is on the home’s private network.");
 
 /// Throws rather than return an answer to a session that has ended.
 async function api(method, path, body, headers = session.headers()) {
