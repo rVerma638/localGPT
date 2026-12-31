@@ -180,6 +180,37 @@ Both answer like `GET /api/tasks`, whose runs now also have `outcome`, `retry`, 
 
 home.v1.db moves to version 14, one way.
 
+## ADR 038 · Handing schedules over
+
+**26 December 2026 · [#52](https://github.com/rVerma638/localGPT/issues/52), on a branch.** Adds to ADR 037. Like the import, it can't be started yet except by tests with invented data.
+
+- **One owner of a schedule at any time.** An imported schedule belongs to localGPT.app until the owner asks Home to take it over. Then the app is stopped first, and Home starts after that.
+- **The app's own rules do the stopping.** Whoever holds the file `control` decides, nothing is published once `stopped` exists, and a stopped schedule never starts again. Home writes that one empty file, and nothing else, in the app's folder.
+- **Home starts in one step,** right after the last slot the app has run. A slot that the app hadn't run yet can still run in Home within the hour.
+- **Cut off anywhere,** it is still the app's, or it is nobody's until the owner asks again. A slot can be missed that way, but not run twice.
+- **When in doubt, paused.** The app's worker holds a file open for as long as it lives, and only the real folder shows that. A copy of the folder, a worker that has ended or a missing file prove nothing, so Home changes nothing and says to stop the schedule in localGPT.app. That settles it.
+- **No way back.** To use the app again, stop the schedule in Home and make a new one there.
+
+`POST /api/migration/schedules/:id` takes Home's ID of the schedule, for the owner only, and answers like `GET /api/digests`. Schedules now have `awaitsHandoff` there. Results that the app made after the import come with another import.
+
+## ADR 037 · Importing localGPT.app's data
+
+**26 December 2026 · [#48](https://github.com/rVerma638/localGPT/issues/48), on a branch.** Completes the first part of ADR 022. No one can start it yet: neither app names a source, so only tests with invented data reach it. The real app still needs a way to get the owner's permission.
+
+- **Into the owner's own account,** by the owner alone. Nobody else sees what comes in.
+- **Chosen by the owner.** Chats, files, facts and digests can be picked one by one, and all come by default. The files of a chosen chat or digest come along.
+- **Running it again adds nothing twice.** Each thing gets an ID worked out from its old one and the person. What is there is left as it is, also when it was renamed or corrected in Home. The rules for "the same" are those of the preview. Something deleted in Home comes back unless it is left out.
+- **An interruption is completed by the next run.** Files, chats and the rest are in three databases, so they can't be saved in one step. Each one is saved whole, files first.
+- **Citations keep their place,** because each file brings the passages it was split into. Every copied file is compared with the original.
+- **Dates.** The app kept none for its chats. They stand together, in their order, at the time it last saved.
+- **Providers.** A chat goes to Home's OpenAI or NVIDIA provider. Without one it can only be read. Adding the provider and importing again settles that. Keys never come along.
+- **Unanswered questions** are kept, marked as such and never sent.
+- **Schedules arrive paused and stay so,** because localGPT.app may still run them. Turning one on is refused until the handoff (ADR 038). Stopped ones stay stopped.
+- **Shared instructions only when asked for,** because they apply to everyone.
+- **No room.** If the files don't fit, nothing is added. Digests, schedules and results beyond Home's limits are left out and counted, older ones first.
+
+`POST /api/migration/contents` lists what can be chosen, with titles. `POST /api/migration/import` takes `{chats?, files?, facts?, digests?, schedules?, instructions?}`, the first four as lists of IDs, and answers `{parts: [{kind, chosen, added, present, left}], unmatched, instructions}`. There is no undo, so the page should offer a backup first. No database version changes.
+
 ## ADR 035 · Personal memory
 
 **26 December 2026 · [#35](https://github.com/rVerma638/localGPT/issues/35), on a branch.** Adds to ADR 033. It changes one rule of the facts: until now they were sent only when chosen for a chat.
@@ -481,6 +512,53 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Restoring pauses schedules,** so two Macs with one backup don't both run them. Their owner starts them again.
 - **Not covered.** Digests written by a model, notifications, waking the Mac, and importing schedules from localGPT.app, which is step 7. home.v1.db moves to version 6, one way.
 
+## ADR 039 · Other devices, as a prototype that no app turns on
+
+**26 December 2026 · Prototype for [#41](https://github.com/rVerma638/localGPT/issues/41).** It builds the server part of [ADR 031](#adr-031--private-access-from-other-devices). `HomeServer` makes `DeviceAccess` only for tests. Without it there is no file, no code and no address but this Mac's. Home listens on 127.0.0.1 either way.
+
+- **A file of its own, `access.v1.db`,** encrypted like the others. `home.v1.db` keeps its version. Backups leave the file out, and a home without an owner deletes it, so a restored or new home has no devices and access is off.
+- **The network is two rules** in `HouseholdNetwork`: which names are its own, and how a public request looks. Tailscale is the first. "Another private network" takes any other HTTPS name. Changing the network or address ends every device, session and code.
+- **A session is tied to its device.** Home saves a digest of the browser's token together with the device's secret. A copied token is worth nothing elsewhere, on the Mac included.
+- **One list says what other devices reach,** `DeviceAccess.reachable`. Whatever isn't on it answers "only on the Mac". A test compares it with every address of the server.
+- **A code is checked before the password,** so a stranger on the network can't guess passwords or make someone wait.
+- **Removing a device** ends its sessions and the replies it started. The person's other devices go on.
+- **Adults only.** A child gets no code and no device, and someone who becomes a child loses theirs. Whether a child may use another device is for the parents to decide later, with a rule of its own.
+- **Newer features stay on the Mac for now:** projects, templates, memory, notices, scheduled questions, the health report and the rules and models for children. The page for other devices ([#44](https://github.com/rVerma638/localGPT/issues/44)) decides which of them it needs. Automatic backups and the move from localGPT.app stay on the Mac by design.
+
+| Request | Who | What it does |
+|---|---|---|
+| `GET /api/admin/access` | Owner, on the Mac | `on`, `network`, `address`, and `networks` with `id`, `name` and `note` |
+| `PUT /api/admin/access` | Owner, on the Mac | `on`, with `network` and `address` when they change. Answers like `GET` |
+| `POST /api/devices/code` | Anyone signed in, on the Mac. `person` for someone an admin manages | `link` and `expires`. The code follows `#device=` |
+| `POST /api/devices` | A device with a code | `code`, `name`, `password`, `device`. Answers with `account`, `session` and `secret`, which the page then sends as `X-Home-Device` |
+| `GET /api/devices` | Your own, and everyone's for an admin | `device`, `person`, `isYours`, `isThis` |
+| `DELETE /api/devices/:id` | Your own, or any for an admin | Ends it at once |
+
+`GET /api/state` adds `needsDevice: true` on a device that isn't enrolled. All of these answer 404 where the prototype is off, after the check of who asks.
+
+### On the page
+
+**Added for [#44](https://github.com/rVerma638/localGPT/issues/44), on a branch.** Shown only where `GET /api/devices` answers, so in neither app today.
+
+- **Your account lists a person's own devices** with name, day of last use and when each was added. An admin sees everyone else's under People. Either can remove one.
+- **Signing out and removing are different.** A device that signs out, or is signed out from the Mac, stays in the list and needs only the password. A removed one needs a new link from the Mac.
+- **A removed device clears itself** when its reply stops, at its next request, or within ten seconds. It then forgets its secret. The same happens when access is turned off, but the device keeps its secret, because Home keeps the device.
+- **What works only on the Mac isn't offered elsewhere:** links for devices, invitations and new passwords, the recovery code and Backup.
+- **Newer parts aren't offered elsewhere either, because the server answers them only on the Mac:** projects, templates, memory, scheduled questions, news of results, and renaming or removing a folder. A search there says how many more chats are in projects. To offer one of them, add its addresses to `DeviceAccess.reachable` and take out its check of `onMac` in `app.js`.
+- **A child's account shows no devices,** because children can't have any.
+
+### On a phone's home screen
+
+**Added for [#46](https://github.com/rVerma638/localGPT/issues/46), on a branch.**
+
+- **Home can be put on the home screen** and opens there without the browser around it. The page names a manifest and icons, which any device can load. They hold nothing about the home.
+- **Nothing is kept for use without a connection.** There is no service worker and no cache, and every answer says `no-store`. Opened offline, a phone shows its own message instead of Home. A small offline page would look better, but it would be the first thing Home leaves in a browser's cache, so it needs a reason.
+- **The app and Safari are two devices.** On an iPhone the app has storage of its own, and a link from the Mac opens in Safari. So the page also takes a pasted link, and Safari says to add Home to the home screen first.
+- **Home comes back by itself.** If it couldn't be reached when it opened, the page tries again when the connection returns, when someone comes back to it and every ten seconds. Nothing is sent again.
+- **What is on the screen stays there** while a phone has no connection. A removed device clears itself once it reaches Home again.
+
+**Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
+
 ## ADR 031 · Private access from other devices
 
 **26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
@@ -491,18 +569,64 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
 
+## ADR 050 · Installing and updating Home
+
+**30 December 2026 · Pending the owner's Mac.** Updates are one-way for the data, and an app opened from the build folder upgraded it at once.
+
+- **One script.** `scripts/install-home.sh` builds, turns Home off, copies the data, tries the upgrade and only then puts the app in Applications. Until then the earlier app and data stay as they are.
+- **A rehearsal.** The new app, started with `--rehearse`, copies the copy, upgrades that and opens every person's chats and files, which otherwise happens only when they are used. It checks each database and compares a digest of every row, in the columns it had. Two differences are allowed: files of projects that were already deleted, and replies that were cut off, which become failed. It doesn't compare the search index, which is made from the passages.
+- **Replaced as a pair.** Replacements are copied beside the app and the data and compared before either moves. They get names with a random part, and a journal records those names before anything is made. The script moves only what a journal in the exact form it writes names, and refuses any other. A failure, an interruption or a power cut is undone, at once or by the next run, or finished if the whole pair was already in place. Someone may have used Home in between, so whatever stands at a real place is moved to the copies folder, never deleted. `scripts/test-install-faults.sh` stops the script at every command that changes a file.
+- **A way back.** `--back` returns to the earlier app and data, and can be repeated until Home has answered. What was added since is moved to the copies folder, not merged. The owner removes old copies by hand.
+- **Refused.** A home whose restore isn't finished, one without an accounts file, and any link in the data, which could lead a change outside the copy.
+- **Not a backup.** The copies need the key in this Mac's Keychain.
+- **Signing.** The app is signed without a certificate, so macOS can ask for the Keychain again after each update.
+
+## ADR 049 · Files in one chat
+
+**28 December 2026 · [#31](https://github.com/rVerma638/localGPT/issues/31), on a branch, pending checks on the owner's Mac.** Until now a chat could ask only about files from Files and facts, chosen before its first question.
+
+- **A file can be added to a chat alone.** It is saved in `chat-files-<person>.v1.db`, a library like the others, made when it is first needed. No list, search, digest, scheduled question or project sees it, and neither does anyone else. That also holds in a project's chat: a file for everyone there belongs in the project.
+- **Adding sends nothing.** Passages from a file go to a provider only with a question that names the file, or that follows one in the same chat.
+- **A chat's files can change.** `files` in a question replaces the chat's list from that question on, in the same step that saves the question. A refused question changes nothing. Without `files` the chat keeps its list.
+- **Earlier answers stay.** Taking a file out doesn't take back what was said about it, and the conversation so far still goes along with later questions. So the rule of [ADR 018](#adr-018--knowledge-in-home) holds for every file that the chat lists or an answer in it was given as a source: if one was removed, or is no longer this person's to use, the chat can be read but not continued. Leaving that file out doesn't change this.
+- **A file goes with its last chat.** It stays while a chat lists it or an answer cites it, also in a chat of a project that the person is out of now. One that was never sent goes when the page takes it out. Otherwise it goes the next time the person adds a file or deletes a chat, once it is a day old.
+- **The same file twice is two files.** Each can be in a question that isn't sent yet, for example in two tabs, so taking one out or deleting its chat leaves the other. Clean-up runs where questions are accepted, so it can't remove a file whose question is just being sent.
+- **Backups include these files.** Limits and file types are those of Files and facts, and count separately. No database version changes.
+- **The page names every file above Send,** in a new chat and in one that exists, with a button that takes it out. It says that nothing was sent when a file is added, which files the next question adds or leaves out, and that the conversation so far still goes along. Send waits while a file is being added. A choice that wasn't sent stays with its chat until the page is reloaded.
+
+| Request | What it does |
+|---|---|
+| `POST /api/chat-files` | The body is the file and `X-File-Name` its name, as for `/api/files`. Answers with the file, and `onlyInChats: true` |
+| `DELETE /api/chat-files/:id` | Removes one that no chat uses. One that is in use stays, and the answer is the same |
+| `POST /api/messages` | `files` now also works with `chat`. An empty list takes all of them out |
+| `GET /api/chats/:id` | `files` includes these. `chat.files` lists more than `files` when one was removed |
+| `GET` and `DELETE /api/files/:id`, `/original`, `/pages/:page` | Work for these too. This `DELETE` removes the file for good, also from chats |
+
+Child accounts can't use files yet, here as elsewhere.
+
 ## ADR 018 · Knowledge in Home
 
 **24 December 2026 · Step 5, on a branch, pending checks on the owner's Mac.**
 
 - **One library per person, and one shared.** Each is a separate encrypted file with a key of its own, using the library from localGPT.app. A search opens only the person's own library and the shared one, so it can't return, count or rank anyone else's text. Results from the two take turns, because scores from separate indexes can't be compared.
 - **Who changes what.** Everyone manages their own files and facts. Admins manage the shared ones. No page shows an admin another person's files.
-- **A chat keeps its files,** as it keeps its model. The server checks them again for every question. If one was removed, the chat can be read but not continued, because its earlier answers rest on a file someone took away.
+- **A chat keeps its files,** as it keeps its model, unless a question names others ([ADR 049](#adr-049--files-in-one-chat)). The server checks them again for every question. If one was removed, the chat can be read but not continued, because its earlier answers rest on a file someone took away.
 - **Only matching passages are sent,** up to 32 KB with each question, marked as untrusted text. When nothing matches, nothing is sent. A question about a single file uses its opening passages instead. They count toward the monthly limit like any message.
 - **Citations are checked.** A marker that matches no passage, or a reply without one, shows a warning. A citation opens the passage, and for a PDF a picture of the page, drawn by the server because browsers differ in opening a PDF at a page.
 - **Facts are chosen like files.** They are never sent unasked and never written by a model. A corrected fact keeps its place in chats, and the next question uses the new words. An old citation says that the fact has changed since.
 - **Backups include every library.** home.v1.db moves to version 5 and each chat file to version 2, one way.
 - **Not covered.** Scans, other file types, search by meaning, and importing from localGPT.app, which is step 7. The proposed "dream" process that would tidy knowledge in the background stays a proposal.
+
+## ADR 032 · Diagnostics without private details
+
+**26 December 2026 · [#58](https://github.com/rVerma638/localGPT/issues/58), on a branch, pending checks on the owner's Mac.** Someone who helps with a problem needs to know how Home is doing, not what is in it.
+
+- **Nothing typed by a person can get in.** The report holds numbers, dates, yes or no, and words from fixed lists. It has no field for free text, so names, addresses, model names, folder paths and error messages have no place to go. The build is kept only as a number.
+- **What it says.** Build, macOS version, processor and running time. Database version, count and size, and whether space is low. For each provider its kind, last problem, models turned on and days since a reply. The age of the last backup. Whether the scheduler looks, what is overdue, and how recent runs went.
+- **Seen before it is saved.** The server returns the report with the exact words to pass on. The page shows those words and saves the same ones to a file when the owner chooses to. No address sends them anywhere, and asking changes nothing and contacts no provider.
+- **For the owner only,** like backups.
+- **Automatic backups count** (ADR 025). They set the same date as one made by hand.
+- **Not covered.** Crash logs, checking every database for damage, and counts of scheduled questions (ADR 026), which are turned off. If looking for them fails, the scheduler still says so.
 
 ## ADR 017 · Limits, activity and backup
 

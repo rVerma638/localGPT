@@ -14,7 +14,7 @@ struct ChatSummary: Codable, Equatable {
     let providerName: String
     let model: String
     let updated: Date
-    /// The files and facts this chat asks about. Set when it starts, like its model.
+    /// The files and facts this chat asks about. A later question can change them.
     var files: [UUID] = []
     var pinned = false
     /// Out of the main list, and read-only until it is restored.
@@ -212,8 +212,9 @@ final class ChatStore: Sendable {
         String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     }
 
-    /// Saves the question and an empty reply before anything is sent. Returns the reply's ID.
-    func begin(_ prompt: String, in chat: UUID, citations: [Citation]? = nil) throws -> Int {
+    /// Saves the question and an empty reply before anything is sent, with the chat's new files if they changed. Returns the
+    /// reply's ID.
+    func begin(_ prompt: String, in chat: UUID, citations: [Citation]? = nil, files: [UUID]? = nil) throws -> Int {
         try checkVisible(chat)
         let now = Int(Date().timeIntervalSince1970)
         return try db.locked {
@@ -224,6 +225,7 @@ final class ChatStore: Sendable {
                     throw Self.isArchived
                 }
                 guard db.changes == 1 else { throw Self.missing }
+                if let files { try db.execute("UPDATE chat SET files = ? WHERE id = ?", [.text(try Self.text(files)), .text(chat.uuidString)]) }
                 try db.execute(insert, [.text(chat.uuidString), .text("user"), .text(prompt), .text("done"), .int(now), .text("")])
                 try db.execute(insert, [.text(chat.uuidString), .text("assistant"), .text(""), .text("pending"), .int(now),
                                         .text(try citations.map(Self.text) ?? "")])

@@ -454,6 +454,117 @@ final class MigrationTests: HomeTestCase {
         }
     }
 
+    /// The install script tries an upgrade on a copy before it touches the home.
+    func testAnUpgradeIsRehearsedWithoutChangingTheCopy() throws {
+        for version in 1...home.steps.count {
+            let place = subfolder("rehearsal \(version)"), copy = place.appendingPathComponent("copy")
+            try make(home, version: version, in: copy)
+            try make(chats, version: min(version, chats.steps.count), in: copy)
+            _ = try Library(file: copy.appendingPathComponent(HomeStore.libraryFile(kim.id)),
+                            key: HomeStore.derived(SymmetricKey(data: key), "files/\(PastVersions.kim)"))
+            func bytes() throws -> [String: Data] {
+                Dictionary(uniqueKeysWithValues: try FileManager.default.contentsOfDirectory(atPath: copy.path).map {
+                    ($0, try Data(contentsOf: copy.appendingPathComponent($0)))
+                })
+            }
+            let before = try bytes()
+            let found = try UpgradeRehearsal.run(on: copy, key: key)
+            XCTAssertEqual([found.people, found.chats, found.messages, found.files], [2, 1, 2, 0], "version \(version)")
+            XCTAssertEqual(try bytes(), before, "version \(version)")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: place.path), ["copy"], "nothing is left behind")
+        }
+    }
+
+    func testARehearsalFailsWhenTheUpgradeWould() throws {
+        let place = subfolder("rehearsal"), copy = place.appendingPathComponent("copy")
+        XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: key), "no home")
+        try make(home, version: 3, in: copy)
+        try make(chats, version: 1, in: copy)
+        XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: Data(repeating: 9, count: 32)), "another key")
+        let db = try raw(chats, in: copy)
+        try db.locked { try db.execute("PRAGMA user_version = 99") }
+        XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: key)) { XCTAssertEqual($0 as? LibraryError, .newer) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: place.path), ["copy"])
+    }
+
+    /// The upgrade is made to lose or change one thing, which the comparison has to notice.
+    func testARehearsalNoticesWhatAnUpgradeLoses() throws {
+        let changes = ["DELETE FROM schedule", "UPDATE setting SET value = 'x' WHERE name = 'instructions'", "UPDATE account SET role = 'admin' WHERE name = 'Kim'",
+                       "DELETE FROM allowance", "UPDATE usage SET output = output + 1", "DROP TABLE run"]
+        for (index, change) in changes.enumerated() {
+            let copy = subfolder("loses \(index)").appendingPathComponent("copy")
+            try make(home, version: 7, in: copy)
+            try make(chats, version: 3, in: copy)
+            let db = try raw(home, in: copy)
+            // Runs in the middle of the upgrade, at the first change to a row that version 9 makes.
+            if change.hasPrefix("DROP") {
+                try db.locked { try db.execute(change) }
+                XCTAssertNoThrow(try UpgradeRehearsal.run(on: copy, key: key), "what was gone before isn't the upgrade's doing")
+            } else {
+                try db.locked { try db.execute("CREATE TRIGGER slip AFTER UPDATE OF provider_id ON usage BEGIN \(change); END") }
+                XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: key), change) {
+                    guard case UpgradeRehearsal.Problem.changed = $0 else { return XCTFail("\(change): \($0)") }
+                }
+            }
+        }
+    }
+
+    func testARehearsalAllowsOnlyDeletedProjectsToGo() throws {
+        let copy = subfolder("projects").appendingPathComponent("copy"), gone = UUID(), kept = UUID()
+        do {
+            let store = try { try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true); return try HomeStore(folder: copy, key: key) }()
+            for project in [gone, kept] {
+                try store.db.locked { try store.db.execute("INSERT INTO project VALUES (?, 'P', 0)", [.text(project.uuidString)]) }
+                _ = try store.library(ofProject: project)
+            }
+        }
+        XCTAssertNoThrow(try UpgradeRehearsal.run(on: copy, key: key))
+        let db = try raw(home, in: copy)
+        try db.locked { try db.execute("UPDATE project SET deleted = 1 WHERE id = ?", [.text(gone.uuidString)]) }
+        XCTAssertNoThrow(try UpgradeRehearsal.run(on: copy, key: key))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.appendingPathComponent(HomeStore.projectFile(gone)).path), "the copy itself is only read")
+    }
+
+    func testARehearsalAllowsAReplyThatWasCutOff() throws {
+        let copy = subfolder("cut off").appendingPathComponent("copy")
+        try make(home, version: 7, in: copy)
+        try make(chats, version: 3, in: copy)
+        let db = try raw(chats, in: copy)
+        try db.locked { try db.execute("UPDATE message SET state = 'pending' WHERE role = 'assistant'") }
+        XCTAssertEqual(try UpgradeRehearsal.run(on: copy, key: key).messages, 2)
+    }
+
+    func testARehearsalRefusesAnUnfinishedRestoreAndLinks() throws {
+        let files = FileManager.default
+        let copy = subfolder("odd").appendingPathComponent("copy"), outside = subfolder("outside")
+        try make(home, version: 3, in: copy)
+        try make(home, version: 3, in: outside)
+        let sentinel = outside.appendingPathComponent(home.file)
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sentinel.path)
+        let bytes = try Data(contentsOf: sentinel)
+        func assertRefused(_ problem: UpgradeRehearsal.Problem) throws {
+            XCTAssertThrowsError(try UpgradeRehearsal.run(on: copy, key: key)) { XCTAssertEqual($0 as? UpgradeRehearsal.Problem, problem) }
+            XCTAssertEqual(try Data(contentsOf: sentinel), bytes)
+            XCTAssertEqual(try files.attributesOfItem(atPath: sentinel.path)[.posixPermissions] as? Int, 0o644)
+        }
+        // A file, a folder of a restore, and something deeper.
+        let library = copy.appendingPathComponent(HomeStore.libraryFile(nil)), restore = copy.appendingPathComponent(HomeStore.decided)
+        try files.createSymbolicLink(at: library, withDestinationURL: sentinel)
+        try assertRefused(.link(library.lastPathComponent))
+        try files.removeItem(at: library)
+        try files.createSymbolicLink(at: restore, withDestinationURL: outside)
+        try assertRefused(.link(restore.lastPathComponent))
+        try files.removeItem(at: restore)
+        try files.createDirectory(at: restore, withIntermediateDirectories: false)
+        try assertRefused(.unfinishedRestore)
+        try files.createSymbolicLink(at: restore.appendingPathComponent(home.file), withDestinationURL: sentinel)
+        try assertRefused(.link(home.file))
+        // The home itself.
+        try files.removeItem(at: copy)
+        try files.createSymbolicLink(at: copy, withDestinationURL: outside)
+        try assertRefused(.link("copy"))
+    }
+
     /// Backups began with version 4. One made then opens on a new Mac today.
     func testBackupsOfPastVersionsOpen() throws {
         for past in 4...home.steps.count {
