@@ -170,6 +170,15 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .compose select { border: 0; min-height: 40px; width: auto; max-width: 70%; background-color: transparent; font-size: 14px; color: var(--quiet); }
 .compose .bad { margin: 0 8px 8px; font-size: 14px; }
 
+/* A child's account */
+.helpline { flex: none; padding: 8px 20px; background: var(--side); border-bottom: 1px solid var(--line); font-size: 14px; }
+.helpline a { font-weight: 600; white-space: nowrap; }
+.section .lines + p { margin-top: 12px; }
+.limits p { margin: 0 8px 10px; }
+.limits button { margin: 0 8px 10px; }
+.limits .panel { margin: 0 0 10px; }
+.limits .panel > *, .limits .panel button { margin: 0; }
+
 /* Providers */
 .section { padding-block: 24px; border-top: 1px solid var(--line); }
 .section:first-of-type { border-top: 0; padding-top: 8px; }
@@ -217,7 +226,7 @@ summary { cursor: pointer; color: var(--tint); }
   .compose .choices button { padding-inline: 8px; }
   .compose .row > .main { margin-left: auto; }
   .compose select { flex: 1 0 100%; max-width: 100%; min-height: 44px; }
-  header { padding-inline: 12px; }
+  header, .helpline { padding-inline: 12px; }
   main { padding-left: env(safe-area-inset-left); }
   .panel { padding: 14px; }
 }
