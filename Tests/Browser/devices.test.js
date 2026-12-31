@@ -58,7 +58,6 @@ class Caller {
 function setting(name, body) {
   test(name, { timeout: 120_000 }, async () => {
     const provider = new FakeProvider(), server = new Server(), network = new Network();
-    server.env = { HOME_TEST_OTHER_DEVICES: "1" };
     try {
       await provider.start();
       await server.start();

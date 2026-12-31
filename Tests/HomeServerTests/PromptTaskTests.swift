@@ -67,9 +67,10 @@ final class PromptTaskTests: HomeTestCase {
         }
     }
 
-    func testEveryBuildShipsWithItOff() async throws {
+    func testNothingRunsWhileItIsOff() async throws {
         try await withTask { _, _, server, fake, provider, id in
-            // The same home, opened the way the app does.
+            try self.turnOff(.questions, server)
+            // Opened again, the way the app does.
             let shipped = try HomeServer(folder: self.folder, key: self.key)
             XCTAssertFalse(shipped.runsPromptTasks)
             try await shipped.runDueTasks(now: self.at(1))
@@ -163,7 +164,7 @@ final class PromptTaskTests: HomeTestCase {
             XCTAssertNotNil(run)
             XCTAssertNil(try server.store.claim(due[0].task, for: id, due: due[0].due, now: self.at(1)), "only one may send")
             // Home stops here and starts again.
-            let next = try HomeServer(folder: self.folder, key: self.key, runsPromptTasks: true)
+            let next = try HomeServer(folder: self.folder, key: self.key, features: [.questions])
             try next.store.endInterruptedTaskRuns()
             try await next.runDueTasks(now: self.at(1.1))
             let runs = try next.store.taskRuns(of: id)
@@ -177,7 +178,7 @@ final class PromptTaskTests: HomeTestCase {
 
     func testTwoServersSendOneRun() async throws {
         try await withTask { _, _, server, fake, _, id in
-            let other = try HomeServer(folder: self.folder, key: self.key, runsPromptTasks: true)
+            let other = try HomeServer(folder: self.folder, key: self.key, features: [.questions])
             await withTaskGroup(of: Void.self) { group in
                 for number in 0..<8 { group.addTask { try? await (number % 2 == 0 ? server : other).runDueTasks(now: self.at(1)) } }
             }

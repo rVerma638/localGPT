@@ -1,6 +1,6 @@
 # Children's accounts
 
-The rules for children's accounts in localGPT Home, for [#49](https://github.com/rVerma638/localGPT/issues/49). The reasons are in [ADR 040](decisions.md). **No app offers child accounts yet.** Turning them on is the owner's decision, after an independent review.
+The rules for children's accounts in localGPT Home, for [#49](https://github.com/rVerma638/localGPT/issues/49). The reasons are in [ADR 040](decisions.md). They start off, and the owner or an admin turns them on in **Features** ([ADR 051](decisions.md)).
 
 ## The test for everything else
 
@@ -79,7 +79,7 @@ No filter catches everything. That is one reason why parents can read a child's 
 
 ## What parents see
 
-Parents can read a child's chats and change nothing in them, and the child's page says so. If an account was an adult's before, the chats from that time stay private. The screens and the exact words are [#56](https://github.com/rVerma638/localGPT/issues/56), and child accounts stay off until they are built. The server's part is in [ADR 045](decisions.md).
+Parents can read a child's chats and change nothing in them, and the child's page says so. If an account was an adult's before, the chats from that time stay private. The screens and the exact words are [#56](https://github.com/rVerma638/localGPT/issues/56). The server's part is in [ADR 045](decisions.md).
 
 ## What Home can't change
 

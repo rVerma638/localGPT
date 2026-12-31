@@ -1,4 +1,4 @@
-// A child's rules and questions, as parents see them. No app offers child accounts.
+// A child's rules and questions, as parents see them.
 const { assert, eventually, workflow } = require("./helper");
 
 const group = (parent, title) => parent.page.locator("details", { has: parent.page.locator("summary", { hasText: title }) }).last();

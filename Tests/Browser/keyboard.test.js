@@ -111,7 +111,7 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
   const problems = [];
   for (const width of [1200, 390]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const name of ["New chat", "Files and facts", "Projects", "Digests", "Providers and models", "People", "Usage and activity", "Backup", "Your account"]) {
+    for (const name of ["New chat", "Files and facts", "Projects", "Digests", "Providers and models", "People", "Features", "Usage and activity", "Backup", "Your account"]) {
       await owner.goTo(name);
       if (name === "New chat") {
         // By keyboard, so that something has the focus. Safari gives none to a clicked button, and without a toolbar

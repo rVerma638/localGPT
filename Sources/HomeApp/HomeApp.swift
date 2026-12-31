@@ -267,7 +267,7 @@ private struct HomeWindow: View {
 
     private var detail: String {
         switch home.status {
-        case .on: return "Open it in a browser on this Mac. Other devices can’t connect yet. "
+        case .on: return "Open it in a browser on this Mac. Other devices can connect only if you allow it in Features. "
             + (home.background ? "It stays on when you quit this app." : "It stays on when you close this window. Quitting the app turns it off.")
         case .off: return "Your chats and settings stay encrypted on this Mac."
         case .starting: return "macOS may ask to use your keychain. Approve it to unlock your saved data."

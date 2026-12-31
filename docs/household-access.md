@@ -2,7 +2,7 @@
 
 [Plan](backlog.md) · [Decisions](decisions.md) · Issue [#39](https://github.com/rVerma638/localGPT/issues/39)
 
-**Design, 26 December 2026.** Home still accepts connections from its own Mac and nowhere else. Nothing here is installed or switched on. The owner asked for access that can be turned on or off and for a network provider that can be switched. A prototype of the server part exists and no app turns it on ([ADR 039](decisions.md)). The [answers](#decisions) say what the owner decided and what is still a working choice for the prototype in [#41](https://github.com/rVerma638/localGPT/issues/41).
+**Design, 26 December 2026.** Home still accepts connections from its own Mac and nowhere else. The owner asked for access that can be turned on or off and for a network provider that can be switched. It is built into Home, off until the owner turns it on ([ADR 039](decisions.md), ADR 051), and not tried on a real network yet. The [answers](#decisions) say what the owner decided and what is still a working choice for the prototype in [#41](https://github.com/rVerma638/localGPT/issues/41).
 
 ## Proposal in short
 

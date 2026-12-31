@@ -2,9 +2,9 @@ import ChatCore
 import Foundation
 import Hummingbird
 
-/// Questions that Home asks by itself. Off in every build until someone decides to turn it on.
+/// Questions that Home asks by itself. Off until an admin turns them on in Features.
 extension HomeServer {
-    private static let notYet = HomeError.busy("Scheduled questions aren’t available in this version of localGPT Home.")
+    private static let notYet = HomeError.busy("Scheduled questions are turned off in this home. An admin can turn them on in Features.")
 
     private struct TaskView: Encodable {
         let id: UUID
@@ -162,6 +162,8 @@ extension HomeServer {
         guard runsPromptTasks else { return }
         for (task, person, due) in try store.dueTasks(now: clock()) {
             let now = clock()
+            // Someone may have turned them off since the last one.
+            guard runsPromptTasks else { return }
             // Too late by now, or another run is due. The next look settles that.
             guard task.timing.standing(first: task.first, processed: task.processed, now: now) == .due(due) else { continue }
             // One person's trouble must not hold up the others.

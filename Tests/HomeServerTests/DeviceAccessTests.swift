@@ -69,10 +69,8 @@ private final class Remote {
 final class DeviceAccessTests: HomeTestCase {
     private static let form: [String: Any] = ["on": true, "network": "tailscale", "address": Remote.address]
 
-    override func server() throws -> HomeServer { try HomeServer(folder: folder, key: key, otherDevices: true) }
-
     private func withAccess(children: Bool = false, _ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
-        try await withHome(children: children, otherDevices: true) { owner, server, fake, provider in
+        try await withHome(children: children) { owner, server, fake, provider in
             try await owner.call(.put, "/api/admin/access", Self.form)
             try await body(owner, server, fake, provider)
         }
@@ -93,25 +91,8 @@ final class DeviceAccessTests: HomeTestCase {
 
     // MARK: Off
 
-    func testNoAppAllowsIt() async throws {
-        let server = try HomeServer(folder: folder, key: key)
-        XCTAssertNil(server.devices)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(DeviceAccess.file).path))
-        try await server.application().test(.router) { client in
-            let owner = Browser(client)
-            try await self.setUp(owner, server)
-            try await owner.call(.put, "/api/admin/access", Self.form, expect: 404)
-            try await owner.call(.post, "/api/devices/code", [:], expect: 404)
-        }
-        try await Remote(server).call(.get, "/", expect: 403)
-        let apps = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/HomeApp").standardizedFileURL
-        for file in try FileManager.default.contentsOfDirectory(at: apps, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
-            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("otherDevices"), file.lastPathComponent)
-        }
-    }
-
     func testItIsOffUntilTheOwnerTurnsItOn() async throws {
-        try await withHome(otherDevices: true) { owner, server, _, _ in
+        try await withHome { owner, server, _, _ in
             let remote = Remote(server)
             try await remote.call(.get, "/", expect: 403)
             let before = try await owner.object(.get, "/api/admin/access")
@@ -189,7 +170,7 @@ final class DeviceAccessTests: HomeTestCase {
         let onlyOnTheMac = all.subtracting(DeviceAccess.reachable)
         XCTAssertEqual(onlyOnTheMac, [
             "GET /api/presence/:challenge", "POST /api/setup", "POST /api/join", "POST /api/join/check", "POST /api/restore",
-            "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
+            "PUT /api/admin/features", "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
             "POST /api/admin/providers", "PATCH /api/admin/providers/:id", "DELETE /api/admin/providers/:id",
             "GET /api/admin/access", "PUT /api/admin/access", "POST /api/devices/code",
             // The health report is for someone at the Mac.
@@ -480,8 +461,8 @@ final class DeviceAccessTests: HomeTestCase {
         // A home without an owner is new, whatever an earlier one left in the folder.
         try FileManager.default.removeItem(at: folder.appendingPathComponent(HomeStore.file))
         let fresh = try server()
-        XCTAssertEqual(try fresh.devices?.devices(), [])
-        XCTAssertEqual(try fresh.devices?.settings(), DeviceAccess.Settings())
+        XCTAssertEqual(try fresh.devices.devices(), [])
+        XCTAssertEqual(try fresh.devices.settings(), DeviceAccess.Settings())
     }
 
     func testNothingSecretIsSavedOrLogged() async throws {

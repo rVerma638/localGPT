@@ -95,7 +95,13 @@ On the first day, make a backup code and a recovery code, print both, and downlo
 - **Digests.** Pick up to four text files, and Home lists their open checklist items or first lines, with links to each line. Run one by hand, or once, daily or weekly. The browser can be closed, but Home must be on. A run missed by over an hour is skipped. Nothing is sent to a provider.
 - **Move to another Mac.** Turn Home off on the old Mac. On the new one, open localGPT Home, choose **Open in Browser**, then **Restore a backup instead**. Everyone signs in again with the password they had, and starts their schedules again.
 
-Child accounts are planned and not available yet.
+### Features that start off
+
+The owner and admins turn these on or off in **Features**, at any time and without losing anything.
+
+- **Children's accounts.** Invite a child in **People**, then choose the models, hours, limits and topics. Parents can read a child's chats. How well a real model sorts a child's questions hasn't been checked yet, so try it yourself first.
+- **Scheduled questions.** Home asks a question by itself at set times, once its person has approved it. The provider may charge for it.
+- **Access from other devices.** Only the owner sets this up, through a private network such as Tailscale. It hasn't been tried on a real network yet.
 
 Each message sends the chat so far, the shared instructions, matching passages when the chat asks about files, and the date, time and time zone to the provider of the model you chose, and can incur charges. The app's limits count tokens, not money, so also set a spending limit in each provider's account. Data is in `~/Library/Application Support/localGPT Home`. Closing the window leaves the server on. Quitting the app turns it off, unless **Keep Home on in the background** is on in the app window. Then Home starts when you log in to the Mac and stays on without the app. It can't run while the Mac is asleep. Keep the app in one place while this is on, such as the Applications folder.
 

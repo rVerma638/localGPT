@@ -4,7 +4,7 @@
 
 ## ADR 046 · The children's words and choices in one text file
 
-**27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts stay turned off in every app.
+**27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts start off (ADR 051).
 
 The owner asked to change these without code. `Sources/HomeServer/children.md` is the version that ships. It holds the replies to the child, the notes to parents, the AI's instructions, the topics, the presets by age, the helplines to pick from, and what parents get for each kind of worry.
 
@@ -142,7 +142,7 @@ Rules and wishes are kept as settings, and use comes from the ledger, so the dat
 
 ## ADR 040 · Children's accounts and their rules
 
-**27 December 2026 · [#49](https://github.com/rVerma638/localGPT/issues/49), on a branch.** Replaces the note about children in ADR 015. The rules themselves are in [children.md](children.md). Child accounts stay turned off in every app.
+**27 December 2026 · [#49](https://github.com/rVerma638/localGPT/issues/49), on a branch.** Replaces the note about children in ADR 015. The rules themselves are in [children.md](children.md). Child accounts start off, and an admin turns them on (ADR 051).
 
 - **Defaults, not locks.** The owner decided that parents can change every control. Each child starts with the defaults and has rules of their own.
 - **Parents are the owner and admins,** the people who already manage accounts. A child account belongs to all of them, so there is no separate link between a parent and a child.
@@ -344,7 +344,7 @@ Chat files move to version 6, one way. home.v1.db keeps its version.
 - **The answer stays an ordinary chat.** The history links to it and keeps no copy, so deleting the chat deletes the answer.
 - **A question without a valid approval says so,** because its runs are skipped. There is no form for a new question and no button to approve one yet. Both belong with the decision to turn tasks on.
 
-Only the test server can turn tasks on. The way to do so is visible inside this package only, and both apps use another one that can't.
+An admin turns tasks on in the app (ADR 051).
 
 ## ADR 028 · Limits for tasks
 
@@ -376,7 +376,7 @@ There is no new database version, because version 10 has not left its branch.
 
 **26 December 2026 · [#34](https://github.com/rVerma638/localGPT/issues/34), on a branch and turned off.** Adds to digests (ADR 019), which stay as they are and still send nothing.
 
-- **Off in every build.** A run can cost money while nobody watches. The app has no switch for it until spending limits for tasks ([#43](https://github.com/rVerma638/localGPT/issues/43)) and approval ([#50](https://github.com/rVerma638/localGPT/issues/50)) are connected. Tests turn it on in code, against a made-up provider.
+- **Off until an admin turns it on** (ADR 051). A run can cost money while nobody watches, so each task has a spending limit ([#43](https://github.com/rVerma638/localGPT/issues/43)) and needs approval ([#50](https://github.com/rVerma638/localGPT/issues/50)).
 - **Fixed when it is made.** A task keeps its words, files, provider and model. There is no editing. Another choice is another task.
 - **The model must have answered here,** when the task is made and again right before each run. If it is off, removed, untried with the current key or didn't work last time, the run is blocked, the task stops and says why. No other model is tried.
 - **A slot is used up before anything is sent.** A crash can lose a run, but never send it twice. A run that was being sent when Home stopped says that the provider may have received it.
@@ -512,9 +512,9 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Restoring pauses schedules,** so two Macs with one backup don't both run them. Their owner starts them again.
 - **Not covered.** Digests written by a model, notifications, waking the Mac, and importing schedules from localGPT.app, which is step 7. home.v1.db moves to version 6, one way.
 
-## ADR 039 · Other devices, as a prototype that no app turns on
+## ADR 039 · Access from other devices
 
-**26 December 2026 · Prototype for [#41](https://github.com/rVerma638/localGPT/issues/41).** It builds the server part of [ADR 031](#adr-031--private-access-from-other-devices). `HomeServer` makes `DeviceAccess` only for tests. Without it there is no file, no code and no address but this Mac's. Home listens on 127.0.0.1 either way.
+**26 December 2026 · Prototype for [#41](https://github.com/rVerma638/localGPT/issues/41).** It builds the server part of [ADR 031](#adr-031--private-access-from-other-devices). It started as a prototype for tests only. Since ADR 051 it is in the app, off until the owner turns it on. Home listens on 127.0.0.1 either way.
 
 - **A file of its own, `access.v1.db`,** encrypted like the others. `home.v1.db` keeps its version. Backups leave the file out, and a home without an owner deletes it, so a restored or new home has no devices and access is off.
 - **The network is two rules** in `HouseholdNetwork`: which names are its own, and how a public request looks. Tailscale is the first. "Another private network" takes any other HTTPS name. Changing the network or address ends every device, session and code.
@@ -534,7 +534,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 | `GET /api/devices` | Your own, and everyone's for an admin | `device`, `person`, `isYours`, `isThis` |
 | `DELETE /api/devices/:id` | Your own, or any for an admin | Ends it at once |
 
-`GET /api/state` adds `needsDevice: true` on a device that isn't enrolled. All of these answer 404 where the prototype is off, after the check of who asks.
+`GET /api/state` adds `needsDevice: true` on a device that isn't enrolled.
 
 ### On the page
 
@@ -557,7 +557,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Home comes back by itself.** If it couldn't be reached when it opened, the page tries again when the connection returns, when someone comes back to it and every ten seconds. Nothing is sent again.
 - **What is on the screen stays there** while a phone has no connection. A removed device clears itself once it reaches Home again.
 
-**Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. Before an app turns it on, the owner decides, and the checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) have to pass.
+**Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. The checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) are still to do.
 
 ## ADR 031 · Private access from other devices
 
@@ -568,6 +568,24 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **The network can be switched.** Home keeps its own protections and asks a network for two rules only: which addresses are its own, and how a public request looks. Switching ends every enrolled device.
 - **Off until the owner turns it on.** Turning it off in Home is enough by itself, and the Mac always keeps working.
 - **Keys, backups, codes, setup and takeover stay on the Mac.**
+
+## ADR 051 · Features that a home turns on in the app
+
+**31 December 2026.** Replaces "off in every app" in ADR 026, 039, 040 and 046. The owner decided that children's accounts, scheduled questions and access from other devices are features to configure in Home, not switches in the code that need a new build.
+
+- **Each starts off.** The owner and admins turn children's accounts and scheduled questions on or off in **Features**. Access from other devices keeps its own settings (ADR 039), because it needs a network and an address, and only the owner changes it.
+- **A setting of the home,** saved in the encrypted accounts file, in backups, and written to the activity log. The database version stays.
+- **Off is checked by the server** at each request and again right before a child's question is sent. If the setting can't be read, it counts as off.
+- **Turning children's accounts off** stops their replies and refuses new questions. Accounts, chats and rules stay, and parents can still read and change them.
+- **Turning scheduled questions off** sends no more of them. One that is already on its way still arrives. Limits and approval (ADR 028, 029) apply as before, so turning them on sends nothing by itself that its person hasn't approved.
+- **Only on the Mac.** Another device can read what is on, so its page fits, and can't change it.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/features` | adults | `{children, questions, devices}` |
+| `PUT /api/admin/features` | owner and admins, on the Mac | `children` or `questions`, or both. Answers like `GET` |
+
+**Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
 ## ADR 050 · Installing and updating Home
 

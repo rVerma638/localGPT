@@ -154,7 +154,8 @@ final class TaskControlTests: HomeTestCase {
             try await kim.call(.post, retry, ["acceptRepeat": false], expect: 409)
             XCTAssertEqual(try server.store.taskRuns(of: id).count, 1)
             await server.replies.stopAll(of: id)
-            // A build that has tasks turned off neither offers nor does it.
+            // A home that has tasks turned off neither offers nor does it.
+            try self.turnOff(.questions, server)
             let shipped = try HomeServer(folder: self.folder, key: self.key)
             try await shipped.application().test(.router) { client in
                 let other = Browser(client)

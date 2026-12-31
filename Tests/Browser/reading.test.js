@@ -1,4 +1,4 @@
-// Parents read a child's chats, and change nothing in them. No app offers child accounts.
+// Parents read a child's chats, and change nothing in them.
 const { assert, workflow } = require("./helper");
 
 const CHATS = /\/api\/admin\/people\/[^/]+\/chats/;

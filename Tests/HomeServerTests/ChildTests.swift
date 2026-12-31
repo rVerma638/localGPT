@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import HomeServer
 
-/// Made-up children's accounts. No app can make one yet.
+/// Made-up children's accounts.
 final class ChildTests: HomeTestCase {
     private func id(_ name: String, _ owner: Browser) async throws -> String {
         let people = try await owner.people()
@@ -46,7 +46,7 @@ final class ChildTests: HomeTestCase {
         }
     }
 
-    func testChildAccountsAreOffUnlessTheServerAllowsThem() async throws {
+    func testChildAccountsAreOffUntilAnAdminTurnsThemOn() async throws {
         try await withHome { owner, server, _, _ in
             let view = try await owner.object(.get, "/api/admin/people")
             XCTAssertEqual(view["canInviteChildren"] as? Bool, false)

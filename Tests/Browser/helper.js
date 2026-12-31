@@ -375,12 +375,12 @@ class Home {
 }
 
 /// Runs one independent workflow with a home of its own, and checks at the end that no browser saw an error or a key.
-/// With `desktop`, the server also has invented localGPT.app data to preview. With `tasks` it asks scheduled questions.
-/// With `children` it allows child accounts, and with `devices` other devices. No app does either.
-function workflow(name, body, { desktop, tasks, children, devices, ...options } = {}) {
+/// With `desktop`, the server also has invented localGPT.app data to preview. With `tasks`, scheduled
+/// questions are on from the start, and with `children`, child accounts. In the app an admin turns them on.
+function workflow(name, body, { desktop, tasks, children, ...options } = {}) {
   test(name, { timeout: 120_000, ...options }, async () => {
     const home = new Home();
-    home.server.env = { ...children && { HOME_TEST_CHILDREN: "1" }, ...devices && { HOME_TEST_OTHER_DEVICES: "1" } };
+    home.server.env = children ? { HOME_TEST_CHILDREN: "1" } : {};
     try {
       await home.provider.start();
       home.server.extras = [desktop && "desktop", tasks && "tasks"].filter(Boolean);
