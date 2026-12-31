@@ -41,7 +41,7 @@ const session = {
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
-    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null });
+    Object.assign(state, { account: null, unanswered: null, news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null });
     // The page's title and last notice can name people.
     document.title = "localGPT Home";
     tell("");
@@ -174,7 +174,7 @@ function saveFile(file, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null };
+const state = { account: null, unanswered: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null };
 
 // Setup and sign-in
 
@@ -378,7 +378,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function openHome() {
-  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: new Set(), shut: new Set(), projects: [], project: null });
+  Object.assign(state, { news: null, chats: [], models: [], gone: null, chat: null, reply: null, drafts: new Map(), asking: questionFiles(), changing: new Map(), shut: new Set(), projects: [], project: null });
   // Before anything can be opened or typed.
   const last = recall();
   list = h("div", { className: "list", role: "group", "aria-label": "Chats" });
@@ -672,7 +672,7 @@ async function goToProject(id) {
 /// The page now in view belongs to this project, or to none.
 function enter(project) {
   // Files chosen in one project can't be used in another.
-  if (state.project !== project) Object.assign(state, { project, asking: new Set() });
+  if (state.project !== project) Object.assign(state, { project, asking: questionFiles() });
   kept.set("project", project);
   drawProjects();
   search.follow();
@@ -947,7 +947,8 @@ const newMark = () => h("span", { className: "badge new", hidden: !state.news?.l
 
 /// Chat titles stay inside the page. A tab title would reach browser history and synced tabs.
 function show(title, detail, actions, ...content) {
-  main.replaceChildren(heading(title, detail, actions), ...content);
+  // The browser would write out a missing part as the word "null".
+  main.replaceChildren(heading(title, detail, actions), ...content.filter(Boolean));
 }
 
 function heading(title, detail, actions) {
@@ -1118,7 +1119,7 @@ async function openChat(id, message, project = state.project, demo) {
     update();
   });
   const button = h("button", { type: "button", className: "main", onclick: () => { if (state.reply) stop(); else send(); } }, "Send");
-  const ready = () => input.value.trim() && (state.chat || demo || picker.value !== "");
+  const ready = () => input.value.trim() && (state.chat || demo || picker.value !== "") && !about?.adding();
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
     button.disabled = !state.reply && !ready();
@@ -1186,10 +1187,10 @@ async function openChat(id, message, project = state.project, demo) {
   };
   const fail = (error) => { problem.textContent = error.message; problem.hidden = false; };
 
-  // The files are chosen before the first question and stay with the chat, like its model.
-  const about = state.chat || demo ? null : filePicker(turn, project);
-  const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const lost = saved && saved.files.length < saved.chat.files.length;
+  const about = demo || saved?.chat.demo || state.account.role === "child" ? null : filePicker(turn, project, saved, problem);
+  drawFiles = () => { about?.draw(); update(); };
+  const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose;
   if (saved?.chat.archived) {
@@ -1202,7 +1203,7 @@ async function openChat(id, message, project = state.project, demo) {
     compose = null;
   } else {
     compose = h("div", { className: "compose" }, h("div", { className: "column box" }, problem, !state.chat && !demo && swapped, input,
-      about?.panel, templates.panel,
+      about?.names, about?.panel, templates.panel,
       h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, onMac && state.account.role !== "child" && templates.button), button)));
   }
 
@@ -1212,7 +1213,9 @@ async function openChat(id, message, project = state.project, demo) {
   /// Sends what is in the message box, or an earlier question that someone chose to send again.
   const send = async (earlier) => {
     const text = earlier ?? input.value.trim();
-    if (state.reply || !(earlier || ready())) return;
+    if (state.reply) return;
+    if (text && about?.adding()) { fail(new Error("A file is still being added. Send your question when it’s there.")); return; }
+    if (!(earlier || ready())) return;
     problem.hidden = true;
     // A question asked here while another new chat is opening keeps this one in view.
     if (!id && starting && starting === opening) settled = turn = ++opening;
@@ -1225,6 +1228,7 @@ async function openChat(id, message, project = state.project, demo) {
       chat: state.chat?.id, project: state.chat ? undefined : project ?? undefined, provider: model?.providerID, model: model?.model, text,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
     };
+    const files = about?.now();
     // Another page opened meanwhile doesn't offer the question again, unless sending it fails. The tab keeps it until
     // the server has it, so a reload in between doesn't lose it.
     const drafts = state.drafts;
@@ -1236,7 +1240,7 @@ async function openChat(id, message, project = state.project, demo) {
         if (input.value.trim() === text) input.value = "";
         if (!drafts.has(draft)) setDraft(draft, "");
       }
-      if (about && String([...state.asking]) === String(question.files ?? [])) state.asking = new Set();
+      about?.sent(files);
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(openNow()); return; }
       if (!state.chat) { openChat(chat.id); return; }
@@ -1317,9 +1321,9 @@ async function openChat(id, message, project = state.project, demo) {
     if (turn !== opening) return;
     const stay = atEnd();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations, usage: ending.usage }));
-    say(ending.state === "done" ? "The reply is finished." : ending.note);
+    say(["done", "held"].includes(ending.state) ? "The reply is finished." : ending.note);
     if (ending.unknown) showReload();
-    else if (ending.state !== "done") {
+    else if (!["done", "held"].includes(ending.state)) {
       const latest = await api("GET", "/chats/" + chat).catch(() => null);
       if (turn !== opening) return;
       showRetry(latest?.messages.at(-2)?.text, latest?.notFound);
@@ -1356,7 +1360,7 @@ async function openChat(id, message, project = state.project, demo) {
         place(newDraft(project), question);
         // From the demo it goes to the demo again, never to a provider without being asked.
         if (saved.chat.demo) { openDemo().catch(fail); return; }
-        state.asking = new Set(lost ? [] : saved.chat.files);
+        state.asking = questionFiles(lost ? [] : saved.files);
         openChat(null);
       }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
     open && !notFound && !saved.chat.demo && h("p", { className: "quiet" }, "Sending again is a new message to the provider, and may be charged."));
@@ -1367,7 +1371,8 @@ async function openChat(id, message, project = state.project, demo) {
     const pending = saved.messages.at(-1)?.state === "pending";
     column.append(...(pending ? saved.messages.slice(0, -1) : saved.messages).map((message) => bubble(message)));
     if (saved.chat.demo) column.prepend(h("p", { className: "quiet about" }, "This is the offline demo. Home writes these replies from a script, and no AI model answers. For real answers, start a new chat and choose a model."));
-    if (saved.files.length) column.prepend(h("p", { className: "quiet about" }, "Answers in this chat come from ", saved.files.flatMap(({ entry }, index) =>
+    // Where questions can still be asked, the names are above Send.
+    if (saved.files.length && !compose.contains(input)) column.prepend(h("p", { className: "quiet about" }, "This chat asks about ", saved.files.flatMap(({ entry }, index) =>
       [index > 0 && ", ", h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title)]), "."));
     if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text, saved.notFound && saved.messages.at(-1).state === "failed");
     show(state.chat.title, model(), options(), scroll, compose);
@@ -1517,33 +1522,157 @@ const count = (number, word) => `${number.toLocaleString()} ${word}${number === 
 const describe = (entry) => entry.kind === "fact" ? "Fact"
   : [kindName[entry.kind], count(entry.length, entry.kind === "pdf" ? "page" : "line"), sizeName(entry.bytes)].join(" · ");
 
-/// Lets a new chat ask about chosen files and facts. In a project it can use the project's too.
-function filePicker(turn, project) {
-  const panel = h("div", { className: "picker", hidden: true });
-  const label = () => { button.textContent = "Ask files" + (state.asking.size ? ` (${state.asking.size})` : ""); };
+const fileTypes = ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf";
+/// Adds one file on the home Mac. `same` throws if someone else signed in meanwhile: what is left must not go to them.
+async function addFile(path, file, same) {
+  same();
+  if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
+  const response = await fetch("/api" + path, { method: "POST", body: file,
+    headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
+    .catch(() => { throw new Error("The home server isn’t answering."); });
+  const next = await response.json().catch(() => null);
+  same();
+  if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
+  return next;
+}
+
+/// What the next question of a chat goes with: files and facts as the server lists them, and how many are being added.
+/// Those of a new chat are in `state.asking`. A chat that changed them has its own in `state.changing` until it sends them.
+function questionFiles(views = []) { return { files: new Map(views.map((view) => [view.entry.id, view])), adding: 0 }; }
+
+/// Shows them again in the message box that is in view, after one arrived or was sent.
+let drawFiles = () => {};
+
+/// Chooses files and facts for a chat, in a project also the project's, and adds files to the chat alone. Their names are
+/// above Send. `saved` is the chat, if it exists. It keeps its files until a question goes with others.
+function filePicker(turn, project, saved, problem) {
+  const id = saved?.chat.id;
+  const now = () => id ? state.changing.get(id) ?? questionFiles(saved.files) : state.asking;
+  const change = (act) => {
+    const next = now();
+    act(next);
+    if (id) state.changing.set(id, next);
+    settle();
+    drawFiles();
+    return next;
+  };
+  const ids = () => [...now().files.keys()];
+  const isNew = (view) => !saved?.files.some(({ entry }) => entry.id === view.entry.id);
+  const changed = () => Boolean(id) && (now().files.size !== saved.files.length || [...now().files.values()].some(isNew));
+  /// A choice that is back to what the chat has is no choice, so a change made in another window still shows.
+  const settle = () => { if (id && !now().adding && !changed()) state.changing.delete(id); };
+  const quote = (views) => views.map(({ entry }) => `“${entry.title}”`).join(", ");
+
+  const list = h("ul", { "aria-label": "Files for your next question" }), note = h("p", { className: "quiet" }), results = h("ul", { className: "results" });
+  const names = h("div", { className: "going" }, list, note, h("div", { role: "status" }, results));
+  const takeOut = (view) => async () => {
+    const at = [...list.children].findIndex((row) => row.dataset.id === view.entry.id);
+    // One that no question went with yet is removed from the home Mac. The server keeps it if another chat has it.
+    if (onMac && view.onlyInChats && isNew(view)) {
+      await api("DELETE", "/chat-files/" + view.entry.id).catch((error) => { if (error.status !== 404) throw error; });
+    }
+    results.replaceChildren();
+    change(({ files }) => files.delete(view.entry.id));
+    if (!panel.hidden) drawChoices();
+    (list.children[Math.min(at, list.children.length - 1)]?.lastChild ?? button).focus();
+    say(`“${view.entry.title}” is taken out.`);
+  };
+  const row = (view) => h("li", { "data-id": view.entry.id }, h("button", { type: "button", className: "link", onclick: () => openReader(view.entry.id) }, view.entry.title),
+    h("button", { type: "button", className: "plain", "aria-label": "Take out " + view.entry.title, title: "Take out", onclick: (event) => run(event.currentTarget, problem, takeOut(view)) }, "×"));
+  const draw = () => {
+    const { files, adding } = now(), views = [...files.values()];
+    // Rows that stay are left alone, so the keyboard keeps its place.
+    for (const row of [...list.children]) if (!files.has(row.dataset.id)) row.remove();
+    const there = new Set([...list.children].map((row) => row.dataset.id));
+    list.append(...views.filter(({ entry }) => !there.has(entry.id)).map(row));
+    list.hidden = !views.length;
+    const added = views.filter(isNew), gone = (saved?.files ?? []).filter(({ entry }) => !files.has(entry.id));
+    note.textContent = adding && !results.childNodes.length ? "A file is still being added…" : !id ? "Nothing is sent until you press Send. Then matching passages go to the model’s provider."
+      : [added.length && `${quote(added)} ${added.length === 1 ? "goes" : "go"} along from your next question on.`,
+        gone.length && `Your next question goes without ${quote(gone)}. The conversation so far still goes along, with what was said about ${gone.length === 1 ? "it" : "them"}.`,
+      ].filter(Boolean).join(" ") || "Matching passages go along with each question.";
+    note.hidden = !views.length && !gone.length && panel.hidden && !(adding && !results.childNodes.length);
+    names.hidden = note.hidden && !results.childNodes.length;
+    input.disabled = adding > 0;
+    button.textContent = "Ask files" + (files.size ? ` (${files.size})` : "");
+  };
+
+  let offered = [];
+  const choices = h("div", {});
+  const drawChoices = () => {
+    // Those that are only in this chat can be put back until the next question goes without them.
+    const all = [...(saved?.files ?? []).filter((view) => view.onlyInChats), ...offered];
+    choices.replaceChildren(all.length
+      ? h("ul", { className: "models" }, all.map((view) => h("li", {}, h("label", {},
+        h("input", { type: "checkbox", checked: now().files.has(view.entry.id), onchange: (event) => change(({ files }) => {
+          if (event.target.checked) files.set(view.entry.id, view); else files.delete(view.entry.id);
+        }) }), h("span", {}, view.entry.title, h("small", {}, describe(view.entry) + (view.onlyInChats ? " · Only in this chat" : view.shared ? " · Shared" : view.project ? " · " + projectName(view.project) : "")))))))
+      : h("p", { className: "quiet" }, "No files or facts yet."));
+  };
+  const input = h("input", { type: "file", multiple: true, accept: fileTypes, onchange: async () => {
+    const added = [...input.files], same = session.same();
+    results.replaceChildren();
+    // These belong to this chat, also when another one is opened meanwhile.
+    const into = change((next) => { next.adding++; });
+    // One at a time, so a bad file never holds up the others. The names of those that were added are in the list already.
+    const line = h("li", {}), arrived = [];
+    results.append(line);
+    const tellAbout = (text, className = "") => line.before(h("li", { className }, text));
+    for (const file of added) {
+      line.textContent = `Adding ${file.name}…`;
+      drawFiles();
+      try {
+        const view = await addFile("/chat-files", file, same), { id: arrivedAs, fingerprint } = view.entry;
+        // Each upload is a file of its own. The same content twice in one question would only be paid for twice.
+        const twin = [...into.files.values()].find(({ entry }) => entry.fingerprint === fingerprint)?.entry.title;
+        if (twin === undefined) { into.files.set(arrivedAs, view); arrived.push(file.name); continue; }
+        tellAbout(`${file.name} is already here${twin === file.name ? "" : ` as “${twin}”`}.`);
+        // If this fails, it goes within a day like any other that isn't sent.
+        api("DELETE", "/chat-files/" + arrivedAs).catch(() => {});
+      } catch (error) { tellAbout(`${file.name}: ${error.message}`, "bad"); }
+    }
+    if (arrived.length) line.textContent = `Added ${arrived.length > 1 ? count(arrived.length, "file") : arrived[0]}. Nothing was sent.`; else line.remove();
+    into.adding--;
+    input.value = "";
+    settle();
+    drawFiles();
+    if (document.activeElement === document.body) input.focus();
+  } });
+  const panel = h("div", { className: "picker whole", hidden: true }, onMac && h("label", {}, "Add files to this chat only", input),
+    onMac && h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. They stay out of Files and facts, and go when the chat is deleted."), choices,
+    project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts"));
   const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
     panel.hidden = !panel.hidden;
     button.setAttribute("aria-expanded", String(!panel.hidden));
+    draw();
     if (panel.hidden) return;
-    if (!panel.childNodes.length) panel.append(h("p", { className: "quiet", role: "status" }, "Opening your files…"));
+    if (!choices.childNodes.length) choices.append(h("p", { className: "quiet", role: "status" }, "Opening your files…"));
     try {
-      const files = (await Promise.all([...project ? ["?project=" + project] : [], ""].map((place) => api("GET", "/files" + place)))).flatMap((view) => view.files);
+      offered = (await Promise.all([...project ? ["?project=" + project] : [], ""].map((place) => api("GET", "/files" + place)))).flatMap((view) => view.files);
       if (turn !== opening) return;
-      state.asking = new Set([...state.asking].filter((id) => files.some(({ entry }) => entry.id === id)));
-      label();
-      panel.replaceChildren(files.length
-        ? h("ul", { className: "models" }, files.map(({ entry, shared, project: from }) => h("li", {}, h("label", {},
-          h("input", { type: "checkbox", checked: state.asking.has(entry.id), onchange: (event) => {
-            if (event.target.checked) state.asking.add(entry.id); else state.asking.delete(entry.id);
-            label();
-          } }), h("span", {}, entry.title, h("small", {}, describe(entry) + (shared ? " · Shared" : from ? " · " + projectName(from) : "")))))))
-        : h("p", { className: "quiet" }, "No files or facts yet."),
-      h("div", { className: "row" }, h("p", { className: "quiet" }, "Matching passages go to the model’s provider with each question."),
-        project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts")));
-    } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
+      const there = new Set(offered.map(({ entry }) => entry.id));
+      if ([...now().files.values()].some((view) => !view.onlyInChats && !there.has(view.entry.id))) change(({ files }) => { for (const view of files.values()) if (!view.onlyInChats && !there.has(view.entry.id)) files.delete(view.entry.id); });
+      drawChoices();
+    } catch (error) { choices.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
   } });
-  label();
-  return { panel, button, chosen: () => state.asking.size ? [...state.asking] : undefined };
+  settle();
+  draw();
+  return {
+    names, panel, button, draw, adding: () => now().adding > 0, now: () => [...now().files.values()],
+    /// The IDs to send. A chat that exists keeps its files when there are none here.
+    chosen: () => id ? (changed() ? ids() : undefined) : ids().length ? ids() : undefined,
+    /// A question went with these, so they are the chat's now. What was changed meanwhile is for the next one.
+    sent: (views) => {
+      const same = String(ids()) === String(views.map(({ entry }) => entry.id));
+      if (!id) { if (same) state.asking = questionFiles(); drawFiles(); return; }
+      saved.files = views;
+      saved.chat.files = views.map(({ entry }) => entry.id);
+      if (same) state.changing.delete(id);
+      results.replaceChildren();
+      if (!panel.hidden) drawChoices();
+      drawFiles();
+    },
+  };
 }
 
 /// Puts saved text into the message box to look over. Nothing is sent, and what was already written stays.
@@ -2078,7 +2207,7 @@ function digestRow(digest, files, take) {
     h("div", { className: "row" },
       ...digest.missing > 0 ? [] : [h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", `/digests/${digest.id}/run`, {})), "Done. The result is at the top.") }, "Run now"),
         h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(scheduleForm(digest, take)); } }, "Schedule"),
-        h("button", { type: "button", onclick: () => { state.asking = new Set(digest.files.map(({ entry }) => entry.id)); openChat(null); } }, "Ask")],
+        h("button", { type: "button", onclick: () => { state.asking = questionFiles(digest.files); openChat(null); } }, "Ask")],
       files.length > 0 && h("button", { type: "button", onclick: () => { if (!row.querySelector("form")) row.append(digestForm(files, take, digest)); } }, "Edit"),
       sureButton("Remove", "Remove it and its schedules?", problem, async () => take(await api("DELETE", "/digests/" + digest.id)), "Digest removed."))), problem);
   return row;
@@ -2160,7 +2289,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
     }
   };
   draw();
-  return [h("p", { className: "quiet" }, "Ask about these in a new chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
+  return [h("p", { className: "quiet" }, "Ask about these in a chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
       + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
     onMac && h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
     search.form, uploadSection(view.canShare, take),
@@ -2313,7 +2442,7 @@ function factSection(canShare, take, project) {
 function uploadSection(canShare, take, project) {
   const results = h("ul", { className: "results" });
   const share = shareChoice(canShare);
-  const input = h("input", { type: "file", multiple: true, accept: ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf", onchange: async () => {
+  const input = h("input", { type: "file", multiple: true, accept: fileTypes, onchange: async () => {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
     input.disabled = true;
     results.replaceChildren();
@@ -2323,14 +2452,7 @@ function uploadSection(canShare, take, project) {
       const line = h("li", {}, `Adding ${file.name}…`);
       results.append(line);
       try {
-        same(); // The files that are left must not go to whoever signs in next.
-        if (file.size > 50 * 1048576) throw new Error("This file is over the 50 MB limit.");
-        const response = await fetch("/api/files" + (project ? "?project=" + project : shared ? "?shared=true" : ""), { method: "POST", body: file,
-          headers: { ...session.headers(), "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } })
-          .catch(() => { throw new Error("The home server isn’t answering."); });
-        const next = await response.json().catch(() => null);
-        same();
-        if (!response.ok) throw new Error(next?.error ?? "This file couldn’t be added.");
+        const next = await addFile("/files" + (project ? "?project=" + project : shared ? "?shared=true" : ""), file, same);
         line.textContent = `Added ${file.name}.`;
         take(next);
       } catch (error) { line.className = "bad"; line.textContent = `${file.name}: ${error.message}`; }
@@ -2409,15 +2531,16 @@ function searchSection(project) {
   const input = h("input", { type: "search", name: "text", required: true, maxLength: 500, "aria-label": "Search files and facts", placeholder: "Search files and facts" });
   const chosen = new Set();
   const summary = h("summary", {}), choices = h("ul", { className: "models" });
-  const ask = h("button", { type: "button", onclick: () => { state.asking = new Set(chosen); openChat(null); } }, "Ask about these");
+  const ask = h("button", { type: "button", onclick: () => { state.asking = questionFiles(known.filter(({ entry }) => chosen.has(entry.id))); openChat(null); } }, "Ask about these");
   const label = () => {
     summary.textContent = chosen.size ? `Only in ${count(chosen.size, "chosen file")}` : "Choose which to search or ask about";
     ask.hidden = !chosen.size;
   };
   const scope = h("details", {}, summary, choices, ask);
   // A project's collection, whose files are then the only ones here.
-  let within;
+  let within, known = [];
   const offer = (files, collection) => {
+    known = files;
     if (within?.id !== collection?.id) results.replaceChildren();
     within = collection;
     input.placeholder = collection ? "Search in " + collection.name : "Search files and facts";
@@ -3235,6 +3358,7 @@ const sentences = {
   sharedAdded: (title) => `shared “${title}” with everyone`, sharedChanged: (title) => `corrected the shared fact “${title}”`, sharedRemoved: (title) => `removed “${title}” from the shared files`,
   childProviderOn: (name) => `allowed ${name} for children`, childProviderOff: (name) => `stopped ${name} for children`,
   childTimeGiven: (who, minutes) => `gave ${who} ${minutes} more minutes`,
+  childGuideChanged: () => "changed the words and rules for children",
   childRulesChanged: (who) => `changed the rules for ${who}`,
 };
 const sentence = ({ actor, kind, subject, detail }) => `${actor} ${sentences[kind](subject, detail)}`;

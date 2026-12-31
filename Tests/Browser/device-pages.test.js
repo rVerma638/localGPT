@@ -154,9 +154,13 @@ setting("Signing out keeps a device, an admin can remove a lost one, and closing
 setting("What Home answers only on the Mac isn’t offered on another device", async (home, network) => {
   const sam = await home.furnish();
   await home.setAccess(sam, true);
-  // On the Mac there is a chat in a folder, and one in a project.
+  // On the Mac there is a chat in a folder that has a file of its own, and one in a project.
   await sam.api("POST", "/projects", { name: "Garden" });
   const [{ id: project }] = (await sam.api("GET", "/projects")).body, [{ providerID: provider, model }] = (await sam.api("GET", "/models")).body;
+  await sam.goTo("New chat");
+  await sam.button("Ask files").click();
+  await sam.page.getByLabel("Add files to this chat only").setInputFiles([{ name: "Beds.txt", mimeType: "text/plain", buffer: Buffer.from("The tomatoes grow in the third bed.") }]);
+  await sam.text("Added Beds.txt. Nothing was sent.").waitFor();
   await sam.ask("Where do tomatoes grow?");
   await sam.text("Hello from the stand-in.").waitFor();
   const [{ id: chat }] = (await sam.api("GET", "/chats")).body;
@@ -178,6 +182,17 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   assert.equal(await tablet.page.getByRole("button", { name: /^Which tomatoes/ }).count(), 0);
   await tablet.page.getByRole("button", { name: /^Where do tomatoes grow\?/ }).click();
   await tablet.text("Hello from the stand-in.").waitFor();
+  // A chat's own file can be read and taken out there, but only the Mac adds one.
+  await tablet.button("Ask files (1)").click();
+  assert.equal(await tablet.page.getByLabel("Add files to this chat only").count(), 0);
+  await tablet.button("Beds.txt").click();
+  await tablet.page.getByRole("dialog").getByText("The tomatoes grow in the third bed.").waitFor();
+  await tablet.page.keyboard.press("Escape");
+  await tablet.button("Take out Beds.txt").click();
+  await tablet.button("Ask files").click();
+  await tablet.send("And the beans?");
+  await eventually("the answer is there", async () => await tablet.page.getByText("Hello from the stand-in.").count() === 2);
+  assert.ok(home.provider.requests.at(-1).includes("And the beans?") && !home.provider.requests.at(-1).includes("third bed"));
 
   // Every page opens, also after a look at what changed, and none of them asks for something it can't have.
   for (const [name, on, off] of [["Files and facts", "Yours", "Choose facts that go with every question"], ["Digests", "Your digests", "Scheduled questions"], ["Usage and activity", "Prices", "Make a health report"], ["People", "Sam (you)"], ["Your account", "Your devices"]]) {
@@ -194,6 +209,8 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   await look(sam);
   await sam.goTo("New chat");
   for (const name of ["Projects", "Templates", "Rename or remove the folder Kitchen"]) await sam.button(name).waitFor();
+  await sam.button("Ask files").click();
+  await sam.page.getByLabel("Add files to this chat only").waitFor();
   await sam.goTo("Usage and activity");
   await sam.button("Make a health report").waitFor();
 }, { tasks: true });

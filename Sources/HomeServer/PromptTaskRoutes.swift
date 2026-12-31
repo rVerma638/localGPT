@@ -98,7 +98,8 @@ extension HomeServer {
         case (.stopped, _): .stopped
         case (.pending, _), (nil, .sending): .running
         case (nil, .sent): .deleted
-        case (nil, .blocked), (nil, .missed): .skipped
+        // Held is for a child's question. No scheduled one ends that way, and the AI would never have got it.
+        case (.held, _), (nil, .blocked), (nil, .missed): .skipped
         case (nil, .cancelled): .cancelled
         case (nil, .unknown): .uncertain
         }

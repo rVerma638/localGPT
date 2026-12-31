@@ -145,8 +145,8 @@ extension HomeStore {
     /// Call it inside `locked`.
     private func standing(of child: UUID, _ rules: ChildRules, now: Date) throws -> ChildStanding {
         let midnight = rules.hours.calendar.startOfDay(for: now)
-        // A question that the provider never took isn't in the ledger, so it doesn't count.
-        let times = try db.rows("SELECT at FROM usage WHERE account_id = ? AND at >= ? AND at <= ? ORDER BY at",
+        // A question that the provider never took isn't in the ledger, so it doesn't count. Nor does the check that each question gets first.
+        let times = try db.rows("SELECT at FROM usage WHERE account_id = ? AND at >= ? AND at <= ? AND task_id != '\(Self.checkMark)' ORDER BY at",
                                 [.text(child.uuidString), .int(Int(midnight.timeIntervalSince1970)), .int(Int(now.timeIntervalSince1970))]) {
             Date(timeIntervalSince1970: TimeInterval($0.int(0)))
         }
