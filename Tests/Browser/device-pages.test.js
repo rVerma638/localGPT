@@ -224,7 +224,7 @@ setting("A parent’s tablet leaves children’s rules to the Mac", async (home)
   await tablet.newChatPage.waitFor();
   await tablet.goTo("People");
   await tablet.heading(child.name).waitFor();
-  await tablet.text("A child’s rules and questions are there too.").waitFor();
+  await tablet.text("A child’s rules, questions and chats are there too.").waitFor();
   for (const name of ["Rules and questions", "Make member", "Make child account", "Create invitation"]) assert.equal(await tablet.button(name).count(), 0, name);
   await look(tablet);
   await tablet.goTo("New chat");
