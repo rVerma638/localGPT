@@ -104,7 +104,7 @@ await check("Each result has its own label", async () => {
 await check("A failed check shows what to do, and a later one clears it", async () => {
   down = true;
   await button(page, "Check connection").click();
-  await page.locator(".health", { hasText: "Having problems" }).getByText("Try again later").waitFor();
+  await page.locator(".health", { hasText: "Not ready" }).getByText("Try again in a minute").waitFor();
   await page.locator(".health", { hasText: "Last connected" }).waitFor();
   await shot(page, "trouble");
   down = false;
