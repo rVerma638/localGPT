@@ -56,9 +56,12 @@ workflow("The first steps fit a 320-pixel screen", async (home) => {
   const owner = await home.person("Sam");
   await owner.createHome();
   await owner.page.setViewportSize({ width: 320, height: 640 });
-  // On a narrow screen New chat is behind the menu.
-  const menu = owner.button(/^Menu( \d+ new)?$/);
-  if (await menu.isVisible()) await menu.click();
+  // On a narrow screen New chat is behind the menu. Narrowing closes the menu when the browser reports the change,
+  // which WebKit can do after the menu was opened, so it is opened again until New chat shows.
+  await eventually("the menu shows New chat", async () => {
+    if (!await owner.button("New chat").isVisible()) await owner.button(/^Menu( \d+ new)?$/).click({ timeout: 2000 }).catch(() => {});
+    return owner.button("New chat").isVisible();
+  });
   await owner.button("New chat").click();
   await steps(owner).waitFor();
   for (const label of ["Add a provider", "Try the offline demo", "Hide these steps"]) {
