@@ -34,7 +34,7 @@ public final class HomeServer: Sendable {
     private let mainKey: Data
     let build: String
     let edition: HomeEdition
-    private let port: Int
+    let port: Int
     let desktop: DesktopSource?
     /// Held for as long as this object lives.
     private let lock: FolderLock?
@@ -192,12 +192,18 @@ public final class HomeServer: Sendable {
                 .replacingOccurrences(of: "<title>localGPT Home</title>", with: "<title>\(edition.name)</title>")
                 .replacingOccurrences(of: "<body>", with: "<body class=\"stage\">").utf8)
             : PackageResources.index_html
+        // A phone can have both on its home screen.
+        let manifest = edition.isStage
+            ? Array(String(decoding: PackageResources.manifest_webmanifest, as: UTF8.self)
+                .replacingOccurrences(of: "\"name\": \"localGPT Home\"", with: "\"name\": \"\(edition.name)\"")
+                .replacingOccurrences(of: "\"short_name\": \"localGPT\"", with: "\"short_name\": \"Home Stage\"").utf8)
+            : PackageResources.manifest_webmanifest
         let files: [(RouterPath, [UInt8], String)] = [
             ("/", index, "text/html; charset=utf-8"),
             ("/app.js", PackageResources.app_js, "text/javascript; charset=utf-8"),
             ("/style.css", PackageResources.style_css, "text/css; charset=utf-8"),
             // For a phone's home screen.
-            ("/manifest.webmanifest", PackageResources.manifest_webmanifest, "application/manifest+json"),
+            ("/manifest.webmanifest", manifest, "application/manifest+json"),
             ("/icon-180.png", PackageResources.icon_180_png, "image/png"),
             ("/icon-192.png", PackageResources.icon_192_png, "image/png"),
             ("/icon-512.png", PackageResources.icon_512_png, "image/png")

@@ -221,6 +221,50 @@ On an iPhone, for the home screen:
 7. Export a chat and open a file. There must be a way back to Home.
 8. Turn the phone sideways, use the largest text size, and go through the pages with VoiceOver.
 
+## Trying one phone in Stage
+
+**Not tried yet.** These steps are for the owner, in [localGPT Home Stage](decisions.md), which has its own data, key and port. Start with one of your own phones and made-up chats. The real Home needs no change and its access stays off. Tailscale's side was read in its documentation on 1 January 2027.
+
+Before you start, Stage has to be installed (`bash scripts/install-home.sh --stage`) and set up, with a provider that answers on the Mac. For speech, press Talk once on the Mac first, because macOS may ask there.
+
+| | Step | How to undo it |
+|---|---|---|
+| 1 | Make a [Tailscale account](https://tailscale.com/docs/how-to/quickstart) and install its app on the Mac and on the phone, with the same account. On the Mac, the [standalone version](https://tailscale.com/docs/concepts/macos-variants) is the one Tailscale recommends | Remove the phone and the Mac in Tailscale's admin console, then delete the apps |
+| 2 | In the admin console, give the Mac a neutral name such as `home`. Do this first, because the next step [publishes the name](https://tailscale.com/docs/how-to/set-up-https-certificates) for good | The name can change, but what was published stays public |
+| 3 | On the console's DNS page, turn on MagicDNS and HTTPS certificates | Turn HTTPS off on the same page |
+| 4 | In Terminal on the Mac: `tailscale serve --bg --https=8443 http://127.0.0.1:8471`. If Terminal doesn't know `tailscale`, turn on its command in the app under Settings, CLI integration. The App Store version has it at `/Applications/Tailscale.app/Contents/MacOS/Tailscale` | `tailscale serve --https=8443 off` |
+| 5 | In Terminal: `tailscale serve status`. It shows an address like `https://home.example.ts.net:8443`. It must not say Funnel | |
+| 6 | In Stage on the Mac, open Your account, Access from other devices. Choose Tailscale, enter that address with `:8443`, and turn access on | Turn access off there. This works even while Tailscale still runs |
+| 7 | In Stage on the Mac, make a link for a device in Your account. Within 10 minutes, open it in the phone's browser and sign in | Remove the phone in the list of devices |
+| 8 | On the phone, add the page to the home screen. It is called Home Stage | Delete the icon |
+
+**Why 8443 and 8471.** Stage answers on port 8471 on the Mac and the real Home on 8470. With 8443 for Stage, the usual port stays free for the real Home. A browser treats the two addresses as two places, so a phone can have both, and neither knows the other's devices. `tailscale serve reset` would end both, so turn off one port instead.
+
+### What to check on the phone
+
+1. Ask a question by typing. Switch to another app and come back while it answers.
+2. Press Talk, allow the microphone and ask by voice. Listen to the answer read aloud, with the phone's ring switch on and off.
+3. Turn off Wi-Fi and ask again over the phone's own connection.
+4. Lock the phone for ten minutes, open the page and ask again.
+5. On the Mac, remove the phone in Stage. The phone must show nothing of the chats after its next step.
+6. Restart the Mac and log in. The phone should reach Stage again without a new link.
+
+Then go through the home screen list [above](#acceptance-plan-for-the-prototype).
+
+### What an adult can do on a phone
+
+| On the phone today | Only on the Mac today |
+|---|---|
+| Chat, search chats, choose a model, stop an answer | Projects, prompt templates, and what Home remembers |
+| Talk, and have answers read aloud | Setting up speech the first time |
+| Add and open files, ask about them, save facts | Adding files to one chat only, and folders |
+| Document updates and their schedules | Scheduled questions |
+| Own password, usage and devices | Connected accounts |
+| For admins: see people, models, prices, limits and the activity log | For admins: invitations, children's rules, notices, provider keys |
+| | Backups, recovery, and turning access or features on, on purpose |
+
+Children can't use other devices at all. That is the biggest gap if the family is to talk to Home from phones or a tablet, and a decision for the parents before anyone builds it. After that, notices for parents and projects matter most.
+
 ## Decisions
 
 | Question | Answer | Whose |

@@ -2,8 +2,11 @@ import ChatCore
 import Foundation
 import HTTPTypes
 import Hummingbird
+import HummingbirdTesting
 import Logging
+import NIOCore
 import NIOEmbedded
+import NIOPosix
 import XCTest
 @testable import HomeServer
 
@@ -574,9 +577,87 @@ final class DeviceAccessTests: HomeTestCase {
         }
     }
 
+    /// The owner tries a phone in Stage while the real Home runs on the same Mac, and perhaps has access on too.
+    func testStageAndTheRealHomeShareAMachineButNoDevice() async throws {
+        let both = [HomeEdition(), HomeEdition(bundle: HomeEdition.stageBundle)], addresses = [Remote.address, Remote.address + ":8443"]
+        let homes = try both.map { try HomeServer(folder: folder.appendingPathComponent($0.name), key: key, port: $0.port, edition: $0) }
+        var phones: [Remote] = []
+        for (index, server) in homes.enumerated() {
+            try await server.application().test(.router) { client in
+                let owner = Browser(client)
+                try await self.setUp(owner, server)
+                let view = try await owner.object(.get, "/api/admin/access")
+                for network in try XCTUnwrap(view["networks"] as? [[String: Any]]) {
+                    XCTAssertTrue((network["note"] as? String ?? "").contains("http://127.0.0.1:\(both[index].port)"), "the proxy has to lead to this one")
+                }
+                try await owner.call(.put, "/api/admin/access", ["on": true, "network": "tailscale", "address": addresses[index]])
+                let made = try await owner.object(.post, "/api/devices/code", [:]), link = try XCTUnwrap(made["link"] as? String)
+                XCTAssertTrue(link.hasPrefix(addresses[index] + "/#device="))
+                let phone = Remote(server)
+                phone.authority = String(addresses[index].dropFirst("https://".count))
+                phone.origin = addresses[index]
+                try await phone.enroll(String(link.split(separator: "=", maxSplits: 1)[1]))
+                try await phone.call(.get, "/api/chats")
+                phones.append(phone)
+            }
+        }
+        for (phone, other) in [(phones[0], 1), (phones[1], 0)] {
+            // A proxy that passes on to the wrong one.
+            let lost = Remote(homes[other])
+            (lost.authority, lost.origin, lost.secret, lost.session) = (phone.authority, phone.origin, phone.secret, phone.session)
+            try await lost.call(.get, "/", expect: 403)
+            // The right address with what the other one gave out.
+            (lost.authority, lost.origin) = (phones[other].authority, phones[other].origin)
+            try await lost.call(.get, "/api/chats", expect: 401)
+        }
+        // Turning Stage's off leaves the other on.
+        _ = try homes[1].devices.save(DeviceAccess.Settings(on: false, network: "tailscale", address: addresses[1]))
+        try await phones[1].call(.get, "/", expect: 403)
+        try await phones[0].call(.get, "/api/chats")
+    }
+
+    func testSomeoneSpeaksOnAPhone() async throws {
+        struct Reader: SpeechReader {
+            func standing(in language: Locale) async -> SpeechStanding { .ready }
+            func prepare(for language: Locale) async throws {}
+            func text(from samples: [Int16], in language: Locale) async throws -> String { "What is a seal?" }
+        }
+        /// Everything the server sends until it closes the connection.
+        final class Answer: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = ByteBuffer
+            private let done: EventLoopPromise<String>
+            private var text = ""
+            init(_ done: EventLoopPromise<String>) { self.done = done }
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) { text += String(buffer: unwrapInboundIn(data)) }
+            func channelInactive(context: ChannelHandlerContext) { done.succeed(text) }
+        }
+        // Over a real connection, as the network's proxy makes it, because Home watches it while it listens.
+        let server = try HomeServer(folder: folder, key: key, port: 0)
+        await server.useSpeech(Reader())
+        try await server.application().test(.live) { client in
+            let owner = Browser(client), port = try XCTUnwrap(client.port)
+            try await owner.call(.post, "/api/setup", ["code": server.setupCode, "name": "Sam", "password": "correct horse battery"])
+            try await owner.call(.put, "/api/admin/access", Self.form)
+            let phone = try await self.device(owner, server), sound = Data(repeating: 1, count: VoiceDesk.rate * 2)
+            let standing = try await phone.call(.get, "/api/voice?language=en-US") as? [String: Any]
+            XCTAssertEqual(standing?["standing"] as? String, "ready")
+            // The second has no device, as anyone else on the network.
+            for (secret, status) in [(phone.secret ?? "", 200), ("made-up", 401)] {
+                let head = "POST /api/voice/text?language=en-US HTTP/1.1\r\nHost: \(phone.authority)\r\nOrigin: \(Remote.address)\r\nContent-Type: application/octet-stream\r\nAuthorization: Bearer \(phone.session ?? "")\r\nX-Home-Device: \(secret)\r\nConnection: close\r\nContent-Length: \(sound.count)\r\n\r\n"
+                let group = MultiThreadedEventLoopGroup.singleton, done = group.next().makePromise(of: String.self)
+                let channel = try await ClientBootstrap(group: group).channelInitializer { $0.pipeline.addHandler(Answer(done)) }.connect(host: "localhost", port: port).get()
+                try await channel.writeAndFlush(ByteBuffer(bytes: Data(head.utf8) + sound))
+                let answer = try await done.futureResult.get()
+                XCTAssertTrue(answer.hasPrefix("HTTP/1.1 \(status) "), answer)
+                XCTAssertEqual(answer.contains("What is a seal?"), status == 200)
+            }
+        }
+    }
+
     func testWhichAddressesCanBeSaved() throws {
         let tailscale = TailscaleNetwork(), other = OtherNetwork()
         XCTAssertEqual(try HouseholdNetworks.address(" HTTPS://Home.Example.ts.net:443/ ", on: tailscale), "https://home.example.ts.net")
+        XCTAssertEqual(try HouseholdNetworks.address("https://home.example.ts.net:8443", on: tailscale), "https://home.example.ts.net:8443")
         XCTAssertEqual(try HouseholdNetworks.address("https://home.private.test:8443", on: other), "https://home.private.test:8443")
         for bad in ["", "home.example.ts.net", "http://home.example.ts.net", "https://home.example.ts.net/page", "https://home.example.ts.net?x", "https://sam@home.example.ts.net",
                     "https://*.example.ts.net", "https://example.ts.net", "https://home.example.ts.net.evil.example", "https://home..ts.net", "https://hóme.example.ts.net"] {
