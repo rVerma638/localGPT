@@ -3290,6 +3290,9 @@ const openFeatures = () => openPage("features", "Features", async () => {
   return [h("p", { className: "quiet" }, "Each of these starts off. You can turn it on or off at any time, and nothing is lost."), list];
 });
 
+/// Plain words for the permissions that Home's connectors ask for. Any other name is shown as the server gives it.
+const scopeNames = { "playlists.read": "See your playlists" };
+
 /// Each connection has two separate answers. The owner decides whether it is available in this home at all. Each person
 /// then decides, only for themselves, whether to connect their own account, after reading what it asks to do. Names,
 /// labels and permissions come from the server and are shown as text.
@@ -3301,7 +3304,7 @@ const openConnections = () => openPage("connections", "Connections", async () =>
   const card = (item) => {
     const problem = rowProblem();
     const status = !item.enabled ? "Not available" : !item.linked ? "Not connected" : item.online ? "Connected" : "Can’t be reached";
-    const scopes = (item.scopes ?? []).length ? h("ul", { className: "scopes" }, item.scopes.map((scope) => h("li", {}, scope))) : h("p", { className: "quiet" }, "It asks for nothing else.");
+    const scopes = (item.scopes ?? []).length ? h("ul", { className: "scopes" }, item.scopes.map((scope) => h("li", {}, scopeNames[scope] ?? scope))) : h("p", { className: "quiet" }, "It asks for nothing else.");
     const connect = (label) => h("button", { type: "button", className: label === "Connect" ? "main" : "", onclick: () => {
       connecting = item.id;
       draw();
@@ -3317,7 +3320,12 @@ const openConnections = () => openPage("connections", "Connections", async () =>
           draw();
           list.querySelector(`[data-row="connection-${CSS.escape(item.id)}"] .yours button`)?.focus();
         } }, "Cancel")));
-    const yours = !item.enabled
+    // Turning a connection off for the home leaves each person's link, which only they can remove.
+    const yours = !item.enabled && item.linked
+      ? [h("p", {}, "It’s off for this home, so Home doesn’t use your account now."),
+        h("p", { className: "quiet" }, "Still connected as ", h("strong", {}, item.accountLabel || "your account"), ". Only you can disconnect it."),
+        h("div", { className: "row" }, sureButton("Disconnect", "Disconnect your account?", problem, async () => take(await api("DELETE", path(item, "/link"))), `${item.name} disconnected.`))]
+      : !item.enabled
       ? h("p", { className: "quiet" }, view.canManage ? "It’s off for this home, so nobody can connect it." : "The owner hasn’t made this available in this home.")
       : connecting === item.id ? consent()
       : item.linked ? [h("p", {}, "Connected as ", h("strong", {}, item.accountLabel || "your account"), "."),
@@ -3333,7 +3341,7 @@ const openConnections = () => openPage("connections", "Connections", async () =>
     return h("section", { className: "section connection", "data-row": "connection-" + item.id },
       h("div", { className: "head" }, h("h2", {}, item.name), h("span", { className: "quiet" }, status)),
       item.purpose && h("p", {}, item.purpose),
-      connecting !== item.id && [h("p", { className: "quiet" }, item.linked ? "It can:" : "It would ask to:"), scopes],
+      connecting !== item.id && [h("p", { className: "quiet" }, item.enabled && item.linked ? "It can:" : "It would ask to:"), scopes],
       h("div", { className: "yours" }, h("h3", {}, "Yours"), yours), problem, home);
   };
   const draw = () => list.replaceChildren(...(view.connections.length ? view.connections.map(card) : [h("p", { className: "quiet" }, "There are no connections in this home yet.")]));

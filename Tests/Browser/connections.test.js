@@ -22,7 +22,8 @@ class FakeConnections {
     const view = () => ({
       canManage: owner,
       connections: this.definitions.map(({ id, name, purpose, scopes, enabled }) => {
-        const link = enabled ? links.get(id) : undefined;
+        // Like the server, turning a connection off for the home keeps each person's link until they remove it.
+        const link = links.get(id);
         return { id, name, purpose, scopes, enabled, linked: Boolean(link), accountLabel: link?.label ?? null, online: link?.online ?? true };
       }),
     });
@@ -61,7 +62,7 @@ class FakeConnections {
   }
 }
 
-const CALENDAR = { id: "calendar", name: "Calendar", purpose: "Lets Home answer questions about your events.", scopes: ["Read your events", "See your calendar names"] };
+const CALENDAR = { id: "calendar", name: "Calendar", purpose: "Lets Home answer questions about your events.", scopes: ["Read your events", "playlists.read"] };
 const NOTES = { id: "notes", name: "Notes <img src=x onerror=alert(1)>", purpose: "A made-up notes service.", scopes: ["Read your notes"], enabled: false };
 const card = (person, name) => person.page.locator("section.connection", { has: person.page.getByRole("heading", { level: 2, name, exact: true }) });
 const focused = (page) => page.evaluate(() => document.activeElement?.textContent ?? "");
@@ -80,6 +81,8 @@ workflow("Each person connects only their own account, after reading what it ask
   await calendar.getByText("Not connected", { exact: true }).waitFor();
   await calendar.getByText("Lets Home answer questions about your events.").waitFor();
   await calendar.getByText("Read your events").waitFor();
+  await calendar.getByText("See your playlists").waitFor();
+  assert.equal(await calendar.getByText("playlists.read").count(), 0, "a permission Home knows is said in words");
   assert.equal(await kim.page.getByRole("heading", { name: "For this home" }).count(), 0, "a member can't change availability");
   await card(kim, NOTES.name).getByText("The owner hasn’t made this available in this home.").waitFor();
   assert.equal(await kim.page.locator("img").count(), 0, "a name from the server stays text");
@@ -132,13 +135,19 @@ workflow("The owner makes a connection available or not, apart from anyone's own
   await kim.button("Allow and connect").click();
   await card(kim, "Calendar").getByText("kim@example.test").waitFor();
 
-  // Off for everyone: Kim's page stops offering it, and shows no account.
+  // Off for everyone: Home stops using Kim's account, which only Kim can disconnect, and nothing offers to connect it.
   const calendar = card(owner, "Calendar");
   await calendar.getByRole("button", { name: "Turn off for everyone" }).click();
   await owner.button("Turn off for everyone?").click();
   await calendar.getByText("Not available", { exact: true }).waitFor();
+  assert.ok(!(await owner.page.locator("body").innerText()).includes("kim@example.test"), "the owner never sees Kim's account");
   await kim.page.evaluate(() => dispatchEvent(new Event("focus")));
-  await card(kim, "Calendar").getByText("The owner hasn’t made this available in this home.").waitFor();
+  const kimsCalendar = card(kim, "Calendar");
+  await kimsCalendar.getByText("It’s off for this home, so Home doesn’t use your account now.").waitFor();
+  assert.equal(await kimsCalendar.getByRole("button", { name: /^(Connect|Reconnect)$/ }).count(), 0);
+  await kimsCalendar.getByRole("button", { name: "Disconnect" }).click();
+  await kim.button("Disconnect your account?").click();
+  await kimsCalendar.getByText("The owner hasn’t made this available in this home.").waitFor();
   assert.ok(!(await kim.page.locator("body").innerText()).includes("kim@example.test"));
   fake.noPeopleNamed(owner, kim);
 });
