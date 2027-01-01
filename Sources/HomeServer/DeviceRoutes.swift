@@ -26,7 +26,7 @@ extension HomeServer {
 
     private func view(_ settings: DeviceAccess.Settings) throws -> Response {
         try Self.json(AccessView(on: settings.on, network: settings.network, address: settings.address,
-                                 networks: HouseholdNetworks.all.map { NetworkView(id: $0.id, name: $0.name, note: $0.note) }))
+                                 networks: HouseholdNetworks.all.map { NetworkView(id: $0.id, name: $0.name, note: $0.note(local: "http://127.0.0.1:\(port)")) }))
     }
 
     /// The door is already closed for these, so no new reply can start after the running ones are stopped.

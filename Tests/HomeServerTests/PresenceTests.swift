@@ -117,6 +117,10 @@ final class PresenceTests: HomeTestCase {
                 let page = try await client.execute(uri: "/", method: .get) { String(buffer: $0.body) }
                 XCTAssertEqual(page.contains("<body class=\"stage\">"), isStage)
                 XCTAssertTrue(page.contains("<title>\(edition.name)</title>"))
+                let text = try await client.execute(uri: "/manifest.webmanifest", method: .get) { Data(buffer: $0.body) }
+                let manifest = try XCTUnwrap(try JSONSerialization.jsonObject(with: text) as? [String: Any])
+                XCTAssertEqual(manifest["name"] as? String, edition.name, "a phone can have both on its home screen")
+                XCTAssertEqual(manifest["short_name"] as? String, isStage ? "Home Stage" : "localGPT")
                 let state = try await client.execute(uri: "/api/state", method: .get) { String(buffer: $0.body) }
                 XCTAssertFalse(state.contains("version"))
             }

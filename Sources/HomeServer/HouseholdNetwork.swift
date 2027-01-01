@@ -7,8 +7,9 @@ protocol HouseholdNetwork: Sendable {
     /// Saved with the settings, so it never changes.
     var id: String { get }
     var name: String { get }
-    /// What to do before the address works, in a sentence or two.
-    var note: String { get }
+    /// What to do before the address works, in a sentence or two. `local` is where this Home answers on the Mac. Stage beside it
+    /// answers elsewhere, and a proxy that passes on to the wrong one leads to the wrong home.
+    func note(local: String) -> String
     /// Throws when this address can't belong to the network. `host` is lowercase.
     func check(host: String) throws
     /// Whether the network says that a request came from the public internet.
@@ -18,7 +19,9 @@ protocol HouseholdNetwork: Sendable {
 struct TailscaleNetwork: HouseholdNetwork {
     let id = "tailscale"
     let name = "Tailscale"
-    let note = "Turn on Tailscale Serve for this Mac, then enter the address it shows. Don’t turn on Funnel, which is public."
+    func note(local: String) -> String {
+        "Turn on Tailscale Serve for this Mac and let it pass on to \(local), then enter the address it shows, with its port if it has one. Don’t turn on Funnel, which is public."
+    }
 
     func check(host: String) throws {
         // A machine, the household's network and ts.net.
@@ -35,7 +38,9 @@ struct TailscaleNetwork: HouseholdNetwork {
 struct OtherNetwork: HouseholdNetwork {
     let id = "other"
     let name = "Another private network"
-    let note = "Its proxy must run on this Mac, use HTTPS and pass on the address the browser asked for. Home can’t check that the network is private."
+    func note(local: String) -> String {
+        "Its proxy must run on this Mac, use HTTPS, pass on to \(local) and keep the address the browser asked for. Home can’t check that the network is private."
+    }
 
     func check(host: String) throws {
         guard !host.hasSuffix(".ts.net") else {
