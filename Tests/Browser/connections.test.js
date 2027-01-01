@@ -222,12 +222,14 @@ workflow("Connections work by keyboard on a 320-pixel screen", async (home) => {
   await kim.join(await owner.invite("Kim"));
   // Narrowed after joining, because Sign out is behind the menu at this width.
   await kim.page.setViewportSize({ width: 320, height: 640 });
-  // The menu asks once when the home opens, and again at the next look if that question went unanswered.
-  await eventually("the menu offers Connections", () => kim.page.evaluate(() => {
-    if (document.querySelector("#connections").hidden) dispatchEvent(new Event("focus"));
-    return !document.querySelector("#connections").hidden;
-  }));
-  await kim.goTo("Connections");
+  // Narrowing the window closes the menu when the browser reports the change, which WebKit can do after the menu was
+  // opened, so the menu is opened again until Connections shows.
+  await eventually("the menu shows Connections", async () => {
+    if (!await kim.button("Connections").isVisible()) await kim.button(/^Menu( \d+ new)?$/).click({ timeout: 2000 }).catch(() => {});
+    return kim.button("Connections").isVisible();
+  });
+  await kim.button("Connections").click();
+  await kim.page.getByRole("main").getByRole("heading", { name: "Connections", exact: true }).waitFor();
   const connect = card(kim, "Calendar").getByRole("button", { name: "Connect", exact: true });
   await connect.focus();
   await kim.page.keyboard.press("Enter");

@@ -381,18 +381,13 @@ function offerPages() {
 /// Connections to a person's own accounts. The menu offers them only where this home's server has them, and never to a
 /// child, so a build without them shows nothing. Other devices don't ask, because their addresses aren't among those
 /// another device may use. Nothing sent names the person: the server knows who is asking.
-/// A check that couldn't be answered, as opposed to a server that has no connections, is made again at the next look.
-let connectionsTurn = 0, connectionsUnknown = false;
+let connectionsTurn = 0;
 async function offerConnections() {
   const button = document.querySelector("#connections"), mine = ++connectionsTurn, id = state.account?.id;
   if (!button) return;
-  connectionsUnknown = false;
   if (!state.account || isChild() || !onMac) { button.hidden = true; return; }
-  let found = false, unknown = false;
-  try { found = Array.isArray((await api("GET", "/connections"))?.connections); } catch (error) { unknown = !error.status || error.status >= 500; }
-  if (mine !== connectionsTurn || state.account?.id !== id || isChild()) return;
-  button.hidden = !found;
-  connectionsUnknown = unknown;
+  const found = await api("GET", "/connections").then((view) => Array.isArray(view?.connections), () => false);
+  if (mine === connectionsTurn && state.account?.id === id && !isChild()) button.hidden = !found;
 }
 
 /// Leaves the Connections page when this person can't use it any more, so nothing of theirs stays in view.
@@ -943,7 +938,7 @@ async function lookAgain() {
     await checkAccount();
     if (state.account?.id !== id) return;
     // Also when another page was opened meanwhile. The next look only sees that nothing changed since this one.
-    if (state.account.role !== role) offerPages(); else if (connectionsUnknown) offerConnections();
+    if (state.account.role !== role) offerPages();
     lookAfterChildren();
     await readProjects();
     if (state.account?.id === id) await readNews();
