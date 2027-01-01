@@ -4404,6 +4404,7 @@ const sentences = {
   rateChanged: (model, provider) => `changed the price of ${friendly(model)} from ${provider}`,
   rateRemoved: (model, provider) => `removed the price of ${friendly(model)} from ${provider}`,
   featureOn: (name) => `turned on ${featureNames[name]}`, featureOff: (name) => `turned off ${featureNames[name]}`,
+  connectionOn: (name) => `turned on the connection “${name}”`, connectionOff: (name) => `turned off the connection “${name}”`,
   devicesOn: (network) => `let other devices in through ${network}`, devicesOff: () => "turned off access from other devices",
   deviceAdded: (device) => `added the device “${device}”`, deviceRemoved: (device) => `removed the device “${device}”`,
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,

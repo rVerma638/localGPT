@@ -603,6 +603,31 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
+## ADR 057 · Personal connections to outside services
+
+**1 January 2027 · [#150](https://github.com/rVerma638/localGPT/issues/150), on a branch.** The server part, with one made-up connector. No real service, account or network is involved. The page is [#151](https://github.com/rVerma638/localGPT/issues/151).
+
+- **Two decisions, by two people.** The owner decides whether the home offers a connector. Each adult decides whether to connect their own account. Every connector starts off.
+- **A connection belongs to the session that made it.** No address takes a person, so nobody can see or use someone else's, the owner included. The activity log says when the owner turns a connector on or off, and never who connected.
+- **Children have none.** An adult who becomes a child, or whose access is turned off, loses theirs and has to connect again later. Parents can't decide about this yet.
+- **Tokens are in the Mac's Keychain only,** each under a random reference in a service of its own. Home's files hold the reference. Tokens aren't in answers, logs, backups or anything a model gets. Without a Keychain nothing can be connected.
+- **A file of its own,** `connections.v1.db`, which backups leave out. A restored home starts with every connector off and nobody connected. home.v1.db keeps its version.
+- **Ending it stops what is under way.** Home checks the link before it uses the token and again before it saves or shows an answer. Disconnecting, turning the connector off, connecting again and losing access all cancel a read. One that answers anyway is thrown away.
+- **Turning a connector off keeps each person's link, unused,** and forgets what was read. Turning it on again brings the links back. The alternative, ending them all, would make a pause by the owner undo everyone's choice.
+- **Nothing is left behind.** A link is saved before its token, so a token from an interrupted attempt is found and removed at the next start. So is one that a locked Keychain wouldn't let go.
+- **Offline,** a person sees what they read last, marked with its time. A service that refuses a token ends the link.
+- **On the Mac only for now.** Other devices can't reach these addresses, like every address that isn't listed for them.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/connections` | adults | `{connections: [{id, name, enabled, linked, accountLabel, scopes, online}], canManage}` |
+| `POST /api/connections/:id/link` | adults, for themselves | `{consent: true}`. Answers like the address above, and so do the next two |
+| `DELETE /api/connections/:id/link` | adults, for themselves | |
+| `PUT /api/admin/connections/:id` | the owner | `{enabled}` |
+| `GET /api/connections/:id/playlists` | adults, for themselves | `{accountLabel, playlists: [{id, title, items}], readAt, current}` |
+
+`Tests/Browser/connections.json` has an example of each state. The server's tests compare its answers with it, and the page's tests can answer with it.
+
 ## ADR 053 · Speaking to Home and hearing the answer
 
 **31 December 2026 · Pending the owner's Mac.** The owner's family will use Home only by voice. **Talk** is a conversation without hands, **Dictate** fills the message box, and any answer can be read aloud.

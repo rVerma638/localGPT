@@ -100,6 +100,9 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .get, "/api/voice"), Route(.signedIn, .post, "/api/voice/text"), Route(.admin, .post, "/api/admin/voice", ["language": "en-US"]),
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
+        Route(.signedIn, .get, "/api/connections"), Route(.signedIn, .post, "/api/connections/:id/link", ["consent": true]),
+        Route(.signedIn, .delete, "/api/connections/:id/link"), Route(.signedIn, .get, "/api/connections/:id/playlists"),
+        Route(.owner, .put, "/api/admin/connections/:id", ["enabled": true]),
         Route(.owner, .get, "/api/admin/access"), Route(.owner, .put, "/api/admin/access", ["on": false]),
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"]),

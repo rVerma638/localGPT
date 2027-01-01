@@ -83,6 +83,7 @@ extension HomeServer {
                 // What an adult had asked for doesn't go on for a child.
                 if role == .child {
                     await self.replies.stopAll(of: id)
+                    try self.connections.unlinkAll(of: id)
                     try await self.removeDevices(of: id)
                 }
             }
@@ -91,6 +92,7 @@ extension HomeServer {
                 // The change is saved first, so no new reply can start after these are stopped.
                 if !access {
                     await self.replies.stopAll(of: id)
+                    try self.connections.unlinkAll(of: id)
                     try await self.removeDevices(of: id)
                 }
             }
