@@ -223,6 +223,13 @@ struct ProviderClient: Sendable {
 
     /// Reads one reply to its end and returns the closing note.
     func read(_ body: AsyncThrowingStream<Data, Error>, _ receive: @Sendable (ReplyPiece) async throws -> Void) async throws -> String {
+        try await readTurn(body, tools: false, receive).ending
+    }
+
+    /// Also returns the tools that the model asked for, if it was offered any.
+    func readTurn(_ body: AsyncThrowingStream<Data, Error>, tools: Bool,
+                  _ receive: @Sendable (ReplyPiece) async throws -> Void) async throws -> (ending: String, turn: ToolTurn) {
+        var collector = tools ? ToolCollector(provider.kind) : nil
         var parser = EventParser()
         var ending: String?
         var hasBytes = false, hasEvents = false
@@ -231,6 +238,7 @@ struct ProviderClient: Sendable {
                 hasBytes = hasBytes || !chunk.isEmpty
                 for event in try parser.feed(chunk) {
                     hasEvents = true
+                    try collector?.feed(event)
                     for piece in try pieces(event) {
                         if case .end(let note) = piece { ending = note } else { try await receive(piece) }
                     }
@@ -245,7 +253,7 @@ struct ProviderClient: Sendable {
             // It ended by itself without one event, so it wasn't a reply that broke off but something else entirely.
             throw hasBytes && !hasEvents ? ProviderFailure.format : .interrupted
         }
-        return ending
+        return (ending, collector?.turn() ?? ToolTurn())
     }
 
     /// Whether the reply ended because it reached its length limit.
@@ -306,7 +314,7 @@ struct ProviderClient: Sendable {
             switch delta?["stop_reason"] as? String {
             case "refusal": throw ProviderFailure.refused
             case "max_tokens", "model_context_window_exceeded": return used + [.end(note: cutShort)]
-            case "end_turn", "stop_sequence": return used + [.end(note: "")]
+            case "end_turn", "stop_sequence", "tool_use": return used + [.end(note: "")]
             default: return used
             }
         case "error": throw ProviderFailure.named(in: object["error"]) ?? .unavailable
