@@ -1,0 +1,44 @@
+{
+  "about": "The shared contract of #150 and #151. ConnectionTests compares the server's answers with these, and page tests can answer with them. All of it is made up.",
+  "ownerAtFirst": {
+    "connections": [
+      {"id": "example-playlists", "name": "Example playlists", "enabled": false, "linked": false, "accountLabel": null, "scopes": ["playlists.read"], "online": true}
+    ],
+    "canManage": true
+  },
+  "ownerTurnedOn": {
+    "connections": [
+      {"id": "example-playlists", "name": "Example playlists", "enabled": true, "linked": false, "accountLabel": null, "scopes": ["playlists.read"], "online": true}
+    ],
+    "canManage": true
+  },
+  "memberBeforeLinking": {
+    "connections": [
+      {"id": "example-playlists", "name": "Example playlists", "enabled": true, "linked": false, "accountLabel": null, "scopes": ["playlists.read"], "online": true}
+    ],
+    "canManage": false
+  },
+  "memberLinked": {
+    "connections": [
+      {"id": "example-playlists", "name": "Example playlists", "enabled": true, "linked": true, "accountLabel": "Example account A1B2C3", "scopes": ["playlists.read"], "online": true}
+    ],
+    "canManage": false
+  },
+  "memberLinkedOffline": {
+    "connections": [
+      {"id": "example-playlists", "name": "Example playlists", "enabled": true, "linked": true, "accountLabel": "Example account A1B2C3", "scopes": ["playlists.read"], "online": false}
+    ],
+    "canManage": false
+  },
+  "memberLinkedTurnedOff": {
+    "connections": [
+      {"id": "example-playlists", "name": "Example playlists", "enabled": false, "linked": true, "accountLabel": "Example account A1B2C3", "scopes": ["playlists.read"], "online": true}
+    ],
+    "canManage": false
+  },
+  "requests": {
+    "link": {"consent": true},
+    "turnOn": {"enabled": true},
+    "turnOff": {"enabled": false}
+  }
+}
