@@ -7,6 +7,11 @@ const narrow = { viewport: { width: 320, height: 640 } };
 const row = (person, name) => person.page.getByRole("listitem").filter({ hasText: name });
 const wide = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 const code = (address) => address.split("#device=")[1];
+/// Runs `check` in the page, and counts only a document that was replaced meanwhile as "not yet". Anything else still fails.
+const inPage = (page, check) => page.evaluate(check).catch((error) => {
+  if (/Execution context was destroyed|navigation|Frame was detached/i.test(error.message)) return false;
+  throw error;
+});
 
 setting("A used link says how to get a new one, keeps no link, and a pasted new one works", async (home, network) => {
   const sam = await home.furnish();
@@ -70,8 +75,11 @@ setting("A made-up or old code gets the same help, and a reload doesn't bring th
   // A good link, then a reload before using it: the link is gone and has to be pasted.
   // The page is still the failed form, so it waits for the new link's own form, which starts empty and has taken the
   // code out of the address. A reload before then would only open the link again.
-  await device.page.goto(await link(sam));
-  await eventually("the new link's form is open", () => device.page.evaluate(() =>
+  // Only the part after # changes, so the page loads itself again for the link. The test waits for that new document.
+  const fresh = await link(sam), loaded = device.page.waitForEvent("load");
+  await device.page.goto(fresh);
+  await loaded;
+  await eventually("the new link's form is open", () => inPage(device.page, () =>
     location.hash === "" && document.querySelector("input[name=device]")?.value === "" && !document.querySelector(".recovery:not([hidden])")));
   await device.reload();
   await device.heading("Add this device first").waitFor();
