@@ -52,6 +52,11 @@ async function listening(person, time) {
 }
 /// By the sound's own clock, which a busy Mac starts late.
 const spoken = (person) => person.page.waitForFunction(() => window.sound.currentTime > window.spoken);
+/// Opens a new chat from another page, so the one in view is the new one and not one that is about to be replaced.
+async function newChat(person) {
+  await person.goTo("Your account");
+  await person.goTo("New chat");
+}
 /// Says a sentence. Talk notices by itself when it ends.
 async function say(person, way) {
   await person.button(way).click();
@@ -104,13 +109,13 @@ workflow("Cancelling, or leaving the page, turns the microphone off and keeps no
   const owner = await furnish(home), sounds = [];
   owner.page.on("request", (request) => { if (request.url().includes("/voice/text")) sounds.push(request.url()); });
   for (const leave of [() => owner.button("Cancel").click(), () => owner.goTo("Your account")]) {
-    await owner.goTo("New chat");
+    await newChat(owner);
     await owner.button("Dictate").click();
     await listening(owner);
     await leave();
     await eventually("the microphone is off", () => free(owner));
   }
-  await owner.goTo("New chat");
+  await newChat(owner);
   assert.equal(await owner.message.inputValue(), "");
   assert.equal(await owner.button("Dictate").isEnabled(), true);
   await owner.button("Dictate").click();
@@ -139,7 +144,7 @@ workflow("An admin gets speech ready once for everyone", async (home) => {
   await stand(kim);
   await kim.button("Dictate").click();
   await kim.text("Ask an admin").waitFor();
-  await owner.goTo("New chat");
+  await newChat(owner);
   await owner.button("Dictate").click();
   await owner.button("Get it ready").waitFor();
   await owner.picture("voice-setup");
@@ -217,7 +222,7 @@ workflow("A conversation ends with its page, and says what went wrong", async (h
   await listening(owner);
   await owner.goTo("Your account");
   assert.equal(await free(owner), true);
-  await owner.goTo("New chat");
+  await newChat(owner);
   await owner.page.route("**/api/messages", (route) => route.fulfill({ status: 403, json: { error: "This isn’t possible now." } }));
   await owner.button("Talk").click();
   await owner.button("Speak again").waitFor({ timeout: 20_000 });
@@ -240,7 +245,7 @@ workflow("A child talks until the parents’ limit, and then it stops", async (h
 workflow("Talking fits a small phone", async (home) => {
   const owner = await furnish(home);
   await owner.page.setViewportSize({ width: 320, height: 640 });
-  await owner.goTo("New chat");
+  await newChat(owner);
   await owner.picture("voice-phone");
   assert.equal(await owner.button("Dictate").isVisible(), false, "a phone’s keyboard has it");
   await owner.button("Talk").click();
@@ -262,14 +267,14 @@ workflow("A recording that is still being prepared isn’t sent once it has ende
     ["Dictate", () => owner.button("New chat").click()],
     ["Dictate", () => owner.goTo("Your account")],
   ];
+  await owner.message.fill("Hello.");
   for (const [index, [way, leave]] of ways.entries()) {
-    await owner.goTo("New chat");
-    await owner.message.fill("Hello.");
+    await newChat(owner);
     await say(owner, way);
     await held(owner, index + 1);
     await leave();
     await release(owner);
-    await owner.goTo("New chat");
+    await newChat(owner);
     assert.equal(await owner.message.inputValue(), "Hello.", "the draft stays as it was");
     assert.equal(await free(owner), true);
     assert.equal(sent.length, 0, way);
@@ -282,7 +287,7 @@ workflow("A recording never goes out in another person’s session", async (home
   await hold(owner);
   let count = 0;
   for (const way of ["Talk", "Dictate"]) {
-    await owner.goTo("New chat");
+    await newChat(owner);
     await say(owner, way);
     await held(owner, ++count);
     await owner.button("Sign out Sam").click();
@@ -302,14 +307,14 @@ workflow("A recording never goes out in another person’s session", async (home
   // Another tab changes the session, and this one doesn't know yet.
   const other = await kim.page.evaluate(() => localStorage.getItem("session")), own = await page.evaluate(() => localStorage.getItem("session"));
   for (const way of ["Talk", "Dictate"]) {
-    await owner.goTo("New chat");
+    await newChat(owner);
     await say(owner, way);
     await held(owner, ++count);
     await page.evaluate((other) => localStorage.setItem("session", other), other);
     await release(owner);
     await page.getByRole("main").getByText("You were signed out before this finished.").waitFor();
     await page.evaluate((own) => localStorage.setItem("session", own), own);
-    await owner.goTo("New chat");
+    await newChat(owner);
     assert.equal(await owner.message.inputValue(), "");
   }
   assert.equal(sent.length, 0);
@@ -327,13 +332,13 @@ workflow("End also stops a recording that is on its way", async (home) => {
     });
   });
   for (const [way, leave] of [["Talk", () => owner.button("End").click()], ["Dictate", () => owner.goTo("Your account")]]) {
-    await owner.goTo("New chat");
+    await newChat(owner);
     await say(owner, way);
     await page.waitForFunction(() => window.sending === "on its way");
     await leave();
     assert.equal(await page.evaluate(() => window.sending), "stopped", way);
   }
-  await owner.goTo("New chat");
+  await newChat(owner);
   assert.equal(await owner.message.inputValue(), "");
   assert.equal(home.provider.requests.length, 0);
 }, { env: { HOME_TEST_SPEECH: WORDS } });
