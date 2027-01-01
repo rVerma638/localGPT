@@ -845,7 +845,10 @@ struct Door: RouterMiddleware {
                     try await DeviceAccess.$isUnknown.withValue(caller == nil) { try await next(request, context) }
                 }
             } else {
-                response = try await next(request, context)
+                var head = request.head
+                // Whoever has a lost device could work out its session, which must not open anything on the Mac.
+                if HomeServer.session(request)?.hasPrefix(DeviceAccess.mark) == true { head.headerFields[.authorization] = nil }
+                response = try await next(Request(head: head, body: request.body), context)
             }
         } catch let error as HomeError {
             response = try HomeServer.json(Problem(error: error.localizedDescription), status: .init(code: error.status))
