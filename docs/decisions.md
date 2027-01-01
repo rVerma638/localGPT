@@ -603,6 +603,29 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
+## ADR 058 · Adding services by MCP or directly
+
+**1 January 2027 · [#152](https://github.com/rVerma638/localGPT/issues/152), on a branch stacked on #150.** The server part. The page is [#153](https://github.com/rVerma638/localGPT/issues/153). Only made-up services on the test machine have been used.
+
+- **One small interface for every kind of service,** `ConnectorAdapter`: what it offers, and how to read one of these. It gets a token and never learns who someone is. Signing in to Home, and connecting an account, are elsewhere. A test adds a third kind without changing either.
+- **Two kinds.** `mcp` speaks the Model Context Protocol over HTTP in its [revision of 28 July 2026](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), which has no sessions. Servers that only know earlier revisions don't work. `direct` is a plain JSON service.
+- **Nothing is ever started on the Mac.** MCP servers that run as a local command aren't supported, and there is no field for a command.
+- **Nowhere to connect to yet.** Each request is checked against the allowed destinations, and the apps allow none. So the owner can't add a real service until #155 has verified this and real sign-ins exist. Opening it is one value in `HomeServer.open`.
+- **The owner picks each tool,** and only from those that the service says only read and that need no further details. Nothing is picked beforehand. Home never asks for any other. The service's word is no proof, so the owner has to trust it, and a tool can change what it does later.
+- **An added service can't be changed,** only removed, because people agreed to what it says. It starts off. Removing it ends everyone's links and removes their tokens.
+- **A token goes to the saved address and nowhere else.** Redirects aren't followed. An answer has 10 seconds and 256 KB. There are no retries.
+- **What a service says is only text.** Home shortens it and removes line breaks, control characters and characters that turn the direction of text. It fetches nothing that an answer links to. An MCP server that asks for a model or for input is refused. No answer goes to a chat or a model.
+- **The owner sees how many people a service has,** so turning it off is no surprise, and never who. In a small family that can be guessed.
+
+| Address, for the owner | Body or answer |
+|---|---|
+| `GET /api/admin/connections` | `{connections: [{definition: {id, name, kind, address, tools}, people}], kinds}`. Only added services. The next two that change something answer the same way |
+| `POST /api/admin/connections/check` | `{kind, address}` gives `{tools: [{name, about, canAdd}]}`. Saves nothing |
+| `POST /api/admin/connections` | `{name, kind, address, tools}`. 400 for an address that isn't allowed or a tool that can't be added |
+| `DELETE /api/admin/connections/:id` | One that comes with Home can't be removed, only turned off |
+
+`PUT /api/admin/connections/:id` turns an added service on or off like any other. connections.v1.db moves to version 2.
+
 ## ADR 057 · Personal connections to outside services
 
 **1 January 2027 · [#150](https://github.com/rVerma638/localGPT/issues/150), on a branch.** The server part, with one made-up connector. No real service, account or network is involved. The page is [#151](https://github.com/rVerma638/localGPT/issues/151).
@@ -624,7 +647,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 | `POST /api/connections/:id/link` | adults, for themselves | `{consent: true}`. Answers like the address above, and so do the next two |
 | `DELETE /api/connections/:id/link` | adults, for themselves | |
 | `PUT /api/admin/connections/:id` | the owner | `{enabled}` |
-| `GET /api/connections/:id/playlists` | adults, for themselves | `{accountLabel, playlists: [{id, title, items}], readAt, current}` |
+| `GET /api/connections/:id/tools/:tool` | adults, for themselves | `{accountLabel, entries: [{id, title, items}], readAt, current}`. `:tool` is one of the `scopes` |
 
 `Tests/Browser/connections.json` has an example of each state. The server's tests compare its answers with it, and the page's tests can answer with it.
 

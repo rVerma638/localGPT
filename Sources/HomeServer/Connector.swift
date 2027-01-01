@@ -10,51 +10,120 @@ public protocol ConnectionSecrets: Sendable {
     func remove(_ reference: String) throws
 }
 
-struct Playlist: Codable, Equatable {
+/// Something a service can be asked for. Its words come from the service, so they are only ever shown.
+struct ConnectorTool: Encodable, Equatable {
+    let name: String
+    let about: String
+    /// Whether the owner may allow it: the service says that it only reads, and it needs no further details.
+    let canAdd: Bool
+}
+
+/// One thing that a service returned, such as a playlist with its songs.
+struct ConnectorEntry: Codable, Equatable {
     let id: String
     let title: String
     let items: [String]
 }
 
 enum ConnectorFailure: Error {
-    /// The service no longer accepts the token.
+    /// The service no longer accepts the token, or wants one.
     case revoked
-    /// The service can't be reached.
+    /// The service can't be reached, is too slow, or has trouble of its own.
     case offline
+    /// It answered with something Home can't use, or tried to send Home elsewhere.
+    case unusable
 }
 
-/// One outside service that people can connect their own account to. It only reads. It never learns who someone is in Home
-/// beyond what `link` is given, and after that it knows an account only by its token.
-protocol Connector: Sendable {
-    /// Saved with each link, so it never changes.
-    var id: String { get }
-    var name: String { get }
-    /// What a person allows when they connect.
-    var scopes: [String] { get }
+/// How Home talks to one kind of service. This is all that a new kind has to provide. It gets a token and never learns who
+/// someone is, and it has no part in how people sign in, to Home or to the service.
+///
+/// What it returns is untrusted. `Connections` shortens and cleans it before it is kept or shown.
+protocol ConnectorAdapter: Sendable {
     func isOnline() async -> Bool
-    /// Called only after the person has agreed.
-    func link(for person: UUID) async throws -> (token: Data, accountLabel: String)
-    func playlists(token: Data) async throws -> [Playlist]
+    func tools() async throws -> [ConnectorTool]
+    /// `Connections` has checked that the owner allowed this tool and that the person may use it.
+    func read(_ tool: String, token: Data) async throws -> [ConnectorEntry]
 }
+
+extension ConnectorAdapter {
+    func isOnline() async -> Bool { true }
+}
+
+/// How a person's own account is connected. Called only after they have agreed.
+protocol ConnectorSignIn: Sendable {
+    func link(for person: UUID) async throws -> (token: Data, accountLabel: String)
+}
+
+struct Connector: Sendable {
+    /// Saved with each link, so it never changes.
+    let id: String
+    let name: String
+    /// The only tools that are ever asked for. They are what a person allows when they connect.
+    let scopes: [String]
+    let adapter: any ConnectorAdapter
+    let signIn: any ConnectorSignIn
+}
+
+// MARK: The example
 
 /// Made-up playlists, different for each account. It uses no network and no real account.
-struct ExamplePlaylists: Connector {
-    let id = "example-playlists"
-    let name = "Example playlists"
-    let scopes = ["playlists.read"]
+struct ExamplePlaylists: ConnectorAdapter {
+    static let tool = "playlists.read"
+    static let connector = Connector(id: "example-playlists", name: "Example playlists", scopes: [tool], adapter: ExamplePlaylists(), signIn: ExampleSignIn())
 
-    func isOnline() async -> Bool { true }
+    func tools() async throws -> [ConnectorTool] { [ConnectorTool(name: Self.tool, about: "Lists made-up playlists.", canAdd: true)] }
 
+    func read(_ tool: String, token: Data) async throws -> [ConnectorEntry] {
+        guard let account = ExampleSignIn.account(token) else { throw ConnectorFailure.revoked }
+        return [ConnectorEntry(id: "\(account)-1", title: "Morning songs of \(account)", items: ["Made-up Sunrise", "The Invented Kettle"]),
+                ConnectorEntry(id: "\(account)-2", title: "Rainy day of \(account)", items: ["Puddles That Never Were"])]
+    }
+}
+
+/// Connects everyone to a made-up account of their own.
+struct ExampleSignIn: ConnectorSignIn {
     func link(for person: UUID) async throws -> (token: Data, accountLabel: String) {
         // The same person gets the same made-up account each time. The number can't be turned back into the person.
         let account = SHA256.hash(data: Data("example account \(person.uuidString)".utf8)).prefix(3).map { String(format: "%02X", $0) }.joined()
         return (Data("example.\(account).\(Data.random(32).token)".utf8), "Example account \(account)")
     }
 
-    func playlists(token: Data) async throws -> [Playlist] {
+    /// The made-up account that a token belongs to.
+    static func account(_ token: Data) -> String? {
         let parts = String(decoding: token, as: UTF8.self).split(separator: ".")
-        guard parts.count == 3, parts[0] == "example" else { throw ConnectorFailure.revoked }
-        return [Playlist(id: "\(parts[1])-1", title: "Morning songs of \(parts[1])", items: ["Made-up Sunrise", "The Invented Kettle"]),
-                Playlist(id: "\(parts[1])-2", title: "Rainy day of \(parts[1])", items: ["Puddles That Never Were"])]
+        return parts.count == 3 && parts[0] == "example" ? String(parts[1]) : nil
+    }
+}
+
+// MARK: Words from outside
+
+/// Shortens and cleans text from a service: no line breaks, control characters or characters that turn the direction of
+/// what follows.
+enum OutsideText {
+    static func clean(_ text: String, limit: Int) -> String {
+        // The joiners stay, because emoji and some scripts need them.
+        let kept = text.unicodeScalars.prefix(limit * 4).map { scalar -> Unicode.Scalar? in
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: return " "
+            case .format: return ["\u{200C}", "\u{200D}"].contains(scalar) ? scalar : nil
+            case .privateUse, .surrogate, .unassigned: return nil
+            default: return scalar
+            }
+        }
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: kept.compactMap { $0 })
+        return String(String(view).trimmingCharacters(in: .whitespaces).prefix(limit))
+    }
+
+    static func clean(_ entries: [ConnectorEntry]) -> [ConnectorEntry] {
+        entries.prefix(200).map { entry in
+            ConnectorEntry(id: clean(entry.id, limit: 200), title: clean(entry.title, limit: 200), items: entry.items.prefix(200).map { clean($0, limit: 500) })
+        }
+    }
+
+    /// The characters that MCP allows, so a name is safe in an address and a header.
+    static func isToolName(_ name: String) -> Bool {
+        (1...128).contains(name.utf8.count) && name.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0) }
+            && name.contains { $0 != "." }
     }
 }

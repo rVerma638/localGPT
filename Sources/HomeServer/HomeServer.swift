@@ -49,18 +49,20 @@ public final class HomeServer: Sendable {
     /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
     /// `features` are on from the start, unless someone turned them off. In the app only an admin turns them on.
     package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, features: Set<HomeFeature>,
-                             edition: HomeEdition = HomeEdition(), secrets: (any ConnectionSecrets)? = nil) async throws -> HomeServer {
+                             edition: HomeEdition = HomeEdition(), secrets: (any ConnectionSecrets)? = nil,
+                             destinations: ConnectorDestinations = .none) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
         return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition,
-                              secrets: secrets)
+                              secrets: secrets, destinations: destinations)
     }
 
     init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
          features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition(),
-         secrets: (any ConnectionSecrets)? = nil, connectors: [any Connector] = [ExamplePlaylists()]) throws {
+         secrets: (any ConnectionSecrets)? = nil, connectors: [Connector] = [ExamplePlaylists.connector],
+         kinds: ConnectorKinds = .standard, destinations: ConnectorDestinations = .none) throws {
         self.lock = lock
         self.desktop = desktop
         self.folder = folder
@@ -73,7 +75,8 @@ public final class HomeServer: Sendable {
             Connections.clear(in: folder, key: store.mainKey, secrets: secrets)
         }
         devices = try DeviceAccess(folder: folder, key: store.mainKey)
-        connections = try Connections(folder: folder, key: store.mainKey, secrets: secrets, connectors: connectors)
+        connections = try Connections(folder: folder, key: store.mainKey, secrets: secrets, connectors: connectors, kinds: kinds,
+                                      destinations: destinations)
         try connections.tidy { try store.canUseDevices($0) }
         mainKey = key
         setupCode = Self.setupCode(key)
