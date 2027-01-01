@@ -174,7 +174,7 @@ final class HomeControl: ObservableObject {
         // Also after a failed attempt to turn the service off, or it would keep the data to itself.
         try await BackgroundService.turnOff()
         let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: key, build: HomeFiles.build,
-                                               port: HomeFiles.edition.port, desktop: HomeFiles.desktop(), edition: HomeFiles.edition)
+                                               port: HomeFiles.edition.port, desktop: HomeFiles.desktop(), edition: HomeFiles.edition, secrets: ConnectionKeychain())
         self.server = server
         try await server.run { await self.ready() }
     }

@@ -2,6 +2,16 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 054 · What a model is told about itself
+
+**1 January 2027.** A model said that it ran on the home's Mac, because it was told only about localGPT and "this Mac's" time.
+
+- **Home adds one paragraph to each question:** the app runs on the home's Mac, which model this is, and that it runs at the provider with the name the admin gave it, or is reached at an address on the same Mac. It says nothing about "the cloud", because an address elsewhere can also be a computer of the household.
+- **It is made from the provider's settings, not written by hand,** so it stays right when a chat uses another model. Everything else in **Instructions for every chat** stays the admin's to change. The standard text there now calls localGPT a private app for one household.
+- **The provider learns** the name that the admin gave it. It already knew the model.
+
+**Not checked yet:** what real models make of it.
+
 ## ADR 046 · The children's words and choices in one text file
 
 **27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts start off (ADR 051).
@@ -577,6 +587,12 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. The checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) are still to do.
 
+**Follow-up, 1 January 2027 · [#144](https://github.com/rVerma638/localGPT/issues/144), on a branch.** Sessions and devices are in two files, so Home could stop between the two halves of a change. Three gaps are closed:
+
+- **Turning access off and on again** could bring a device's session back. A session from another device now works only while it is listed with that device.
+- **Someone whose access was turned off, or who had become a child,** could get an old device back together with their access. What was left over is now removed first.
+- **Whoever had a lost device** could work out the session that Home saves for it, and use it on the Mac itself until it ended. The Mac no longer takes such a session. Devices that were enrolled before this have to sign in once more.
+
 ## ADR 031 · Private access from other devices
 
 **26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
@@ -604,6 +620,54 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 | `PUT /api/admin/features` | owner and admins, on the Mac | `children` or `questions`, or both. Answers like `GET` |
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
+
+## ADR 058 · Adding services by MCP or directly
+
+**1 January 2027 · [#152](https://github.com/rVerma638/localGPT/issues/152), on a branch stacked on #150.** The server part. The page is [#153](https://github.com/rVerma638/localGPT/issues/153). Only made-up services on the test machine have been used.
+
+- **One small interface for every kind of service,** `ConnectorAdapter`: what it offers, and how to read one of these. It gets a token and never learns who someone is. Signing in to Home, and connecting an account, are elsewhere. A test adds a third kind without changing either.
+- **Two kinds.** `mcp` speaks the Model Context Protocol over HTTP in its [revision of 28 July 2026](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), which has no sessions. Servers that only know earlier revisions don't work. `direct` is a plain JSON service.
+- **Nothing is ever started on the Mac.** MCP servers that run as a local command aren't supported, and there is no field for a command.
+- **Nowhere to connect to yet.** Each request is checked against the allowed destinations, and the apps allow none. So the owner can't add a real service until #155 has verified this and real sign-ins exist. Opening it is one value in `HomeServer.open`.
+- **The owner picks each tool,** and only from those that the service says only read and that need no further details. Nothing is picked beforehand. Home never asks for any other. The service's word is no proof, so the owner has to trust it, and a tool can change what it does later.
+- **An added service can't be changed,** only removed, because people agreed to what it says. It starts off. Removing it ends everyone's links and removes their tokens.
+- **A token goes to the saved address and nowhere else.** Redirects aren't followed. An answer has 10 seconds and 256 KB. There are no retries.
+- **What a service says is only text.** Home shortens it and removes line breaks, control characters and characters that turn the direction of text. It fetches nothing that an answer links to. An MCP server that asks for a model or for input is refused. No answer goes to a chat or a model.
+- **The owner sees how many people a service has,** so turning it off is no surprise, and never who. In a small family that can be guessed.
+
+| Address, for the owner | Body or answer |
+|---|---|
+| `GET /api/admin/connections` | `{connections: [{definition: {id, name, kind, address, tools}, people}], kinds}`. Only added services. The next two that change something answer the same way |
+| `POST /api/admin/connections/check` | `{kind, address}` gives `{tools: [{name, about, canAdd}]}`. Saves nothing |
+| `POST /api/admin/connections` | `{name, kind, address, tools}`. 400 for an address that isn't allowed or a tool that can't be added |
+| `DELETE /api/admin/connections/:id` | One that comes with Home can't be removed, only turned off |
+
+`PUT /api/admin/connections/:id` turns an added service on or off like any other. connections.v1.db moves to version 2.
+
+## ADR 057 · Personal connections to outside services
+
+**1 January 2027 · [#150](https://github.com/rVerma638/localGPT/issues/150), on a branch.** The server part, with one made-up connector. No real service, account or network is involved. The page is [#151](https://github.com/rVerma638/localGPT/issues/151).
+
+- **Two decisions, by two people.** The owner decides whether the home offers a connector. Each adult decides whether to connect their own account. Every connector starts off.
+- **A connection belongs to the session that made it.** No address takes a person, so nobody can see or use someone else's, the owner included. The activity log says when the owner turns a connector on or off, and never who connected.
+- **Children have none.** An adult who becomes a child, or whose access is turned off, loses theirs and has to connect again later. Parents can't decide about this yet.
+- **Tokens are in the Mac's Keychain only,** each under a random reference in a service of its own. Home's files hold the reference. Tokens aren't in answers, logs, backups or anything a model gets. Without a Keychain nothing can be connected.
+- **A file of its own,** `connections.v1.db`, which backups leave out. A restored home starts with every connector off and nobody connected. home.v1.db keeps its version.
+- **Ending it stops what is under way.** Home checks the link before it uses the token and again before it saves or shows an answer. Disconnecting, turning the connector off, connecting again and losing access all cancel a read. One that answers anyway is thrown away.
+- **Turning a connector off keeps each person's link, unused,** and forgets what was read. Turning it on again brings the links back. The alternative, ending them all, would make a pause by the owner undo everyone's choice.
+- **Nothing is left behind.** A link is saved before its token, so a token from an interrupted attempt is found and removed at the next start. So is one that a locked Keychain wouldn't let go.
+- **Offline,** a person sees what they read last, marked with its time. A service that refuses a token ends the link.
+- **On the Mac only for now.** Other devices can't reach these addresses, like every address that isn't listed for them.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/connections` | adults | `{connections: [{id, name, enabled, linked, accountLabel, scopes, online}], canManage}` |
+| `POST /api/connections/:id/link` | adults, for themselves | `{consent: true}`. Answers like the address above, and so do the next two |
+| `DELETE /api/connections/:id/link` | adults, for themselves | |
+| `PUT /api/admin/connections/:id` | the owner | `{enabled}` |
+| `GET /api/connections/:id/tools/:tool` | adults, for themselves | `{accountLabel, entries: [{id, title, items}], readAt, current}`. `:tool` is one of the `scopes` |
+
+`Tests/Browser/connections.json` has an example of each state. The server's tests compare its answers with it, and the page's tests can answer with it.
 
 ## ADR 053 · Speaking to Home and hearing the answer
 

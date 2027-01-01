@@ -21,7 +21,7 @@ enum ProviderTransport {
         throw ProviderFailure(status: reply.status, body: body, wait: reply.wait)
     }
 
-    private static func open(_ request: URLRequest) async throws -> Reply {
+    static func open(_ request: URLRequest) async throws -> Reply {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil

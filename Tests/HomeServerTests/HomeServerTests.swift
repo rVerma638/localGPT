@@ -558,7 +558,7 @@ final class HomeServerTests: HomeTestCase {
             XCTAssertFalse(bodies.contains(secret))
         }
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-        XCTAssertEqual(files.count, 3)
+        XCTAssertEqual(files.count, 4)
         for file in files {
             let bytes = try Data(contentsOf: file)
             for text in [secret, "please fail", "small", "SQLite format"] {

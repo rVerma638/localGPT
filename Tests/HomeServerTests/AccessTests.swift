@@ -25,7 +25,7 @@ final class AccessTests: HomeTestCase {
 
         var name: String { "\(method.rawValue) \(path)" }
         func path(_ id: String) -> String {
-            path.replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id)
+            path.replacingOccurrences(of: ":tool", with: "playlists.read").replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id)
         }
     }
 
@@ -100,6 +100,11 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .get, "/api/voice"), Route(.signedIn, .post, "/api/voice/text"), Route(.admin, .post, "/api/admin/voice", ["language": "en-US"]),
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
+        Route(.signedIn, .get, "/api/connections"), Route(.signedIn, .post, "/api/connections/:id/link", ["consent": true]),
+        Route(.signedIn, .delete, "/api/connections/:id/link"), Route(.signedIn, .get, "/api/connections/:id/tools/:tool"),
+        Route(.owner, .put, "/api/admin/connections/:id", ["enabled": true]), Route(.owner, .get, "/api/admin/connections"),
+        Route(.owner, .post, "/api/admin/connections/check", ["kind": "mcp", "address": "https://service.example"]), Route(.owner, .delete, "/api/admin/connections/:id"),
+        Route(.owner, .post, "/api/admin/connections", ["name": "New", "kind": "mcp", "address": "https://service.example", "tools": ["list"]]),
         Route(.owner, .get, "/api/admin/access"), Route(.owner, .put, "/api/admin/access", ["on": false]),
         Route(.owner, .get, "/api/recovery"), Route(.owner, .post, "/api/recovery", ["current": "not this one"]),
         Route(.owner, .get, "/api/backup"), Route(.owner, .post, "/api/backup"), Route(.owner, .post, "/api/backup/code", ["current": "not this one"]),
