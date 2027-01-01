@@ -1627,13 +1627,17 @@ const microphoneTroubles = {
   NotReadableError: "The microphone is in use by another app.",
 };
 
+/// Nobody has said anything yet when Home has just begun to listen. A press within this time, in milliseconds, was meant
+/// for what the button did before, such as the second one of a double press.
+const tooSoon = 1000;
+
 /// The button that turns speech into text in the message box. Nothing is sent to an AI until the person sends it.
 /// Null where a browser allows no microphone, which includes every page of another device without an encrypted connection.
 function listener(turn, input, changed, seat) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) return null;
   const panel = h("div", { className: "picker", hidden: true });
-  const button = h("button", { type: "button", title: "Say your message", onclick: () => finish ? finish() : listen() }, "Dictate");
-  let finish = null;
+  const button = h("button", { type: "button", title: "Say your message", onclick: () => { if (!finish) listen(); else if (Date.now() - began > tooSoon) finish(); } }, "Dictate");
+  let finish = null, began = 0;
   const show = (...content) => { panel.hidden = !content.length; panel.replaceChildren(...content); };
   const trouble = (text) => show(h("p", { className: "bad", role: "alert" }, text));
   // It stays while its words change, because a screen reader reads out only what changes in a status it knows already.
@@ -1678,10 +1682,11 @@ function listener(turn, input, changed, seat) {
       if (standing !== "ready") { end(); getReady(standing, problem); keepPlace(button); return; }
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (over) { release(); return; }
-      const stop = record(stream), started = Date.now();
+      const stop = record(stream);
+      began = Date.now();
       const done = new Promise((resolve) => { finish = resolve; });
       timer = setInterval(() => {
-        const seconds = Math.floor((Date.now() - started) / 1000);
+        const seconds = Math.floor((Date.now() - began) / 1000);
         time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
         if (seconds >= longest) finish?.();
       }, 250);
@@ -1814,6 +1819,7 @@ function converse(seat, sound) {
   let place = go;
   controls.addEventListener("focusin", (event) => { place = event.target; });
 
+  const allow = (next) => { act = next ?? null; go.setAttribute("aria-disabled", String(!act)); };
   /// Shows where the conversation is. `action` is what the first button does now, or without `next`, what it will do soon.
   /// Whatever was waited for before counts no longer, which the returned function tells.
   const show = (text, action, next) => {
@@ -1822,8 +1828,7 @@ function converse(seat, sound) {
     seat.box.classList.add("hands");
     if (words.dataset.step !== text) words.textContent = words.dataset.step = text;
     if (go.dataset.step !== action) go.textContent = go.dataset.step = action;
-    act = next ?? null;
-    go.setAttribute("aria-disabled", String(!act));
+    allow(next);
     if (held) { place.focus({ preventScroll: true }); place.scrollIntoView({ block: "nearest" }); }
     return () => !over && now === step;
   };
@@ -1855,7 +1860,8 @@ function converse(seat, sound) {
       const stop = record(stream);
       let finish;
       const spoke = new Promise((done) => { finish = done; });
-      const listening = show("Listening…", "I’m done", () => finish(true));
+      const listening = show("Listening…", "I’m done");
+      setTimeout(() => { if (listening()) allow(() => finish(true)); }, tooSoon);
       watch(finish);
       const heard = await spoke;
       clearInterval(timer);

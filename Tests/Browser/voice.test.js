@@ -422,6 +422,27 @@ workflow("A conversation leaves the keyboard on the button someone chose", async
   assert.equal(await place(owner), "I’m done");
 }, { env: { HOME_TEST_SPEECH: WORDS } });
 
+workflow("A second press right after the first ends nothing", async (home) => {
+  const owner = await furnish(home), { page } = owner, sent = uploads(owner);
+  await owner.button("Dictate").dblclick();
+  await listening(owner);
+  await page.waitForTimeout(300);
+  assert.equal(await owner.button("Done").isVisible(), true, "it goes on listening");
+  await owner.button("Cancel").click();
+  assert.equal(sent.length, 0);
+
+  await page.evaluate(() => { window.slow = true; });
+  await owner.button("Talk").click();
+  const reading = owner.button("Stop and speak").and(page.locator("[aria-disabled=false]"));
+  await reading.waitFor({ timeout: 20_000 });
+  await reading.dblclick();
+  await listening(owner);
+  await page.waitForTimeout(300);
+  assert.equal(await owner.text("Listening…").isVisible(), true, "it goes on listening");
+  await eventually("the next question goes out", () => home.provider.requests.length === 2, 20_000);
+  assert.deepEqual(home.provider.requests, [WORDS, WORDS]);
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
 workflow("What keeps someone from speaking leaves the keyboard where it was", async (home) => {
   const owner = await furnish(home), kim = await home.member(owner);
   await stand(kim);
