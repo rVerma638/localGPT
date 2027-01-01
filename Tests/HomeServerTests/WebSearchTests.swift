@@ -78,6 +78,18 @@ final class WebSearchTests: ChildCase {
         }
     }
 
+    func testAPhotoStaysWithAQuestionThatWasSearchedFor() async throws {
+        try await withHome { owner, _, fake, provider in
+            try await self.turnOn(owner)
+            await fake.search("heron", Self.pages)
+            let photo = (Data([0xFF, 0xD8, 0xFF]) + Data("heron".utf8)).base64EncodedString()
+            _ = try await self.ask(owner, provider, "Which bird, and is it rare now?", more: ["photos": [photo]])
+            let sent = try await got(fake.requests.last), plan = try await got(fake.plans.last)
+            XCTAssertTrue(sent.contains(photo) && sent.contains("Snow, 28 degrees"))
+            XCTAssertFalse(plan.contains(photo), "the short request never carries a photo")
+        }
+    }
+
     func testAFailedSearchStillGetsAnAnswer() async throws {
         try await withHome { owner, _, fake, provider in
             try await self.turnOn(owner)

@@ -18,7 +18,7 @@ workflow("A child reads that parents can read the chats, and what else they see"
   await child.message.waitFor();
   await child.text("You’re talking with an AI. It isn’t a person, and it can be wrong.").waitFor();
   await child.text("Your parents can read your chats.").waitFor();
-  assert.equal(await child.button(/Ask files/).count(), 0);
+  assert.equal(await child.button("Add photos, files and more").count(), 0);
   for (const name of ["Files and facts", "Projects", "Digests", "People", "Providers and models", "Templates", "Try the offline demo"]) assert.equal(await child.button(name).count(), 0, name);
 
   await child.button("More about that").click();
@@ -235,4 +235,22 @@ workflow("A child’s page fits a small phone", async (home) => {
   await child.button("Ask for more time").click();
   await child.text("A parent hasn’t answered yet.").waitFor();
   await fits("the rules");
+}, { children: true });
+
+workflow("A child's question sent while a new chat is still opening stays in view", async (home) => {
+  const owner = await home.furnish(), child = await home.child(owner);
+  let go;
+  const held = new Promise((resolve) => { go = resolve; });
+  await child.message.waitFor();
+  await child.page.route("**/api/rules", async (route) => { await held; await route.continue(); });
+  const asked = child.page.waitForRequest("**/api/rules"), models = child.page.waitForResponse("**/api/models");
+  await child.button("New chat").click();
+  await asked;
+  await (await models).finished();
+  await child.message.fill("Why is the sky blue?");
+  await child.message.press("Enter");
+  await child.page.waitForResponse("**/api/messages");
+  go();
+  await child.questions.filter({ hasText: "Why is the sky blue?" }).waitFor();
+  await child.text("Hello from the stand-in.").waitFor();
 }, { children: true });

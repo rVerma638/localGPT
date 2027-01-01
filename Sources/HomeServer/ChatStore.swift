@@ -46,11 +46,13 @@ struct ChatMessage: Codable, Equatable {
     var usage: TokenUsage?
     /// What Home searched the web for before the reply. Nil when it didn't.
     var web: WebFindings?
+    /// The photos that went with a question. Nil in every other message.
+    var photos: [UUID]?
 }
 
 /// One person's chats, in a file no other account opens.
 final class ChatStore: Sendable {
-    private static let version = 7
+    private static let version = 8
     static let missing = HomeError.missing("This chat has been deleted.")
     static let isArchived = HomeError.busy("This chat is archived. Restore it to continue.")
 
@@ -126,8 +128,20 @@ final class ChatStore: Sendable {
             }
             if current < 7 {
                 try db.transaction {
-                    try db.execute("ALTER TABLE message ADD COLUMN web TEXT NOT NULL DEFAULT ''")
+                    try db.execute("""
+                    CREATE TABLE photo(
+                        id TEXT PRIMARY KEY NOT NULL, message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+                        place INTEGER NOT NULL, bytes BLOB NOT NULL
+                    )
+                    """)
+                    try db.execute("CREATE INDEX photo_message ON photo(message_id, place)")
                     try db.execute("PRAGMA user_version = 7")
+                }
+            }
+            if current < 8 {
+                try db.transaction {
+                    try db.execute("ALTER TABLE message ADD COLUMN web TEXT NOT NULL DEFAULT ''")
+                    try db.execute("PRAGMA user_version = 8")
                 }
             }
             // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
@@ -178,22 +192,25 @@ final class ChatStore: Sendable {
     func messages(in chat: UUID) throws -> [ChatMessage] {
         try checkVisible(chat)
         return try db.locked {
-            try db.rows("SELECT id, role, text, state, note, citations, input_tokens, output_tokens, web FROM message WHERE chat_id = ? ORDER BY id",
+            let photos = try photoIDs(in: chat)
+            return try db.rows("SELECT id, role, text, state, note, citations, input_tokens, output_tokens, web FROM message WHERE chat_id = ? ORDER BY id",
                         [.text(chat.uuidString)]) {
                 guard let state = ChatMessage.State(rawValue: $0.text(3)) else { throw HomeError.storage }
                 let citations = $0.data(5), web = $0.data(8)
                 return ChatMessage(id: $0.int(0), role: $0.text(1), text: $0.text(2), state: state, note: $0.text(4),
                                    citations: citations.isEmpty ? nil : try JSONDecoder().decode([Citation].self, from: citations),
-                                   usage: TokenUsage(input: $0.int(6), output: $0.int(7)).reported,
-                                   web: web.isEmpty ? nil : try JSONDecoder().decode(WebFindings.self, from: web))
+                                   usage: TokenUsage(input: $0.int(6), output: $0.int(7)).reported, web: web.isEmpty ? nil : try JSONDecoder().decode(WebFindings.self, from: web), photos: photos[$0.int(0)])
             }
         }
     }
 
+    static func answered(_ messages: [ChatMessage]) -> [(question: ChatMessage, answer: ChatMessage)] {
+        zip(messages, messages.dropFirst()).filter { $0.role == "user" && $1.role == "assistant" && $1.state == .done }.map { ($0, $1) }
+    }
+
     /// Finished questions and answers. Anything unfinished stays on this Mac and out of later requests.
     static func history(_ messages: [ChatMessage]) -> [Message] {
-        zip(messages, messages.dropFirst()).flatMap { question, answer -> [Message] in
-            guard question.role == "user", answer.role == "assistant", answer.state == .done else { return [] }
+        answered(messages).flatMap { question, answer -> [Message] in
             // Only what the reply cites matters for the next question.
             let cited = Set(Citations.numbers(in: answer.text))
             let references = answer.citations?.map(\.reference).filter { cited.contains($0.number) }
@@ -224,9 +241,9 @@ final class ChatStore: Sendable {
         String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     }
 
-    /// Saves the question and an empty reply before anything is sent, with the chat's new files if they changed. Returns the
+    /// Saves the question and an empty reply before anything is sent, with its photos and the chat's new files if they changed. Returns the
     /// reply's ID.
-    func begin(_ prompt: String, in chat: UUID, citations: [Citation]? = nil, files: [UUID]? = nil) throws -> Int {
+    func begin(_ prompt: String, in chat: UUID, citations: [Citation]? = nil, files: [UUID]? = nil, photos: [Data] = []) throws -> Int {
         try checkVisible(chat)
         let now = Int(Date().timeIntervalSince1970)
         return try db.locked {
@@ -239,6 +256,7 @@ final class ChatStore: Sendable {
                 guard db.changes == 1 else { throw Self.missing }
                 if let files { try db.execute("UPDATE chat SET files = ? WHERE id = ?", [.text(try Self.text(files)), .text(chat.uuidString)]) }
                 try db.execute(insert, [.text(chat.uuidString), .text("user"), .text(prompt), .text("done"), .int(now), .text("")])
+                if !photos.isEmpty { try add(photos, to: try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]) }
                 try db.execute(insert, [.text(chat.uuidString), .text("assistant"), .text(""), .text("pending"), .int(now),
                                         .text(try citations.map(Self.text) ?? "")])
                 return try db.rows("SELECT last_insert_rowid()") { $0.int(0) }[0]

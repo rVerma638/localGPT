@@ -322,10 +322,37 @@ label.check > input { margin: 0; }
 .going > ul .plain { flex: none; padding: 0; font-size: 18px; }
 @media not all and (pointer: coarse) { .going > ul .plain { min-height: 34px; min-width: 34px; } }
 .going > ul :focus-visible { outline-offset: -2px; }
+.photos { display: flex; flex-wrap: wrap; gap: 8px; }
+.message .photos { margin-bottom: 8px; }
+.going > ul.photos > li { position: relative; padding: 0; overflow: hidden; }
+.going > ul.photos img { display: block; width: 72px; height: 72px; object-fit: cover; }
+.going > ul.photos .plain { position: absolute; top: 0; right: 0; background: var(--bg); border-radius: 0 0 0 10px; }
+button.photo { min-height: 44px; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: none; }
+button.photo > img { display: block; max-width: 100%; max-height: 240px; }
+.photos > .photo:not(:only-child) { width: min(150px, calc(50% - 4px)); }
+.photos > .photo:not(:only-child) > img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+dialog.large > img { display: block; max-width: 100%; margin: 14px auto 0; }
+.adds { padding-top: 4px; }
+.compose .adds .row { justify-content: start; }
+.adds button { font-size: 14px; border-color: var(--line); }
+.compose .going .bad { margin: 0; }
+.add { padding: 0; min-width: 44px; font-size: 24px; line-height: 1; }
 .going p, .going .results { margin: 0; overflow-wrap: anywhere; }
 .templates li { flex-wrap: nowrap; align-items: center; }
 .templates .use { flex: 1; text-align: left; overflow: hidden; }
 .templates .use > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compose .words { display: flex; align-items: end; gap: 8px; }
+.compose .words textarea { flex: 1; min-width: 0; }
+.compose .words button { flex: none; }
+/* A phone's keyboard has a microphone of its own. */
+@media (max-width: 480px) { .compose .words > textarea + button:not(.main):not(:last-child) { display: none; } }
+/* A spoken conversation takes the place of the message box. */
+.compose .hands > :not(.talking, .bad) { display: none; }
+.talking { text-align: center; }
+.talking:empty { display: none; }
+.talking p { margin: 12px 0; font-size: 20px; }
+.compose .talking .row { justify-content: center; }
+.compose .talking .row > button { min-height: 52px; min-width: 110px; margin: 0; font-size: 17px; }
 .compose .choices { justify-content: start; flex: 1; }
 .compose .choices button { font-size: 14px; white-space: nowrap; }
 dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--ink); }

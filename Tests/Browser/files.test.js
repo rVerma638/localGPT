@@ -17,7 +17,7 @@ workflow("A file and a corrected fact answer with their sources", async (home) =
   assert.equal(home.provider.requests.length, 0, "files are added and searched on this Mac");
 
   await owner.goTo("New chat");
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await page.getByRole("checkbox", { name: /Boiler/ }).check();
   // A single file is asked about as a whole, so only a choice of two can lack a match.
   await page.getByRole("checkbox", { name: /Bins/ }).check();

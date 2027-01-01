@@ -621,6 +621,48 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
+## ADR 055 · Photos in a question, and one + for everything
+
+**1 January 2027 · On a branch, pending checks on the owner's Mac.** The owner missed a way to add files and photos to a chat. Files were there, behind **Ask files**, and hard to find. Photos weren't possible.
+
+- **One + in the message box.** It opens **Photos or files**, **Files in Home** and **Templates**, which were two buttons of their own. Photos and files can also be pasted or dropped. Files work as before ([ADR 049](#adr-049--files-in-one-chat)).
+- **A photo is part of its question, not of the chat's files.** It travels inside the question, so nothing is stored before Send. It is saved with the question in the person's chat file and goes when the chat is deleted. Backups include it.
+- **The page draws each photo again** as a JPEG of at most 1,568 pixels along the longer side, which is about what the large providers look at. Place, camera and time aren't drawn, so they never leave the device. HEIC works where the browser opens it, as Safari does.
+- **Later questions carry the newest photos,** at most eight in one request, so someone can go on asking about them. Each one is charged again. A question that failed doesn't pass its photos on.
+- **No list of models that can see.** Providers don't say it in one way. When a provider turns down a request with photos as invalid, unsupported or not found, the reply says that the model may not be able to see them, and the model isn't marked as broken. A model that ignores photos without an error can't be noticed.
+- **Booked at 3,200 tokens a photo** until the provider has counted, because its bytes say nothing about its cost.
+- **Limits:** four photos a question, 1.5 MB each after they are made smaller, 1 GB for each person.
+- **Other devices can add photos,** because a phone is where most are. Other files are still added on the Mac.
+- **Children can't,** because their questions are checked by the words, which say nothing about a photo. If an account becomes a child's, photos in its earlier chats aren't sent any more.
+- **Not covered:** Word, Excel and PowerPoint files, scanned PDFs, and photos in Files and facts.
+
+`POST /api/messages` takes `photos`, a list of JPEGs in base64. `GET /api/chats/:id` lists their IDs as `photos` in a question, and `GET /api/photos/:id` answers with one. The chat file moves to version 7, one way.
+
+## ADR 053 · Speaking to Home and hearing the answer
+
+**31 December 2026 · Pending the owner's Mac.** The owner's family will use Home only by voice. **Talk** is a conversation without hands, **Dictate** fills the message box, and any answer can be read aloud.
+
+- **Step by step, not one live model.** Speech becomes text, any chat model answers, and the text is read out. So voice works with every provider, and history, limits, files and the children's rules stay as they are.
+- **The Mac writes it down.** The page records and sends the sound to Home, which uses Apple's recognition on the Mac: `SpeechTranscriber` from macOS 26, and the recognition behind Dictation on Macs and for languages without it, only where it works without a connection. If neither knows a language, Home says so. It never falls back to Apple's servers.
+- **The browser's own recognition isn't used,** because it can send the sound to the browser's maker. For the same reason, reading aloud uses only voices that the browser marks as its device's own.
+- **Nothing of the sound is kept.** It is in memory until it is written down, at most two minutes of it, and neither the sound nor the words are logged. The words are saved only when they are sent.
+- **Ending it stops it everywhere.** After End, another page or a sign-out the page sends no recording, takes back one that is on its way, and never uses another session's sign-in for it. The Mac stops writing down for a page that is gone, and gives up after a minute. A recognition that won't stop keeps one of three places until it does, so these can't pile up, and everyone still gets an answer.
+- **A conversation is the ordinary chat.** Talk sends through the same function as the message box and shows every question and answer. The page notices the end of a sentence by loudness: 1.6 seconds of quiet after someone spoke. After 20 seconds without a word it turns the microphone off and waits for a press.
+- **Interrupting takes a press, not a word.** The microphone is off while Home reads, because a browser can't tell the Mac's voice from the person's, and Home would answer itself.
+- **Problems are said aloud too,** for someone who doesn't read.
+- **An admin gets it ready once,** by pressing Talk or Dictate on the Mac. macOS 26 downloads Apple's speech model for the language. Earlier versions ask for permission.
+- **Children can use it.** It does no more than typing would, and what they send goes through their rules.
+- **Other devices need the encrypted address** of the private network, because browsers allow no microphone without one. The page leaves the button out there.
+- **Not known yet:** how well it writes down children's voices.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/voice?language=en-US` | everyone | `{standing, problem, seconds}`. `standing` is `ready`, `needsSetup`, `preparing`, `refused` or `unsupported`. `problem` is the kind of error of the last try to get ready, such as a domain and a number. `seconds` is the longest recording |
+| `POST /api/admin/voice` | admins, on the Mac | `{language}`. Starts getting it ready and answers like the address above |
+| `POST /api/voice/text?language=en-US` | everyone | one channel of 16-bit little-endian samples, 16,000 a second. `{text}`, which is empty when there were no words |
+
+`scripts/test-speech.sh` tries the real recognition with a sentence that the Mac says itself.
+
 ## ADR 052 · Stage and numbered versions
 
 **31 December 2026 · Pending the owner's Mac.** The owner asked for a stage to try things in, and for release versions.

@@ -20,7 +20,7 @@ workflow("Without a provider or a key, a demo chat answers, stops, reloads and r
   await owner.heading("Offline demo").waitFor();
   await owner.text("no AI model answers").waitFor();
   await owner.text("It can’t read files.").waitFor();
-  assert.equal(await owner.button(/Ask files/).count(), 0, "it offers no files");
+  assert.equal(await owner.button(/Files in Home/).count(), 0, "it offers no files");
   assert.equal(await owner.page.getByLabel("Model", { exact: true }).count(), 0, "it offers no other model");
 
   await owner.send("Is anyone there? <b>");
@@ -69,9 +69,9 @@ workflow("The demo is for one chat and changes neither the chosen model nor the 
   await saved;
   const chosen = async () => (await owner.api("GET", "/models")).body.filter(({ preferred }) => preferred).map(({ model }) => model);
   assert.deepEqual(await chosen(), ["family-small"]);
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await owner.page.getByRole("checkbox", { name: /^Week/ }).check();
-  await owner.button("Ask files (1)").waitFor();
+  await owner.button(/^Take out Week/).waitFor();
   assert.ok(!(await picker.textContent()).includes("Offline demo"), "the demo isn't among the models");
 
   // By keyboard, with what was written kept.
@@ -84,7 +84,7 @@ workflow("The demo is for one chat and changes neither the chosen model nor the 
   await owner.button("Leave the demo").press("Enter");
   await picker.waitFor();
   assert.match(await picker.evaluate((node) => node.selectedOptions[0].textContent), /small/i);
-  await owner.button("Ask files (1)").waitFor();
+  await owner.button(/^Take out Week/).waitFor();
 
   await owner.button("Try the offline demo").click();
   await owner.heading("Offline demo").waitFor();
@@ -96,7 +96,7 @@ workflow("The demo is for one chat and changes neither the chosen model nor the 
 
   // A demo that can't start says so. It doesn't become a question to a provider.
   await owner.goTo("New chat");
-  await owner.button("Ask files (1)").waitFor();
+  await owner.button(/^Take out Week/).waitFor();
   await owner.button("Try the offline demo").click();
   await owner.heading("Offline demo").waitFor();
   await owner.page.route("**/api/messages", (route) => route.abort());
@@ -112,7 +112,7 @@ workflow("The demo is for one chat and changes neither the chosen model nor the 
 
   // An ordinary chat still goes to the model that was chosen.
   await owner.goTo("New chat");
-  await owner.button("Ask files (1)").waitFor();
+  await owner.button(/^Take out Week/).waitFor();
   await owner.send("A real one");
   await owner.text("Hello from the stand-in.").waitFor();
   assert.equal((await owner.savedChat()).chat.model, "family-small");

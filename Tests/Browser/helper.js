@@ -32,6 +32,8 @@ async function eventually(what, check, time = WAIT) {
 /// A stand-in AI provider. Words in brackets in the newest question choose how it answers.
 class FakeProvider {
   requests = [];
+  /// The photos in each request, also those of earlier questions, as data addresses.
+  photos = [];
   /// Children's questions, as Home had them sorted before an answer.
   checks = [];
   /// Search words that reached the stand-in search service, which also lives here.
@@ -70,7 +72,10 @@ class FakeProvider {
     if (request.url === "/v1/models") {
       return response.end(JSON.stringify({ data: ["family-large", "family-small", "text-embedding-1"].map((id) => ({ id })) }));
     }
-    const { messages } = JSON.parse(body), question = messages.at(-1).content;
+    const { messages } = JSON.parse(body), content = messages.at(-1).content;
+    const question = typeof content === "string" ? content : content.find(({ type }) => type === "text").text;
+    this.photos.push(messages.flatMap((message) => Array.isArray(message.content) ? message.content : []).filter(({ type }) => type === "image_url").map(({ image_url: { url } }) => url));
+    if (question.includes("[blind]")) { response.writeHead(400); return response.end("{}"); }
     const sorts = messages[0].content.startsWith("You sort what a child wrote");
     const plans = messages[0].content.startsWith("You decide whether Home searches the web");
     if (!plans) (sorts ? this.checks : this.requests).push(question);
@@ -253,6 +258,18 @@ class Person {
 
   openChat(title) { return this.button(title, this.chatList).click(); }
   stopReply() { return this.button("Stop").click(); }
+
+  /// Opens what + offers in the message box. It stays open.
+  async openAdd() {
+    const add = this.button("Add photos, files and more");
+    if (await add.getAttribute("aria-expanded") === "false") await add.click();
+  }
+  /// Opens or closes the choice of files that are in Home. `number` is how many go with the question.
+  async filesInHome(number) {
+    await this.openAdd();
+    await this.button("Files in Home" + (number ? ` (${number})` : "")).click();
+  }
+  get adding() { return this.page.getByLabel("Photos or files", { exact: true }).and(this.page.locator("input")); }
 
   /// Returns the one-time link.
   async invite(name) {

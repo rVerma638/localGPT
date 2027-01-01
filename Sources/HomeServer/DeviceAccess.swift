@@ -225,6 +225,7 @@ final class DeviceAccess: @unchecked Sendable {
         "POST /api/password", "DELETE /api/sessions/others", "GET /api/usage", "GET /api/models", "PUT /api/models/preferred",
         "GET /api/chats", "GET /api/chats/:id", "PATCH /api/chats/:id", "DELETE /api/chats/:id", "POST /api/chats/search",
         "POST /api/chats/:id/stop", "GET /api/chats/:id/reply", "POST /api/messages",
+        "GET /api/photos/:id", "GET /api/voice", "POST /api/voice/text",
         "GET /api/files", "POST /api/files", "POST /api/files/search", "GET /api/files/:id", "GET /api/files/:id/original",
         "GET /api/files/:id/pages/:page", "DELETE /api/files/:id", "POST /api/facts", "PUT /api/facts/:id",
         "GET /api/digests", "POST /api/digests", "PUT /api/digests/:id", "DELETE /api/digests/:id", "POST /api/digests/:id/run",

@@ -21,6 +21,7 @@ public final class HomeServer: Sendable {
     let searchAddress: URL?
     let backups = BackupDesk()
     let pulse = SchedulerPulse()
+    let voice = VoiceDesk(HomeServer.macSpeech)
     let started = Date()
     /// Separate from sign-ins, so wrong guesses on the sign-in page don't hold up someone who is signed in.
     let confirmations = SignInGuard()
@@ -155,6 +156,7 @@ public final class HomeServer: Sendable {
         addTemplates(to: router)
         addNotices(to: router)
         addKnowledge(to: router)
+        addPhotos(to: router)
         addChatFiles(to: router)
         addProjects(to: router)
         addCollections(to: router)
@@ -162,6 +164,7 @@ public final class HomeServer: Sendable {
         addDigests(to: router)
         addPromptTasks(to: router)
         addDiagnostics(to: router)
+        addVoice(to: router)
         return router
     }
 
@@ -611,11 +614,14 @@ public final class HomeServer: Sendable {
             let project: UUID?
             /// A question that a parent allowed once. The text has to be the same.
             let allowed: UUID?
+            /// Each one a JPEG in base64.
+            let photos: [Data]?
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
             try self.checkMayAsk(account)
-            let form = try await Self.body(Question.self, request)
+            let form = try await Self.body(Question.self, request, upTo: account.role.canChat ? Photos.questionLimit : Self.formLimit)
+            let photos = try Photos.checked(form.photos ?? [])
             let text = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw HomeError.invalid("Write a message first.") }
             guard text.utf8.count <= 200_000 else { throw HomeError.invalid("This message is too long to send.") }
@@ -634,6 +640,7 @@ public final class HomeServer: Sendable {
             }
             if provider == Demo.id {
                 guard model == Demo.model else { throw HomeError.invalid("Choose a model first.") }
+                guard photos.isEmpty else { throw HomeError.invalid("The demo can’t look at photos. Choose a model to ask about them.") }
                 guard form.files?.isEmpty != false else { throw HomeError.invalid("The demo can’t read files. Choose a model to ask about them.") }
                 return try Self.json(try await self.replies.startDemo(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
@@ -647,7 +654,7 @@ public final class HomeServer: Sendable {
                 throw try self.unavailable(provider, model)
             }
             let files = chat?.files ?? form.files ?? []
-            guard account.role.canChat || files.isEmpty else { throw HomeError.childChat }
+            guard account.role.canChat || (files.isEmpty && photos.isEmpty) else { throw HomeError.childChat }
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             var rules = try self.store.rules(for: account), check: QuestionCheck?
             if rules != nil {
@@ -672,7 +679,8 @@ public final class HomeServer: Sendable {
             do {
                 let chat = try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
-                    about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), choosing: chat == nil ? nil : changed,
+                    // A child's question is checked by its words, which say nothing about a photo.
+                    photos: account.role.canChat ? photos : nil, about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), choosing: chat == nil ? nil : changed,
                     // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
                     afterwards: { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } },
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
@@ -732,9 +740,11 @@ public final class HomeServer: Sendable {
         return id
     }
 
-    static func body<T: Decodable>(_ type: T.Type, _ request: Request) async throws -> T {
+    static let formLimit = 1024 * 1024
+
+    static func body<T: Decodable>(_ type: T.Type, _ request: Request, upTo limit: Int = formLimit) async throws -> T {
         var request = request
-        guard let buffer = try? await request.collectBody(upTo: 1024 * 1024) else {
+        guard let buffer = try? await request.collectBody(upTo: limit) else {
             throw HomeError.invalid("This request is too large.")
         }
         guard let form = try? JSONDecoder().decode(type, from: Data(buffer.readableBytesView)) else {
@@ -863,6 +873,8 @@ struct Door: RouterMiddleware {
             response = try HomeServer.json(Problem(error: HomeError.storage.localizedDescription), status: .internalServerError)
         }
         for field in Self.rules { response.headers[field.name] = field.value }
+        // Noticing that a page is gone uses up this connection, so the browser shouldn't send its next request on it.
+        if request.uri.path == "/api/voice/text" { response.headers[.connection] = "close" }
         return response
     }
 }

@@ -96,6 +96,14 @@ To make a release: put its number in `VERSION`, merge, wait for both Mac checks 
 
 On the first day, make a backup code and a recovery code, print both, and download a backup.
 
+### Voice
+
+- **Talk** starts a conversation without typing. Home listens until you stop speaking, sends what you said, reads the answer aloud and listens again. Press **Stop and speak** to interrupt an answer, and **End** to stop. What you say is sent without a check, so it isn't for words that have to be exact.
+- **Dictate** writes what you say into the message box. Press **Done**, check the words and send them. On a phone the keyboard's own microphone does this.
+- **Read aloud** under an answer reads it with a voice of your device. For a better one on a Mac, download a Premium or Enhanced voice in System Settings, Accessibility.
+
+The first time, an admin has to press one of them on the Mac where Home runs and choose **Get it ready**. After that the Mac writes down everyone's words itself. The sound is never saved or sent to an AI provider. The words are sent as if you had typed them.
+
 ### People
 
 - **Invite.** In **People**, enter a name and choose **Create invitation**. Send the link privately. It works once, for 3 days, in a browser on this Mac. The person chooses their own password.
@@ -108,7 +116,8 @@ On the first day, make a backup code and a recovery code, print both, and downlo
 
 - **Usage and activity.** Admins see how much each person has used this month and who changed what, but not what anyone wrote. Set a monthly limit there. A message that could go over it isn't sent, and near the limit replies can be shorter. A reply you stop counts at its full possible length, because the provider may charge for it.
 - **Backup.** The owner makes a backup code, prints it, and downloads a backup file. Keep them apart, and off this Mac. Backups are made only when you ask.
-- **Files and facts.** Add PDF and text files or short facts, for yourself or, as an admin, for everyone. In a chat choose **Ask files**, or add a file to that chat only. Their names are above Send, and you can change them between questions. Replies cite passages you can open.
+- **Photos.** Press **+**, paste, or drop up to four photos on a chat and ask about them. The model has to be one that can see photos, and Home says so when a provider turns them down. They are made smaller first, without the place and other details a camera adds.
+- **Files and facts.** Add PDF and text files or short facts, for yourself or, as an admin, for everyone. In a chat press **+** and choose **Files in Home**, or add a file to that chat only. Their names are above Send, and you can change them between questions. Replies cite passages you can open.
 - **Digests.** Pick up to four text files, and Home lists their open checklist items or first lines, with links to each line. Run one by hand, or once, daily or weekly. The browser can be closed, but Home must be on. A run missed by over an hour is skipped. Nothing is sent to a provider.
 - **Move to another Mac.** Turn Home off on the old Mac. On the new one, open localGPT Home, choose **Open in Browser**, then **Restore a backup instead**. Everyone signs in again with the password they had, and starts their schedules again.
 

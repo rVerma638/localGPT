@@ -37,6 +37,7 @@ const session = {
   end() {
     session.ended++;
     opening++;
+    hush();
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
@@ -726,6 +727,7 @@ async function leaveProjects(gone, own) {
   let turn = opening;
   if (inView) {
     turn = ++opening;
+    hush();
     state.reply?.abort();
     Object.assign(state, { reply: null, chat: null });
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
@@ -1061,6 +1063,9 @@ async function sendOnce(question) {
 /// `demo` is the offline demo, when someone chose it for this new chat. It lasts for that chat only, and never in a project.
 async function openChat(id, message, project = state.project, demo) {
   let turn = ++opening;
+  // A spoken question that started this chat goes on in it.
+  if (!id || conversation?.goingTo !== id) hush(); else conversation.goingTo = null;
+  const talking = conversation;
   state.reply?.abort();
   state.reply = null;
   reopen = null;
@@ -1076,6 +1081,7 @@ async function openChat(id, message, project = state.project, demo) {
       if (within && !projectName(within)) await readProjects();
       if (within && !projectName(within)) throw new Error("This chat isn’t available any more.");
     } catch (error) {
+      if (turn === opening) hush();
       if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, trouble(error, () => openChat(id),
         h("button", { type: "button", onclick: () => openChat(null) }, "New chat"))));
       if (error.status === 404) readProjects().catch(() => {});
@@ -1087,6 +1093,7 @@ async function openChat(id, message, project = state.project, demo) {
     const known = () => state.projects.some((other) => other.id === project);
     const models = await api("GET", "/models" + (known() ? "?project=" + project : "")).catch(() => null);
     if (!known()) project = null;
+    await rules; // The page isn't there before them either.
     if (starting === turn) starting = 0;
     // A page that stays in view keeps the models its picker was made from.
     if (models && (turn === opening || !state.models.length)) takeModels(models);
@@ -1117,6 +1124,9 @@ async function openChat(id, message, project = state.project, demo) {
     },
   });
   const fit = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + 2 + "px"; };
+  // Turning a phone changes how many lines the text takes.
+  let width = 0;
+  new ResizeObserver(() => { if (input.clientWidth !== width) { width = input.clientWidth; requestAnimationFrame(fit); } }).observe(input);
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
     h("option", { value: index }, modelName(model) + " · " + model.provider + (standing(model).picker ?? ""))));
   const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
@@ -1148,6 +1158,7 @@ async function openChat(id, message, project = state.project, demo) {
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
     button.disabled = !state.reply && !ready();
+    if (talk?.talk) talk.talk.disabled = Boolean(state.reply) || !(state.chat || demo || picker.value !== "");
   };
 
   const model = () => state.chat && h("span", { title: "Model ID: " + state.chat.model }, [projectName(state.chat.project), chatModelName(state.chat), state.chat.providerName].filter(Boolean).join(" · "));
@@ -1216,6 +1227,10 @@ async function openChat(id, message, project = state.project, demo) {
   const about = demo || saved?.chat.demo || isChild() ? null : filePicker(turn, project, saved, problem);
   drawFiles = () => { about?.draw(); update(); };
   const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
+  const adder = addMenu([about, onMac && !isChild() && templates]);
+  if (about) about.opener = adder.button;
+  const seat = { turn, place: h("div", { className: "talking" }), send: (text) => send(text) };
+  const talk = listener(turn, input, () => { setDraft(draft, input.value); fit(); update(); }, seat);
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose, limits = null;
   if (saved?.chat.archived) {
@@ -1232,9 +1247,10 @@ async function openChat(id, message, project = state.project, demo) {
       if (now === opening) openChat(null);
     };
   } else {
-    const box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, input,
-      about?.names, about?.panel, templates.panel,
-      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, onMac && !isChild() && templates.button), button));
+    const box = seat.box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, seat.place, h("div", { className: "words" }, adder?.button, input, talk?.button, talk?.talk),
+      adder?.panel, about?.names, about?.panel, templates.panel, talk?.panel,
+      h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker), button));
+    if (about) about.takeFrom(input, scroll, box);
     // The box goes away while a child can't ask, so what went wrong stays outside it.
     if (isChild()) limits = childLimits(id, own, box, problem, (item) => send(item.question, item.id));
     compose = h("div", { className: "compose" }, limits && h("div", { className: "column limits" }, limits.panel, problem), box);
@@ -1245,10 +1261,11 @@ async function openChat(id, message, project = state.project, demo) {
   const toEnd = () => { scroll.scrollTop = scroll.scrollHeight; };
 
   /// Sends what is in the message box, or an earlier question that someone chose to send again. `allowed` is a parent's yes to it.
-  const send = async (earlier, allowed) => {
+  /// `earlierPhotos` are the IDs of those that went with the earlier question.
+  const send = async (earlier, allowed, earlierPhotos) => {
     const text = earlier ?? input.value.trim();
     if (state.reply) return;
-    if (text && about?.adding()) { fail(new Error("A file is still being added. Send your question when it’s there.")); return; }
+    if (text && about?.adding()) { fail(new Error("A file is still being added. Send your question when it’s there.")); conversation?.failed(problem.textContent); return; }
     if (!(earlier || ready())) return;
     problem.hidden = true;
     // A question asked here while another new chat is opening keeps this one in view.
@@ -1262,26 +1279,28 @@ async function openChat(id, message, project = state.project, demo) {
       chat: state.chat?.id, project: state.chat ? undefined : project ?? undefined, provider: model?.providerID, model: model?.model, text, allowed,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: about?.chosen(),
     };
-    const files = about?.now();
+    const files = about?.now(), photos = earlier === undefined ? about?.photos() ?? [] : [];
     // Another page opened meanwhile doesn't offer the question again, unless sending it fails. The tab keeps it until
     // the server has it, so a reload in between doesn't lose it.
     const drafts = state.drafts;
     if (!earlier) drafts.delete(draft);
     try {
+      if (earlierPhotos) photos.push(...await savedPhotos(earlierPhotos));
+      if (photos.length) question.photos = photos.map(({ url }) => url.split(",")[1]);
       const chat = await sendOnce(question);
       if (!earlier) {
         // Something typed meanwhile stays.
         if (input.value.trim() === text) input.value = "";
         if (!drafts.has(draft)) setDraft(draft, "");
       }
-      about?.sent(files);
+      about?.sent(files, photos);
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(openNow()); return; }
-      if (!state.chat) { openChat(chat.id); return; }
+      if (!state.chat) { if (conversation) conversation.goingTo = chat.id; openChat(chat.id); return; }
       drawList(chat.id);
       fit();
       clearRetry();
-      column.append(bubble({ role: "user", text }));
+      column.append(bubble({ role: "user", text, photos }));
       follow(chat.id, waiting);
     } catch (error) {
       if (drafts !== state.drafts) return;
@@ -1297,6 +1316,7 @@ async function openChat(id, message, project = state.project, demo) {
       fail(error);
       update();
       limits?.look();
+      conversation?.failed(error.message);
     } finally { input.readOnly = false; }
   };
 
@@ -1364,12 +1384,13 @@ async function openChat(id, message, project = state.project, demo) {
     else if (!["done", "held"].includes(ending.state)) {
       const latest = await api("GET", "/chats/" + chat).catch(() => null);
       if (turn !== opening) return;
-      showRetry(latest?.messages.at(-2)?.text, latest?.notFound);
+      showRetry(latest?.messages.at(-2), latest?.notFound);
     }
     if (stay) toEnd();
     state.reply = null;
     update();
     limits?.look();
+    conversation?.answered({ state: ending.state, text, note: ending.note });
   };
 
   const next = (...content) => column.append(h("div", { className: "next", "data-retry": "" }, ...content));
@@ -1377,29 +1398,34 @@ async function openChat(id, message, project = state.project, demo) {
   const showReload = () => next(h("button", { type: "button", onclick: () => openChat(id) }, "Check for the reply"));
 
   /// What someone can do about a question without a full answer. Nothing is sent until they choose to.
-  const showRetry = (question, notFound) => {
+  const showRetry = (asked, notFound) => {
+    const question = asked?.text;
     if (!question || saved.chat.archived) return;
     const place = (chat, text) => { // Never replaces other unsent text.
       const written = state.drafts.get(chat)?.trim();
       if (written && written !== text) throw new Error(chat === id ? "Send or clear what you’ve written first." : "Your new chat already has unsent text. Send or clear it first.");
       setDraft(chat, text);
     };
-    const attempt = (action) => () => { problem.hidden = true; try { action(); } catch (error) { fail(error); } };
+    const attempt = (action) => (event) => run(event.currentTarget, problem, async () => {
+      const photos = asked.photos ? await savedPhotos(asked.photos) : [];
+      if (turn === opening) action(photos);
+    });
     const open = saved.available && !lost;
     next(h("div", { className: "row" },
-      open && !notFound && h("button", { type: "button", onclick: () => send(question) }, "Send again"),
-      open && h("button", { type: "button", onclick: attempt(() => {
+      open && !notFound && h("button", { type: "button", onclick: () => send(question, undefined, asked.photos) }, "Send again"),
+      open && h("button", { type: "button", onclick: attempt((photos) => {
         place(id, question);
+        about?.putBack(photos);
         input.value = question;
         fit();
         update();
         input.focus();
       }) }, "Edit question"),
-      h("button", { type: "button", onclick: attempt(() => {
+      h("button", { type: "button", onclick: attempt((photos) => {
         place(newDraft(project), question);
         // From the demo it goes to the demo again, never to a provider without being asked.
         if (saved.chat.demo) { openDemo().catch(fail); return; }
-        state.asking = questionFiles(lost ? [] : saved.files);
+        state.asking = { ...questionFiles(lost ? [] : saved.files), photos };
         openChat(null);
       }) }, notFound ? "New chat with another model" : "Ask in a new chat")),
     open && !notFound && !saved.chat.demo && h("p", { className: "quiet" }, isChild() ? "Sending again can count as another question." : "Sending again is a new message to the provider, and may be charged."));
@@ -1413,7 +1439,7 @@ async function openChat(id, message, project = state.project, demo) {
     // Where questions can still be asked, the names are above Send.
     if (saved.files.length && !compose.contains(input)) column.prepend(h("p", { className: "quiet about" }, "This chat asks about ", saved.files.flatMap(({ entry }, index) =>
       [index > 0 && ", ", h("button", { type: "button", className: "link", onclick: () => openReader(entry.id) }, entry.title)]), "."));
-    if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2)?.text, saved.notFound && saved.messages.at(-1).state === "failed");
+    if (["failed", "stopped"].includes(saved.messages.at(-1)?.state)) showRetry(saved.messages.at(-2), saved.notFound && saved.messages.at(-1).state === "failed");
     show(state.chat.title, model(), options(), scroll, compose);
     const match = message && column.querySelector(`[data-id="${Number(message)}"]`);
     if (match) { match.scrollIntoView({ block: "center" }); match.classList.add("match"); } else toEnd();
@@ -1442,6 +1468,13 @@ async function openChat(id, message, project = state.project, demo) {
   }
   fit();
   update();
+  if (talking && talking === conversation) {
+    const last = saved.messages.at(-1);
+    if (!seat.box) { hush(); return; }
+    talking.sit(seat);
+    if (last.state !== "pending") talking.answered(last);
+    return;
+  }
   if (matchMedia("(hover: hover)").matches) input.focus();
   // A chat that can't be continued has no message box, and a phone would open its keyboard for one.
   if (document.activeElement === document.body) main.querySelector("h1").focus({ preventScroll: true });
@@ -1454,7 +1487,7 @@ async function openDemo() {
 }
 
 function bubble(message) {
-  if (message.role === "user") return h("div", { className: "message user", "data-id": message.id }, message.text);
+  if (message.role === "user") return h("div", { className: "message user", "data-id": message.id }, message.photos?.length > 0 && h("div", { className: "photos" }, message.photos.map(photoButton)), message.text);
   const note = message.note && h("div", { className: "note" + (message.state === "failed" ? " bad" : "") }, message.note);
   const waiting = message.state === "pending" && h("span", { className: "waiting", role: "status" }, "Thinking…");
   const fromHome = message.state === "held" && h("div", { className: "note" }, "Home wrote this, not the AI.");
@@ -1465,8 +1498,387 @@ function bubble(message) {
   if (fromHome) holder.append(fromHome);
   if (message.usage) holder.append(h("div", { className: "note used", title: "Tokens are the pieces of words that providers count and charge for." },
     `${message.usage.input.toLocaleString()} tokens read · ${message.usage.output.toLocaleString()} written`));
-  if (message.text && !waiting) holder.append(copyButton("Copy reply", message.text));
+  if (message.text && !waiting) holder.append(...[copyButton("Copy reply", message.text), readButton(message.text)].filter(Boolean));
   return holder;
+}
+
+// Voice
+
+/// Ends what is being recorded or read aloud here. There is never more than one of them.
+let hush = () => {};
+
+/// The language of this browser, for what is said and for the voice.
+const language = () => navigator.language || "en-US";
+
+/// The words of an answer as someone would read them out: without marks, web addresses and code.
+function toSay(text) {
+  const page = h("div", {}, markdown(text.replace(/\s*\[\s*[SW]\d+(?:\s*[,;]\s*[SW]\d+)*\s*\]/g, "")));
+  for (const code of page.querySelectorAll(".code")) code.replaceWith(h("p", {}, "There is code here, which is on the screen."));
+  for (const cell of page.querySelectorAll(":is(th, td) + :is(th, td)")) cell.prepend(", ");
+  for (const block of page.querySelectorAll("p, li, h3, h4, tr, br")) { block.before("\n"); block.after("\n"); }
+  // One sentence at a time, because browsers cut off long texts.
+  return page.textContent.replace(/https?:\/\/\S+/g, "a web address").split("\n").flatMap((line) => line.split(/(?<=[.!?…。！？।])\s+/))
+    .map((part) => part.trim()).filter((part) => /[\p{L}\p{N}]/u.test(part));
+}
+
+/// A voice of this device itself. Some browsers also have voices that send the text to their maker, and those are left out.
+async function ownVoice() {
+  const all = () => speechSynthesis.getVoices();
+  // The first time, a browser may still be collecting them.
+  for (let wait = 0; !all().length && wait < 10; wait++) await new Promise((done) => setTimeout(done, 100));
+  const own = all().filter((voice) => voice.localService), wanted = language().toLowerCase();
+  const name = (voice) => voice.lang.replace("_", "-").toLowerCase();
+  const exact = own.filter((voice) => name(voice) === wanted), near = own.filter((voice) => name(voice).split("-")[0] === wanted.split("-")[0]);
+  const fits = exact.length ? exact : near;
+  // A Mac also lists joke voices, so the first one isn't good enough.
+  return fits.find((voice) => /premium|enhanced/i.test(voice.name)) ?? fits.find((voice) => voice.default)
+    ?? fits.find((voice) => /^(Samantha|Daniel|Karen|Moira|Rishi|Tessa)/.test(voice.name)) ?? fits[0];
+}
+
+/// Reads a text aloud on this device, and returns what stops it. `ended` is called once, with an error if it didn't work.
+function readAloud(text, ended) {
+  let over = false;
+  const finish = (error) => {
+    if (over) return;
+    over = true;
+    speechSynthesis.cancel();
+    ended(error);
+  };
+  const parts = toSay(text);
+  ownVoice().then((voice) => {
+    if (over) return;
+    if (!voice) throw new Error("This device has no voice for your language");
+    const next = () => {
+      if (over) return;
+      if (!parts.length) { finish(); return; }
+      const part = new SpeechSynthesisUtterance(parts.shift());
+      part.voice = voice;
+      part.lang = voice.lang;
+      part.onend = next;
+      part.onerror = () => finish(new Error("Couldn’t read this aloud"));
+      speechSynthesis.speak(part);
+    };
+    next();
+  }).catch(finish);
+  return () => finish();
+}
+
+function readButton(text) {
+  if (!("speechSynthesis" in window)) return null;
+  const label = "Read aloud";
+  const button = h("button", { type: "button", className: "plain copy", onclick: () => {
+    if (button.textContent === "Stop reading") { hush(); return; }
+    hush();
+    hush = readAloud(text, (error) => {
+      hush = () => {};
+      button.textContent = error?.message ?? label;
+      if (error) { say(error.message); setTimeout(() => { if (button.textContent === error.message) button.textContent = label; }, 4000); }
+    });
+    button.textContent = "Stop reading";
+  } }, label);
+  return button;
+}
+// It goes on after the page is gone in some browsers.
+addEventListener("pagehide", () => hush());
+
+/// The sound of a recording, as the server reads it: one channel of 16-bit numbers, 16,000 a second.
+async function toSamples(recording) {
+  const sound = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await recording.arrayBuffer());
+  const channels = Array.from({ length: sound.numberOfChannels }, (_, index) => sound.getChannelData(index));
+  return Int16Array.from(channels[0], (_, at) => Math.max(-1, Math.min(1, channels.reduce((sum, channel) => sum + channel[at], 0) / channels.length)) * 32767);
+}
+
+/// What a press of Talk or Dictate allows: recordings go to the home Mac until `end`, and only in the session of that press.
+/// Another tab can change the saved session without this one noticing, so what would be sent is compared too.
+function permit() {
+  const same = session.same(), headers = session.headers(), ending = new AbortController();
+  return {
+    headers, signal: ending.signal, end: () => ending.abort(),
+    /// Throws once the recording may not be used any more.
+    check() {
+      ending.signal.throwIfAborted();
+      same();
+      if (JSON.stringify(session.headers()) !== JSON.stringify(headers)) throw new Error("You were signed out before this finished.");
+    },
+  };
+}
+
+/// Sends a recording to the home Mac, which writes it down. The browser's own recognition isn't used, because it can send
+/// the sound to the browser's maker.
+async function writeDown(recording, allowed) {
+  allowed.check();
+  const body = await toSamples(recording).catch(() => { throw new Error("This browser couldn’t prepare the recording. Try again."); });
+  // Preparing it takes a moment, and someone can have ended it meanwhile.
+  allowed.check();
+  const response = await fetch("/api/voice/text?language=" + encodeURIComponent(language()), { method: "POST", body, signal: allowed.signal,
+    headers: { ...allowed.headers, "Content-Type": "application/octet-stream" } }).catch(() => { throw new Error(silent); });
+  const data = await response.json().catch(() => null);
+  allowed.check();
+  if (response.status === 401 && state.account) signedOut();
+  if (!response.ok) throw new Error(data?.error ?? "The home Mac couldn’t write this down. Try again.");
+  return data.text;
+}
+
+/// Records an open microphone until it is stopped, which gives the recording.
+function record(stream) {
+  const recorder = new MediaRecorder(stream), parts = [];
+  recorder.ondataavailable = (event) => parts.push(event.data);
+  const stopped = new Promise((done) => { recorder.onstop = () => done(new Blob(parts, { type: recorder.mimeType })); });
+  recorder.start();
+  // It stops by itself when the microphone is turned off.
+  return () => { if (recorder.state !== "inactive") recorder.stop(); return stopped; };
+}
+
+const microphoneTroubles = {
+  NotAllowedError: "This browser may not use the microphone. Allow it for this page in the browser’s settings, and for the browser in the device’s privacy settings.",
+  NotFoundError: "No microphone was found on this device.",
+  NotReadableError: "The microphone is in use by another app.",
+};
+
+/// The button that turns speech into text in the message box. Nothing is sent to an AI until the person sends it.
+/// Null where a browser allows no microphone, which includes every page of another device without an encrypted connection.
+function listener(turn, input, changed, seat) {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) return null;
+  const panel = h("div", { className: "picker", hidden: true });
+  const button = h("button", { type: "button", title: "Say your message", onclick: () => finish ? finish() : listen() }, "Dictate");
+  let finish = null;
+  const show = (...content) => { panel.hidden = !content.length; panel.replaceChildren(...content); };
+  const trouble = (text) => show(h("p", { className: "bad", role: "alert" }, text));
+
+  const listen = async () => {
+    hush();
+    const allowed = permit();
+    let over = false, stream, timer;
+    const release = () => {
+      clearInterval(timer);
+      for (const track of stream?.getTracks() ?? []) track.stop();
+    };
+    const end = () => {
+      if (over) return;
+      over = true;
+      allowed.end();
+      release();
+      hush = () => {};
+      finish = null;
+      button.textContent = "Dictate";
+      button.classList.remove("main");
+      button.disabled = false;
+      show();
+    };
+    // Whatever else starts, or another page, ends this without a trace.
+    hush = end;
+    button.disabled = true;
+    try {
+      const { standing, problem, seconds: longest } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
+      if (over) return;
+      if (standing !== "ready") { end(); getReady(standing, problem); return; }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (over) { release(); return; }
+      const stop = record(stream), time = h("span", { "aria-hidden": "true" }, "0:00"), started = Date.now();
+      const done = new Promise((resolve) => { finish = resolve; });
+      timer = setInterval(() => {
+        const seconds = Math.floor((Date.now() - started) / 1000);
+        time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        if (seconds >= longest) finish?.();
+      }, 250);
+      button.textContent = "Done";
+      button.classList.add("main");
+      button.disabled = false;
+      show(h("div", { className: "row" }, h("p", {}, h("span", { role: "status" }, "Listening… "), time),
+        h("button", { type: "button", className: "plain", onclick: () => { end(); button.focus(); } }, "Cancel")));
+      await done;
+      finish = null;
+      button.disabled = true;
+      const recording = await stop();
+      release();
+      if (over) return;
+      show(h("p", { className: "quiet", role: "status" }, "Writing it down…"));
+      const text = await writeDown(recording, allowed);
+      if (over || turn !== opening) return;
+      end();
+      if (!text) { trouble("Home didn’t hear any words. Try again, closer to the microphone."); button.focus(); return; }
+      input.value = [input.value.trimEnd(), text].filter(Boolean).join(" ");
+      changed();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      say("Your words are in the message box. Send them when they’re right.");
+    } catch (error) {
+      if (over) return;
+      end();
+      trouble(microphoneTroubles[error.name] ?? error.message);
+      button.focus();
+    }
+  };
+
+  /// Speech has to be made ready once on the Mac, by an admin there.
+  const getReady = (standing, reason, name = "Dictate", back = button) => {
+    if (turn !== opening) return;
+    if (standing === "unsupported") { trouble("The home Mac can’t write down speech in this browser’s language. On the Mac, check that Dictation is on for it in System Settings, Keyboard."); return; }
+    if (standing === "refused") { trouble(`macOS doesn’t let Home write down speech. On the Mac, open System Settings, Privacy & Security, Speech Recognition, and allow ${homeName}.`); return; }
+    if (standing === "preparing") {
+      show(h("p", { role: "status" }, "The Mac is getting ready to listen. This can take a few minutes."));
+      setTimeout(async () => {
+        if (turn !== opening || panel.hidden || !panel.querySelector("[role=status]")) return;
+        const now = await api("GET", "/voice?language=" + encodeURIComponent(language())).catch(() => ({ standing: "preparing" }));
+        if (turn !== opening || panel.hidden) return;
+        if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
+      }, 2000);
+      return;
+    }
+    if (!managesHome() || !onMac) { trouble(`Speech isn’t set up yet. ${managesHome() ? "Press" : "Ask an admin to press"} ${name} once on the Mac where Home runs.`); return; }
+    const problem = h("p", { className: "bad", role: "alert", hidden: !reason }, `That didn’t work. Check the Mac’s internet connection and try again. (${reason})`);
+    const go = h("button", { type: "button", className: "main", onclick: () => run(go, problem, async () => {
+      const now = await api("POST", "/admin/voice", { language: language() });
+      if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
+    }) }, "Get it ready");
+    show(h("p", {}, "The Mac has to get ready to listen first. It may download Apple’s speech model for your language, or ask for your permission. After that it works without the internet, and the sound never leaves this Mac."), problem,
+      h("div", { className: "row" }, go, h("button", { type: "button", onclick: () => { show(); back.focus(); } }, "Not now")));
+    go.focus();
+  };
+
+  const talk = "speechSynthesis" in window && h("button", { type: "button", title: "Talk without typing", onclick: async () => {
+    hush();
+    // Some browsers read aloud later only if a press started it once.
+    speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+    // The same goes for measuring how loud someone is, and waiting for it could take forever.
+    const sound = new AudioContext();
+    sound.resume().catch(() => {});
+    let left = false;
+    hush = () => { left = true; };
+    talk.disabled = true;
+    try {
+      const { standing, problem } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
+      if (left) { sound.close(); return; }
+      hush = () => {};
+      show();
+      if (standing === "ready") converse(seat, sound); else { sound.close(); getReady(standing, problem, "Talk", talk); }
+    } catch (error) {
+      sound.close();
+      if (!left) trouble(error.message);
+    } finally { talk.disabled = false; }
+  } }, "Talk");
+  return { panel, button, talk };
+}
+
+/// The spoken conversation that is going on, if there is one: Home listens, sends what was said, reads the answer aloud
+/// and listens again. It stays when its first question turns a new chat into a saved one, and ends with any other page.
+let conversation = null;
+
+/// `seat` is the message box it takes the place of: `turn`, `box`, `place` for what is shown, and `send`.
+function converse(seat, sound) {
+  let over = false, stream = null, stopReading = null, timer = null, step = 0, unheard = 0;
+  const meter = sound.createAnalyser(), allowed = permit();
+  const release = () => {
+    clearInterval(timer);
+    stopReading?.();
+    stopReading = null;
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    stream = null;
+  };
+  const end = () => {
+    if (over) return;
+    over = true;
+    allowed.end();
+    conversation = null;
+    hush = () => {};
+    release();
+    sound.close();
+    seat.box.classList.remove("hands");
+    seat.place.replaceChildren();
+  };
+  hush = end;
+
+  /// Shows where the conversation is. Whatever was waited for before counts no longer, which the returned function tells.
+  const show = (words, action, act) => {
+    const now = ++step, held = seat.place.contains(document.activeElement) || document.activeElement === document.body || !seat.box.classList.contains("hands");
+    seat.box.classList.add("hands");
+    const go = action && h("button", { type: "button", className: "main", onclick: act }, action);
+    const leave = h("button", { type: "button", onclick: () => { end(); if (matchMedia("(hover: hover)").matches) seat.box.querySelector("textarea").focus(); } }, "End");
+    seat.place.replaceChildren(h("p", { role: "status" }, words), h("div", { className: "row" }, go, leave));
+    if (held) (go || leave).focus({ preventScroll: true });
+    return () => !over && now === step;
+  };
+  const pause = (words) => { release(); show(words, "Speak again", listen); };
+
+  const read = (text, next) => {
+    // The microphone is off, or Home would answer itself.
+    const here = show("Answering…", "Stop and speak", () => stopReading?.());
+    const stop = readAloud(text, (error) => {
+      stopReading = null;
+      if (!here()) return;
+      if (error) pause(error.message + "."); else next();
+    });
+    stopReading = stop;
+  };
+
+  async function listen() {
+    // A child's time can end meanwhile, and the message box goes away then.
+    if (seat.box.hidden) { end(); return; }
+    try {
+      const starting = show("One moment…");
+      if (!stream) {
+        const found = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!starting()) { for (const track of found.getTracks()) track.stop(); return; }
+        stream = found;
+        sound.createMediaStreamSource(stream).connect(meter);
+      }
+      for (const track of stream.getTracks()) track.enabled = true;
+      const stop = record(stream);
+      let finish;
+      const spoke = new Promise((done) => { finish = done; });
+      const listening = show("Listening…", "I’m done", () => finish(true));
+      watch(finish);
+      const heard = await spoke;
+      clearInterval(timer);
+      if (!listening()) return;
+      if (!heard) { pause("I didn’t hear anything."); return; }
+      const writing = show("Writing it down…"), recording = await stop();
+      // Off while Home works, though the browser may go on showing the microphone.
+      for (const track of stream?.getTracks() ?? []) track.enabled = false;
+      const text = await writeDown(recording, allowed);
+      if (!writing()) return;
+      if (!text) {
+        if (++unheard < 3) listen(); else { unheard = 0; pause("I didn’t hear any words."); }
+        return;
+      }
+      unheard = 0;
+      show("Thinking…");
+      await seat.send(text);
+    } catch (error) { if (!over) pause(microphoneTroubles[error.name] ?? error.message); }
+  }
+
+  /// Calls `finish` with true once someone has spoken and then been quiet for a while, or with false if nobody speaks.
+  const watch = (finish) => {
+    const levels = new Float32Array(meter.fftSize), started = Date.now();
+    let last = started, background = 0.015, loud = 0, quiet = 0;
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (seat.box.hidden) { end(); return; }
+      const now = Date.now(), passed = now - last;
+      last = now;
+      meter.getFloatTimeDomainData(levels);
+      const level = Math.sqrt(levels.reduce((sum, value) => sum + value * value, 0) / levels.length);
+      // Follows the quietest sound, and rises only slowly, so a long sentence doesn't become the background.
+      background = Math.min(0.015, level, background * 1.002);
+      if (level > Math.max(0.01, background * 3)) { loud += passed; quiet = 0; } else quiet += passed;
+      if (loud >= 250 && quiet >= 1600 || now - started >= 120000) finish(loud >= 250); else if (loud < 250 && now - started >= 20000) finish(false);
+    }, 50);
+  };
+
+  conversation = {
+    /// The chat whose page takes this conversation over when it opens.
+    goingTo: null,
+    sit(next) {
+      seat = next;
+      show("Thinking…");
+    },
+    answered({ state: how, text, note }) {
+      if (["done", "held"].includes(how) && text) read(text, listen); else this.failed(note || "The answer didn’t arrive.");
+    },
+    /// Said too, for someone who doesn't read.
+    failed(words) { read(words, () => pause(words)); },
+  };
+  listen();
 }
 
 // A child's account
@@ -1616,6 +2028,7 @@ const exports = {
     ...messages.flatMap((message) => {
       const sources = citedSources(message);
       return [message.role === "user" ? "## Question" : "## Reply", closeCode(message.text),
+        message.photos && `> ${photoCount(message.photos.length)} went with this question. This file doesn’t hold ${message.photos.length === 1 ? "it" : "them"}.`,
         unfinished[message.state] && `> ${message.note || unfinished[message.state]}`,
         message.web?.pages?.length && `Web pages, searched for “${plainMarkdown(message.web.words)}”:\n\n` + message.web.pages.map(({ title, url }, index) => `- [W${index + 1}] ${plainMarkdown(title)}, <${url.replace(/[<>\s]/g, encodeURIComponent)}>`).join("\n"),
         sources.length && "Sources:\n\n" + sources.map(({ marker, title, place }) => `- [${marker}] ${plainMarkdown(title)}, ${place}`).join("\n")];
@@ -1624,7 +2037,7 @@ const exports = {
     format: "localgpt-home-chat", version: 1, exported: new Date().toISOString(), title: chat.title, model: chat.model, provider: chat.providerName,
     messages: messages.map((message) => {
       const sources = citedSources(message);
-      return { role: message.role, text: message.text, state: message.state, note: message.note || undefined, sources: sources.length ? sources : undefined,
+      return { role: message.role, text: message.text, state: message.state, note: message.note || undefined, photos: message.photos?.length, sources: sources.length ? sources : undefined,
         web: message.web ? { words: message.web.words, pages: message.web.pages?.map(({ title, url }) => ({ title, url })) } : undefined };
     }),
   }, null, 2) + "\n" },
@@ -1716,6 +2129,74 @@ const count = (number, word) => `${number.toLocaleString()} ${word}${number === 
 const describe = (entry) => entry.kind === "fact" ? "Fact"
   : [kindName[entry.kind], count(entry.length, entry.kind === "pdf" ? "page" : "line"), sizeName(entry.bytes)].join(" · ");
 
+// Photos
+
+const photoCount = (number) => number === 1 ? "1 photo" : number + " photos";
+const photoLimit = 4, photoSize = 1_500_000;
+
+/// The large providers look at no more than about this many pixels along the longer side.
+const photoEdge = 1568;
+const isPhoto = (file) => file.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(file.name);
+
+const dataAddress = (file) => new Promise((done, fail) => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result);
+  reader.onerror = () => fail(new Error("This photo couldn’t be read."));
+  reader.readAsDataURL(file);
+});
+
+/// Draws a photo again at a size that models use. What the camera wrote into the file, such as the place, isn't drawn, so it
+/// never leaves this device.
+async function readyPhoto(file) {
+  if (file.size > 50 * 1048576) throw new Error("This photo is over the 50 MB limit.");
+  const image = h("img", { src: await dataAddress(file) });
+  await image.decode().catch(() => { throw new Error("This browser can’t open this photo. Save it as JPEG or PNG and add that."); });
+  const scale = Math.min(1, photoEdge / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = h("canvas", { width: Math.max(1, Math.round(image.naturalWidth * scale)), height: Math.max(1, Math.round(image.naturalHeight * scale)) });
+  const paper = canvas.getContext("2d");
+  // JPEG has no see-through parts, and they would turn black.
+  paper.fillStyle = "#fff";
+  paper.fillRect(0, 0, canvas.width, canvas.height);
+  paper.drawImage(image, 0, 0, canvas.width, canvas.height);
+  for (const quality of [0.85, 0.7, 0.5, 0.3]) {
+    const small = await new Promise((done) => canvas.toBlob(done, "image/jpeg", quality));
+    if (small && small.size <= photoSize) return { name: file.name, url: await dataAddress(small) };
+  }
+  throw new Error("This photo couldn’t be made small enough to send.");
+}
+
+/// Photos of an earlier question, ready to go with another one.
+const savedPhotos = (ids) => Promise.all(ids.map(async (id, index) => ({ name: "photo " + (index + 1), url: await dataAddress(await download("/photos/" + id)) })));
+
+/// One photo of a question, which opens larger. It is the ID of a saved one, or one that was just sent.
+function photoButton(photo, index) {
+  const name = "Photo " + (index + 1);
+  const image = h("img", { alt: name });
+  const button = h("button", { type: "button", className: "photo", disabled: true, onclick: () => {
+    const dialog = h("dialog", { className: "large", "aria-label": name, onclose: () => dialog.remove() },
+      h("div", { className: "head" }, h("h2", {}, name), h("button", { type: "button", onclick: () => dialog.close() }, "Close")), h("img", { src: image.src, alt: name }));
+    root.append(dialog);
+    dialog.showModal();
+  } }, image);
+  const show = (url) => { image.src = url; button.disabled = false; };
+  if (photo.url) show(photo.url);
+  else download("/photos/" + photo).then(dataAddress).then(show).catch((error) => button.replaceWith(h("p", { className: "quiet" }, error.message)));
+  return button;
+}
+
+/// The + in the message box. What can be added opens below it: `parts` have a button for that and a panel.
+function addMenu(parts) {
+  const there = parts.filter(Boolean);
+  if (!there.length) return null;
+  const panel = h("div", { className: "picker adds", hidden: true }, h("div", { className: "row" }, there.flatMap((part) => [...part.choose ?? [], part.button])));
+  const button = h("button", { type: "button", className: "plain add", "aria-label": "Add photos, files and more", title: "Add photos, files and more", "aria-expanded": "false", onclick: () => {
+    panel.hidden = !panel.hidden;
+    button.setAttribute("aria-expanded", String(!panel.hidden));
+    if (panel.hidden) for (const part of there) part.close();
+  } }, "+");
+  return { panel, button };
+}
+
 const fileTypes = ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf";
 /// Adds one file on the home Mac. `same` throws if someone else signed in meanwhile: what is left must not go to them.
 async function addFile(path, file, same) {
@@ -1730,9 +2211,9 @@ async function addFile(path, file, same) {
   return next;
 }
 
-/// What the next question of a chat goes with: files and facts as the server lists them, and how many are being added.
+/// What the next question of a chat goes with: files and facts as the server lists them, photos, and how many are being added.
 /// Those of a new chat are in `state.asking`. A chat that changed them has its own in `state.changing` until it sends them.
-function questionFiles(views = []) { return { files: new Map(views.map((view) => [view.entry.id, view])), adding: 0 }; }
+function questionFiles(views = []) { return { files: new Map(views.map((view) => [view.entry.id, view])), photos: [], adding: 0 }; }
 
 /// Shows them again in the message box that is in view, after one arrived or was sent.
 let drawFiles = () => {};
@@ -1754,11 +2235,12 @@ function filePicker(turn, project, saved, problem) {
   const isNew = (view) => !saved?.files.some(({ entry }) => entry.id === view.entry.id);
   const changed = () => Boolean(id) && (now().files.size !== saved.files.length || [...now().files.values()].some(isNew));
   /// A choice that is back to what the chat has is no choice, so a change made in another window still shows.
-  const settle = () => { if (id && !now().adding && !changed()) state.changing.delete(id); };
+  const settle = () => { if (id && !now().adding && !now().photos.length && !changed()) state.changing.delete(id); };
   const quote = (views) => views.map(({ entry }) => `“${entry.title}”`).join(", ");
 
   const list = h("ul", { "aria-label": "Files for your next question" }), note = h("p", { className: "quiet" }), results = h("ul", { className: "results" });
-  const names = h("div", { className: "going" }, list, note, h("div", { role: "status" }, results));
+  const photos = h("ul", { className: "photos", "aria-label": "Photos for your next question" });
+  const names = h("div", { className: "going" }, photos, list, note, h("div", { role: "status" }, results));
   const takeOut = (view) => async () => {
     const at = [...list.children].findIndex((row) => row.dataset.id === view.entry.id);
     // One that no question went with yet is removed from the home Mac. The server keeps it if another chat has it.
@@ -1768,9 +2250,20 @@ function filePicker(turn, project, saved, problem) {
     results.replaceChildren();
     change(({ files }) => files.delete(view.entry.id));
     if (!panel.hidden) drawChoices();
-    (list.children[Math.min(at, list.children.length - 1)]?.lastChild ?? button).focus();
+    (list.children[Math.min(at, list.children.length - 1)]?.lastChild ?? back()).focus();
     say(`“${view.entry.title}” is taken out.`);
   };
+  /// Where the keyboard goes on from when what it was on is gone.
+  const back = () => button.checkVisibility() ? button : picker.opener;
+  const photoRow = (photo) => h("li", {}, h("img", { src: photo.url, alt: photo.name }),
+    h("button", { type: "button", className: "plain", "aria-label": "Take out " + photo.name, title: "Take out", onclick: () => {
+      const at = now().photos.indexOf(photo);
+      results.replaceChildren();
+      change((next) => { next.photos = next.photos.filter((other) => other !== photo); });
+      (photos.children[Math.min(at, photos.children.length - 1)]?.lastChild ?? back()).focus();
+      say(`“${photo.name}” is taken out.`);
+    } }, "×"));
+  let drawn = [];
   const row = (view) => h("li", { "data-id": view.entry.id }, h("button", { type: "button", className: "link", onclick: () => openReader(view.entry.id) }, view.entry.title),
     h("button", { type: "button", className: "plain", "aria-label": "Take out " + view.entry.title, title: "Take out", onclick: (event) => run(event.currentTarget, problem, takeOut(view)) }, "×"));
   const draw = () => {
@@ -1780,15 +2273,22 @@ function filePicker(turn, project, saved, problem) {
     const there = new Set([...list.children].map((row) => row.dataset.id));
     list.append(...views.filter(({ entry }) => !there.has(entry.id)).map(row));
     list.hidden = !views.length;
+    const shown = now().photos;
+    if (shown.length !== drawn.length || shown.some((photo, index) => photo !== drawn[index])) photos.replaceChildren(...shown.map(photoRow));
+    drawn = [...shown];
+    photos.hidden = !shown.length;
+    const photo = shown.length && (shown.length === 1 ? "your photo" : "your photos");
     const added = views.filter(isNew), gone = (saved?.files ?? []).filter(({ entry }) => !files.has(entry.id));
-    note.textContent = adding && !results.childNodes.length ? "A file is still being added…" : !id ? "Nothing is sent until you press Send. Then matching passages go to the model’s provider."
-      : [added.length && `${quote(added)} ${added.length === 1 ? "goes" : "go"} along from your next question on.`,
+    note.textContent = adding && !results.childNodes.length ? "A file is still being added…" : !id ? `Nothing is sent until you press Send. Then ${[photo, (views.length || !photo) && "matching passages"].filter(Boolean).join(" and ")} ${shown.length === 1 && !views.length ? "goes" : "go"} to the model’s provider.`
+      : [photo && `${photo[0].toUpperCase() + photo.slice(1)} ${shown.length === 1 ? "goes" : "go"} with your next question.`,
+        added.length && `${quote(added)} ${added.length === 1 ? "goes" : "go"} along from your next question on.`,
         gone.length && `Your next question goes without ${quote(gone)}. The conversation so far still goes along, with what was said about ${gone.length === 1 ? "it" : "them"}.`,
       ].filter(Boolean).join(" ") || "Matching passages go along with each question.";
-    note.hidden = !views.length && !gone.length && panel.hidden && !(adding && !results.childNodes.length);
+    note.hidden = !views.length && !gone.length && !shown.length && panel.hidden && !(adding && !results.childNodes.length);
     names.hidden = note.hidden && !results.childNodes.length;
     input.disabled = adding > 0;
-    button.textContent = "Ask files" + (files.size ? ` (${files.size})` : "");
+    choose.disabled = adding > 0;
+    button.textContent = "Files in Home" + (files.size ? ` (${files.size})` : "");
   };
 
   let offered = [];
@@ -1803,8 +2303,9 @@ function filePicker(turn, project, saved, problem) {
         }) }), h("span", {}, view.entry.title, h("small", {}, describe(view.entry) + (view.onlyInChats ? " · Only in this chat" : view.shared ? " · Shared" : view.project ? " · " + projectName(view.project) : "")))))))
       : h("p", { className: "quiet" }, "No files or facts yet."));
   };
-  const input = h("input", { type: "file", multiple: true, accept: fileTypes, onchange: async () => {
-    const added = [...input.files], same = session.same();
+  const add = async (added) => {
+    if (now().adding) { results.replaceChildren(h("li", { className: "bad" }, "A file is still being added. Try again when it’s there.")); draw(); return; }
+    const same = session.same();
     results.replaceChildren();
     // These belong to this chat, also when another one is opened meanwhile.
     const into = change((next) => { next.adding++; });
@@ -1816,6 +2317,15 @@ function filePicker(turn, project, saved, problem) {
       line.textContent = `Adding ${file.name}…`;
       drawFiles();
       try {
+        if (isPhoto(file)) {
+          if (into.photos.length >= photoLimit) throw new Error(`A question can have up to ${photoLimit} photos.`);
+          const photo = await readyPhoto(file);
+          same();
+          into.photos = [...into.photos, photo];
+          arrived.push(file.name);
+          continue;
+        }
+        if (!onMac) throw new Error("Other files can be added on the Mac where Home runs. Photos work here.");
         const view = await addFile("/chat-files", file, same), { id: arrivedAs, fingerprint } = view.entry;
         // Each upload is a file of its own. The same content twice in one question would only be paid for twice.
         const twin = [...into.files.values()].find(({ entry }) => entry.fingerprint === fingerprint)?.entry.title;
@@ -1830,10 +2340,25 @@ function filePicker(turn, project, saved, problem) {
     input.value = "";
     settle();
     drawFiles();
-    if (document.activeElement === document.body) input.focus();
-  } });
-  const panel = h("div", { className: "picker whole", hidden: true }, onMac && h("label", {}, "Add files to this chat only", input),
-    onMac && h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. They stay out of Files and facts, and go when the chat is deleted."), choices,
+    if (document.activeElement === document.body) back()?.focus();
+  };
+  const input = h("input", { type: "file", multiple: true, hidden: true, accept: "image/*" + (onMac ? "," + fileTypes : ""), "aria-label": "Photos or files", onchange: () => add([...input.files]) });
+  const choose = h("button", { type: "button", className: "plain", title: onMac ? "Photos, PDF and plain text. They’re for this chat only, and go when it is deleted." : "They’re for this chat only, and go when it is deleted.", onclick: () => input.click() }, onMac ? "Photos or files" : "Photos");
+  /// Photos and files can also be pasted into the message, or dropped on the chat.
+  const takeFrom = (message, ...places) => {
+    message.addEventListener("paste", (event) => {
+      const pasted = [...event.clipboardData.files];
+      // Some apps copy a picture of their text along with the text.
+      if (!pasted.length || event.clipboardData.getData("text/plain")) return;
+      event.preventDefault();
+      add(pasted);
+    });
+    for (const place of places) {
+      place.addEventListener("dragover", (event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } });
+      place.addEventListener("drop", (event) => { if (event.dataTransfer.files.length) { event.preventDefault(); add([...event.dataTransfer.files]); } });
+    }
+  };
+  const panel = h("div", { className: "picker whole", hidden: true }, choices,
     project ? h("button", { type: "button", onclick: () => openProject(project) }, "Project files") : h("button", { type: "button", onclick: openFiles }, "Files and facts"));
   const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
     panel.hidden = !panel.hidden;
@@ -1850,23 +2375,28 @@ function filePicker(turn, project, saved, problem) {
     } catch (error) { choices.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
   } });
   settle();
-  draw();
-  return {
-    names, panel, button, draw, adding: () => now().adding > 0, now: () => [...now().files.values()],
+  const picker = {
+    names, panel, button, draw, takeFrom, choose: [choose, input], opener: null,
+    close: () => { panel.hidden = true; button.setAttribute("aria-expanded", "false"); draw(); },
+    photos: () => [...now().photos],
+    putBack: (again) => { if (again.length) change((next) => { next.photos = again; }); }, adding: () => now().adding > 0, now: () => [...now().files.values()],
     /// The IDs to send. A chat that exists keeps its files when there are none here.
     chosen: () => id ? (changed() ? ids() : undefined) : ids().length ? ids() : undefined,
     /// A question went with these, so they are the chat's now. What was changed meanwhile is for the next one.
-    sent: (views) => {
-      const same = String(ids()) === String(views.map(({ entry }) => entry.id));
-      if (!id) { if (same) state.asking = questionFiles(); drawFiles(); return; }
+    sent: (views, sentPhotos) => {
+      const same = String(ids()) === String(views.map(({ entry }) => entry.id)), asked = now();
+      asked.photos = asked.photos.filter((photo) => !sentPhotos.includes(photo));
+      if (!id) { if (same) state.asking = { ...questionFiles(), photos: asked.photos }; drawFiles(); return; }
       saved.files = views;
       saved.chat.files = views.map(({ entry }) => entry.id);
-      if (same) state.changing.delete(id);
+      if (same && !asked.photos.length) state.changing.delete(id);
       results.replaceChildren();
       if (!panel.hidden) drawChoices();
       drawFiles();
     },
   };
+  draw();
+  return picker;
 }
 
 /// Puts saved text into the message box to look over. Nothing is sent, and what was already written stays.
@@ -1917,7 +2447,7 @@ function templatePicker(turn, input, changed) {
       : h("p", { className: "quiet" }, "No templates yet. Save text you use often, and add it to a message with one press."),
     problem, h("div", { className: "row" }, h("p", { className: "quiet" }, "Only you see yours."), h("button", { type: "button", onclick: () => edit() }, "New template")));
   };
-  return { panel, button };
+  return { panel, button, close };
 }
 
 /// Shows a file's text, starting at the cited passage, over the page it was opened from.
@@ -2483,7 +3013,7 @@ const openFiles = () => openPage("files", "Files and facts", async () => {
     }
   };
   draw();
-  return [h("p", { className: "quiet" }, "Ask about these in a chat with “Ask files”. Your own files are for you alone. Everyone here can read and ask about shared ones"
+  return [h("p", { className: "quiet" }, "Ask about these in a chat with + and “Files in Home”. Your own files are for you alone. Everyone here can read and ask about shared ones"
       + (view.canShare ? ", which admins look after." : ". Admins look after them.")),
     onMac && h("p", {}, h("button", { type: "button", className: "link", onclick: () => openMemory() }, "Choose facts that go with every question")),
     search.form, uploadSection(view.canShare, take),
@@ -3211,6 +3741,7 @@ const sureButton = (label, question, problem, action, done) => askTwice(label, q
 /// Leaves the chat and shows a page once its content has loaded.
 async function openPage(id, title, load) {
   const turn = ++opening;
+  hush();
   state.reply?.abort();
   state.reply = null;
   state.chat = null;
