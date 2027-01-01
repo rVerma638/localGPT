@@ -1229,6 +1229,7 @@ async function openChat(id, message, project = state.project, demo) {
   const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
   const seat = { turn, place: h("div", { className: "talking" }), send: (text) => send(text) };
   const talk = listener(turn, input, () => { setDraft(draft, input.value); fit(); update(); }, seat);
+  seat.talk = talk?.talk;
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose, limits = null;
   if (saved?.chat.archived) {
@@ -1552,13 +1553,18 @@ function readAloud(text, ended) {
 function readButton(text) {
   if (!("speechSynthesis" in window)) return null;
   const label = "Read aloud";
+  // Not told from the button's words, because a browser can translate those.
+  let reading = false, later;
   const button = h("button", { type: "button", className: "plain copy", onclick: () => {
-    if (button.textContent === "Stop reading") { hush(); return; }
+    if (reading) { hush(); return; }
     hush();
+    clearTimeout(later);
+    reading = true;
     hush = readAloud(text, (error) => {
       hush = () => {};
+      reading = false;
       button.textContent = error?.message ?? label;
-      if (error) { say(error.message); setTimeout(() => { if (button.textContent === error.message) button.textContent = label; }, 4000); }
+      if (error) { say(error.message); later = setTimeout(() => { button.textContent = label; }, 4000); }
     });
     button.textContent = "Stop reading";
   } }, label);
@@ -1630,6 +1636,14 @@ function listener(turn, input, changed, seat) {
   let finish = null;
   const show = (...content) => { panel.hidden = !content.length; panel.replaceChildren(...content); };
   const trouble = (text) => show(h("p", { className: "bad", role: "alert" }, text));
+  // It stays while its words change, because a screen reader reads out only what changes in a status it knows already.
+  const status = h("p", { role: "status" }), tellStep = (text) => {
+    if (panel.contains(status) && status.dataset.step === text) return;
+    if (!panel.contains(status)) show(status);
+    status.textContent = status.dataset.step = text;
+  };
+  /// A disabled button loses the keyboard's place. This gives it back, unless the person went on to something else.
+  const keepPlace = (place) => { if (document.activeElement === document.body) place.focus({ preventScroll: true }); };
 
   const listen = async () => {
     hush();
@@ -1647,6 +1661,7 @@ function listener(turn, input, changed, seat) {
       hush = () => {};
       finish = null;
       button.textContent = "Dictate";
+      button.title = "Say your message";
       button.classList.remove("main");
       button.disabled = false;
       show();
@@ -1654,13 +1669,16 @@ function listener(turn, input, changed, seat) {
     // Whatever else starts, or another page, ends this without a trace.
     hush = end;
     button.disabled = true;
+    const now = h("span", { role: "status" }, "One moment… "), time = h("span", { "aria-hidden": "true" });
+    show(h("div", { className: "row" }, h("p", {}, now, time),
+      h("button", { type: "button", className: "plain", onclick: () => { end(); button.focus(); } }, "Cancel")));
     try {
       const { standing, problem, seconds: longest } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
       if (over) return;
-      if (standing !== "ready") { end(); getReady(standing, problem); return; }
+      if (standing !== "ready") { end(); getReady(standing, problem); keepPlace(button); return; }
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (over) { release(); return; }
-      const stop = record(stream), time = h("span", { "aria-hidden": "true" }, "0:00"), started = Date.now();
+      const stop = record(stream), started = Date.now();
       const done = new Promise((resolve) => { finish = resolve; });
       timer = setInterval(() => {
         const seconds = Math.floor((Date.now() - started) / 1000);
@@ -1668,17 +1686,20 @@ function listener(turn, input, changed, seat) {
         if (seconds >= longest) finish?.();
       }, 250);
       button.textContent = "Done";
+      button.title = "Stop listening and write it down";
       button.classList.add("main");
       button.disabled = false;
-      show(h("div", { className: "row" }, h("p", {}, h("span", { role: "status" }, "Listening… "), time),
-        h("button", { type: "button", className: "plain", onclick: () => { end(); button.focus(); } }, "Cancel")));
+      now.textContent = "Listening… ";
+      time.textContent = "0:00";
+      keepPlace(button);
       await done;
       finish = null;
       button.disabled = true;
       const recording = await stop();
       release();
       if (over) return;
-      show(h("p", { className: "quiet", role: "status" }, "Writing it down…"));
+      now.textContent = "Writing it down…";
+      time.textContent = "";
       const text = await writeDown(recording, allowed);
       if (over || turn !== opening) return;
       end();
@@ -1702,12 +1723,12 @@ function listener(turn, input, changed, seat) {
     if (standing === "unsupported") { trouble("The home Mac can’t write down speech in this browser’s language. On the Mac, check that Dictation is on for it in System Settings, Keyboard."); return; }
     if (standing === "refused") { trouble(`macOS doesn’t let Home write down speech. On the Mac, open System Settings, Privacy & Security, Speech Recognition, and allow ${homeName}.`); return; }
     if (standing === "preparing") {
-      show(h("p", { role: "status" }, "The Mac is getting ready to listen. This can take a few minutes."));
+      tellStep("The Mac is getting ready to listen. This can take a few minutes.");
       setTimeout(async () => {
         if (turn !== opening || panel.hidden || !panel.querySelector("[role=status]")) return;
         const now = await api("GET", "/voice?language=" + encodeURIComponent(language())).catch(() => ({ standing: "preparing" }));
         if (turn !== opening || panel.hidden) return;
-        if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
+        if (now.standing === "ready") tellStep(`Ready. Press ${name} and say your message.`); else getReady(now.standing, now.problem, name, back);
       }, 2000);
       return;
     }
@@ -1715,7 +1736,8 @@ function listener(turn, input, changed, seat) {
     const problem = h("p", { className: "bad", role: "alert", hidden: !reason }, `That didn’t work. Check the Mac’s internet connection and try again. (${reason})`);
     const go = h("button", { type: "button", className: "main", onclick: () => run(go, problem, async () => {
       const now = await api("POST", "/admin/voice", { language: language() });
-      if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
+      if (now.standing === "ready") tellStep(`Ready. Press ${name} and say your message.`); else getReady(now.standing, now.problem, name, back);
+      keepPlace(back);
     }) }, "Get it ready");
     show(h("p", {}, "The Mac has to get ready to listen first. It may download Apple’s speech model for your language, or ask for your permission. After that it works without the internet, and the sound never leaves this Mac."), problem,
       h("div", { className: "row" }, go, h("button", { type: "button", onclick: () => { show(); back.focus(); } }, "Not now")));
@@ -1741,7 +1763,11 @@ function listener(turn, input, changed, seat) {
     } catch (error) {
       sound.close();
       if (!left) trouble(error.message);
-    } finally { talk.disabled = false; }
+    } finally {
+      talk.disabled = false;
+      // A conversation that began has the keyboard already.
+      keepPlace(talk);
+    }
   } }, "Talk");
   return { panel, button, talk };
 }
@@ -1750,9 +1776,9 @@ function listener(turn, input, changed, seat) {
 /// and listens again. It stays when its first question turns a new chat into a saved one, and ends with any other page.
 let conversation = null;
 
-/// `seat` is the message box it takes the place of: `turn`, `box`, `place` for what is shown, and `send`.
+/// `seat` is the message box it takes the place of: `turn`, `box`, `place` for what is shown, `talk` for its button, and `send`.
 function converse(seat, sound) {
-  let over = false, stream = null, stopReading = null, timer = null, step = 0, unheard = 0;
+  let over = false, stream = null, stopReading = null, timer = null, step = 0, unheard = 0, act = null;
   const meter = sound.createAnalyser(), allowed = permit();
   const release = () => {
     clearInterval(timer);
@@ -1774,17 +1800,34 @@ function converse(seat, sound) {
   };
   hush = end;
 
-  /// Shows where the conversation is. Whatever was waited for before counts no longer, which the returned function tells.
-  const show = (words, action, act) => {
-    const now = ++step, held = seat.place.contains(document.activeElement) || document.activeElement === document.body || !seat.box.classList.contains("hands");
+  // These stay for the whole conversation. A screen reader reads out a status it knows already when its words change, and
+  // a button that stays can't be swapped for another one under a finger or the keyboard.
+  const words = h("p", { role: "status" }), go = h("button", { type: "button", className: "main", onclick: () => act?.() });
+  const leave = h("button", { type: "button", title: "End the conversation", onclick: () => {
+    end();
+    // On a phone, the message box would open the keyboard.
+    const place = matchMedia("(hover: hover)").matches ? seat.box.querySelector("textarea") : seat.talk;
+    (place.disabled ? main.querySelector("h1") : place).focus({ preventScroll: true });
+  } }, "End");
+  const controls = h("div", { className: "row", role: "group", "aria-label": "Conversation" }, go, leave);
+  /// The button that has the keyboard, or had it before the page was drawn again.
+  let place = go;
+  controls.addEventListener("focusin", (event) => { place = event.target; });
+
+  /// Shows where the conversation is. `action` is what the first button does now, or without `next`, what it will do soon.
+  /// Whatever was waited for before counts no longer, which the returned function tells.
+  const show = (text, action, next) => {
+    const now = ++step, held = now === 1 || document.activeElement === document.body;
+    if (words.parentNode !== seat.place) seat.place.replaceChildren(words, controls);
     seat.box.classList.add("hands");
-    const go = action && h("button", { type: "button", className: "main", onclick: act }, action);
-    const leave = h("button", { type: "button", onclick: () => { end(); if (matchMedia("(hover: hover)").matches) seat.box.querySelector("textarea").focus(); } }, "End");
-    seat.place.replaceChildren(h("p", { role: "status" }, words), h("div", { className: "row" }, go, leave));
-    if (held) (go || leave).focus({ preventScroll: true });
+    if (words.dataset.step !== text) words.textContent = words.dataset.step = text;
+    if (go.dataset.step !== action) go.textContent = go.dataset.step = action;
+    act = next ?? null;
+    go.setAttribute("aria-disabled", String(!act));
+    if (held) { place.focus({ preventScroll: true }); place.scrollIntoView({ block: "nearest" }); }
     return () => !over && now === step;
   };
-  const pause = (words) => { release(); show(words, "Speak again", listen); };
+  const pause = (text) => { release(); show(text, "Speak again", listen); };
 
   const read = (text, next) => {
     // The microphone is off, or Home would answer itself.
@@ -1801,7 +1844,7 @@ function converse(seat, sound) {
     // A child's time can end meanwhile, and the message box goes away then.
     if (seat.box.hidden) { end(); return; }
     try {
-      const starting = show("One moment…");
+      const starting = show("One moment…", "I’m done");
       if (!stream) {
         const found = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (!starting()) { for (const track of found.getTracks()) track.stop(); return; }
@@ -1818,7 +1861,7 @@ function converse(seat, sound) {
       clearInterval(timer);
       if (!listening()) return;
       if (!heard) { pause("I didn’t hear anything."); return; }
-      const writing = show("Writing it down…"), recording = await stop();
+      const writing = show("Writing it down…", "I’m done"), recording = await stop();
       // Off while Home works, though the browser may go on showing the microphone.
       for (const track of stream?.getTracks() ?? []) track.enabled = false;
       const text = await writeDown(recording, allowed);
@@ -1828,7 +1871,7 @@ function converse(seat, sound) {
         return;
       }
       unheard = 0;
-      show("Thinking…");
+      show("Thinking…", "Stop and speak");
       await seat.send(text);
     } catch (error) { if (!over) pause(microphoneTroubles[error.name] ?? error.message); }
   }
@@ -1856,7 +1899,7 @@ function converse(seat, sound) {
     goingTo: null,
     sit(next) {
       seat = next;
-      show("Thinking…");
+      show("Thinking…", "Stop and speak");
     },
     answered({ state: how, text, note }) {
       if (["done", "held"].includes(how) && text) read(text, listen); else this.failed(note || "The answer didn’t arrive.");
@@ -1944,7 +1987,8 @@ function childLimits(chat, own, box, problem, ask) {
       words && h("p", { className: open ? "quiet" : "", role: "status" }, words),
       !open && moreTime(next.time, problem, take),
     ].filter(Boolean));
-    if (held && document.activeElement === document.body) (open ? box.querySelector("textarea") : panel.querySelector("button") ?? main.querySelector("h1"))?.focus({ preventScroll: true });
+    // A browser may leave the keyboard in a box that was just hidden, and take it away only later.
+    if (held && (document.activeElement === document.body || box.hidden && box.contains(document.activeElement))) (open ? box.querySelector("textarea") : panel.querySelector("button") ?? main.querySelector("h1"))?.focus({ preventScroll: true });
   };
   take(own);
   return { panel, take, look: async () => { const turn = opening, next = await ownRules().catch(() => null); if (next && turn === opening) take(next); } };

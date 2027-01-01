@@ -39,8 +39,8 @@ a { color: var(--tint); }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button { min-height: 40px; padding: 7px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); cursor: pointer; }
-button:hover:not(:disabled) { border-color: var(--tint); }
-button:disabled { opacity: .5; cursor: default; }
+button:hover:not(:disabled, [aria-disabled=true]) { border-color: var(--tint); }
+button:is(:disabled, [aria-disabled=true]) { opacity: .5; cursor: default; }
 button.main { background: var(--tint); border-color: var(--tint); color: var(--on-tint); font-weight: 600; }
 button.plain { border-color: transparent; background: none; }
 button.danger { color: var(--bad); }
@@ -257,7 +257,7 @@ summary { cursor: pointer; color: var(--tint); }
 
 /* Fingers need larger targets, and Safari zooms in on a field with smaller text. */
 @media (pointer: coarse) {
-  button, summary, .more > summary { min-height: 44px; min-width: 44px; }
+  button, button.copy, summary, .more > summary { min-height: 44px; min-width: 44px; }
   nav > input[type=search] { min-height: 44px; }
   button.link { padding-block: 6px; }
   button.marker { padding: 4px 9px; }
@@ -325,18 +325,21 @@ label.check > input { margin: 0; }
 .templates li { flex-wrap: nowrap; align-items: center; }
 .templates .use { flex: 1; text-align: left; overflow: hidden; }
 .templates .use > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.compose .words { display: flex; align-items: end; gap: 8px; }
-.compose .words textarea { flex: 1; min-width: 0; }
+/* Long words on the buttons, as in a translated page, get a line of their own before the message box becomes too narrow. */
+.compose .words { display: flex; flex-wrap: wrap; justify-content: end; align-items: end; gap: 8px; }
+.compose .words textarea { flex: 1 1 100px; min-width: 0; }
 .compose .words button { flex: none; }
-/* A phone's keyboard has a microphone of its own. */
-@media (max-width: 480px) { .compose .words button:first-of-type:not(.main):not(:last-child) { display: none; } }
+.compose :is(.words, .talking) button { max-width: 100%; overflow-wrap: anywhere; }
+/* A phone's keyboard has a microphone of its own. A narrow window on a computer, or a page made much larger, has none. */
+@media (max-width: 480px) and (pointer: coarse) { .compose .words button:first-of-type:not(.main):not(:last-child) { display: none; } }
 /* A spoken conversation takes the place of the message box. */
 .compose .hands > :not(.talking, .bad) { display: none; }
 .talking { text-align: center; }
 .talking:empty { display: none; }
 .talking p { margin: 12px 0; font-size: 20px; }
-.compose .talking .row { justify-content: center; }
-.compose .talking .row > button { min-height: 52px; min-width: 110px; margin: 0; font-size: 17px; }
+.compose .talking .row { justify-content: center; flex-wrap: wrap; }
+.compose .talking .row > button { min-height: 52px; min-width: 100px; margin: 0; font-size: 17px; }
+@media (max-height: 420px) { .talking p { margin: 2px 0 6px; } }
 .compose .choices { justify-content: start; flex: 1; }
 .compose .choices button { font-size: 14px; white-space: nowrap; }
 dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--ink); }
