@@ -438,7 +438,9 @@ const fake = http.createServer((q, r) => {
       headers: { Authorization: 'Bearer ' + localStorage.getItem('session') },
     });
   });
-  await row('Tell me about').click();
+  // The page can notice the ended session by itself first, when it looks again or the window gets focus, and the row
+  // is gone then. Either way it has to end up at Sign in with the drafts cleared.
+  await row('Tell me about').click({ timeout: 3000 }).catch(() => {});
   await p.getByRole('heading', { name: 'Sign in' }).waitFor();
   ok('ended session clears drafts', (await p.evaluate(() => sessionStorage.length)) === 0);
   await p.getByLabel('Name').fill('Sam');
