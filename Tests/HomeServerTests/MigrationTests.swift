@@ -248,7 +248,15 @@ enum PastVersions {
         CREATE TABLE opened(kind TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(kind, value));
         INSERT INTO opened VALUES ('since', 1767268800);
         PRAGMA user_version = 6;
-        """, rows: "INSERT INTO opened VALUES ('digest', 1);", obstacle: ("CREATE TABLE opened(x)", "DROP TABLE opened"))
+        """, rows: "INSERT INTO opened VALUES ('digest', 1);", obstacle: ("CREATE TABLE opened(x)", "DROP TABLE opened")),
+        Step(sql: """
+        CREATE TABLE photo(
+            id TEXT PRIMARY KEY NOT NULL, message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+            place INTEGER NOT NULL, bytes BLOB NOT NULL
+        );
+        CREATE INDEX photo_message ON photo(message_id, place);
+        PRAGMA user_version = 7;
+        """, rows: "INSERT INTO photo VALUES ('\(digest)', 1, 0, x'FFD8FF');", obstacle: ("CREATE INDEX photo_message ON message(id)", "DROP INDEX photo_message"))
     ]
 }
 

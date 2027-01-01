@@ -587,6 +587,23 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
+## ADR 055 · Photos in a question, and one + for everything
+
+**1 January 2027 · On a branch, pending checks on the owner's Mac.** The owner missed a way to add files and photos to a chat. Files were there, behind **Ask files**, and hard to find. Photos weren't possible.
+
+- **One + in the message box.** It opens **Photos or files**, **Files in Home** and **Templates**, which were two buttons of their own. Photos and files can also be pasted or dropped. Files work as before ([ADR 049](#adr-049--files-in-one-chat)).
+- **A photo is part of its question, not of the chat's files.** It travels inside the question, so nothing is stored before Send. It is saved with the question in the person's chat file and goes when the chat is deleted. Backups include it.
+- **The page draws each photo again** as a JPEG of at most 1,568 pixels along the longer side, which is about what the large providers look at. Place, camera and time aren't drawn, so they never leave the device. HEIC works where the browser opens it, as Safari does.
+- **Later questions carry the newest photos,** at most eight in one request, so someone can go on asking about them. Each one is charged again. A question that failed doesn't pass its photos on.
+- **No list of models that can see.** Providers don't say it in one way. When a provider turns down a request with photos as invalid, unsupported or not found, the reply says that the model may not be able to see them, and the model isn't marked as broken. A model that ignores photos without an error can't be noticed.
+- **Booked at 3,200 tokens a photo** until the provider has counted, because its bytes say nothing about its cost.
+- **Limits:** four photos a question, 1.5 MB each after they are made smaller, 1 GB for each person.
+- **Other devices can add photos,** because a phone is where most are. Other files are still added on the Mac.
+- **Children can't,** because their questions are checked by the words, which say nothing about a photo. If an account becomes a child's, photos in its earlier chats aren't sent any more.
+- **Not covered:** Word, Excel and PowerPoint files, scanned PDFs, and photos in Files and facts.
+
+`POST /api/messages` takes `photos`, a list of JPEGs in base64. `GET /api/chats/:id` lists their IDs as `photos` in a question, and `GET /api/photos/:id` answers with one. The chat file moves to version 7, one way.
+
 ## ADR 053 · Speaking to Home and hearing the answer
 
 **31 December 2026 · Pending the owner's Mac.** The owner's family will use Home only by voice. **Talk** is a conversation without hands, **Dictate** fills the message box, and any answer can be read aloud.

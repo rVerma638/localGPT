@@ -116,7 +116,8 @@ The first time, an admin has to press one of them on the Mac where Home runs and
 
 - **Usage and activity.** Admins see how much each person has used this month and who changed what, but not what anyone wrote. Set a monthly limit there. A message that could go over it isn't sent, and near the limit replies can be shorter. A reply you stop counts at its full possible length, because the provider may charge for it.
 - **Backup.** The owner makes a backup code, prints it, and downloads a backup file. Keep them apart, and off this Mac. Backups are made only when you ask.
-- **Files and facts.** Add PDF and text files or short facts, for yourself or, as an admin, for everyone. In a chat choose **Ask files**, or add a file to that chat only. Their names are above Send, and you can change them between questions. Replies cite passages you can open.
+- **Photos.** Press **+**, paste, or drop up to four photos on a chat and ask about them. The model has to be one that can see photos, and Home says so when a provider turns them down. They are made smaller first, without the place and other details a camera adds.
+- **Files and facts.** Add PDF and text files or short facts, for yourself or, as an admin, for everyone. In a chat press **+** and choose **Files in Home**, or add a file to that chat only. Their names are above Send, and you can change them between questions. Replies cite passages you can open.
 - **Digests.** Pick up to four text files, and Home lists their open checklist items or first lines, with links to each line. Run one by hand, or once, daily or weekly. The browser can be closed, but Home must be on. A run missed by over an hour is skipped. Nothing is sent to a provider.
 - **Move to another Mac.** Turn Home off on the old Mac. On the new one, open localGPT Home, choose **Open in Browser**, then **Restore a backup instead**. Everyone signs in again with the password they had, and starts their schedules again.
 

@@ -47,7 +47,7 @@ workflow("An export names the passages a reply cites, and closes a stopped code 
   const owner = await home.furnish();
   await owner.addFile("Boiler.txt", "The boiler code is 4417.\nThe filter is changed every spring.");
   await owner.goTo("New chat");
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await owner.page.getByRole("checkbox", { name: /Boiler/ }).check();
   await owner.send("What is the boiler code?");
   await owner.page.getByLabel("Sources").waitFor();

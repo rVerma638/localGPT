@@ -97,7 +97,7 @@ final class AccessTests: HomeTestCase {
         Route(.admin, .get, "/api/admin/rates"),
         Route(.admin, .put, "/api/admin/providers/:id/rates", ["model": "small", "rate": ["currency": "USD", "input": "1", "output": "2", "source": "made up"]]),
         Route(.admin, .get, "/api/admin/instructions"), Route(.admin, .put, "/api/admin/instructions", ["text": "Changed"]),
-        Route(.signedIn, .get, "/api/voice"), Route(.signedIn, .post, "/api/voice/text"), Route(.admin, .post, "/api/admin/voice", ["language": "en-US"]),
+        Route(.signedIn, .get, "/api/photos/:id"), Route(.signedIn, .get, "/api/voice"), Route(.signedIn, .post, "/api/voice/text"), Route(.admin, .post, "/api/admin/voice", ["language": "en-US"]),
         Route(.admin, .post, "/api/recovery/use", ["code": "00000-00000-00000-00000-00000"]),
 
         Route(.owner, .get, "/api/admin/access"), Route(.owner, .put, "/api/admin/access", ["on": false]),

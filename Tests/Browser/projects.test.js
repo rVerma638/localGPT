@@ -57,7 +57,7 @@ workflow("A project has its own chats, files and search, and a reload comes back
   assert.equal(await owner.button("Try the offline demo").count(), 0, "a demo chat is in no project");
 
   // Its files are offered here, and stay out of the person's own page and of other chats.
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   const heron = page.getByRole("checkbox", { name: /^Heron\.txt.* · Garden$/ });
   await heron.check();
   await owner.send("When does the heron come?");
@@ -79,7 +79,7 @@ workflow("A project has its own chats, files and search, and a reload comes back
   // Outside, the list has only other chats. Search finds all of them and names the project.
   await go(owner, "No project");
   assert.deepEqual(await owner.chatList.getByRole("button").allTextContents(), ["Hello there"]);
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await page.getByText("No files or facts yet.").waitFor();
   await page.getByRole("searchbox", { name: "Search chats", exact: true }).fill("heron");
   const found = page.locator(".found").getByRole("button");
