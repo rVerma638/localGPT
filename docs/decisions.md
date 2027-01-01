@@ -603,6 +603,46 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
+## ADR 061 · Tools of outside services in a chat
+
+**1 January 2027 · [#167](https://github.com/rVerma638/localGPT/issues/167), on a branch stacked on #154.** The server part. The page is [#168](https://github.com/rVerma638/localGPT/issues/168). Only made-up services and made-up AI providers have been used, and the apps still allow no address to connect to ([#169](https://github.com/rVerma638/localGPT/issues/169)).
+
+- **The owner allows each tool,** seeing its name, its description and whether it says that it only reads. Home keeps the description and form as they were then, so a model never reads a later version. A tool that changed between the look and the yes is refused. The service itself can still change what a tool does.
+- **The person picks connections for a question,** and only for that one. Nothing is picked beforehand. They have to be their own.
+- **Home asks the person before each use of a tool that may change something,** showing all of what would be sent. There is no "always allow". A tool counts as changing something unless its service says that it only reads.
+- **Home also asks before a tool that only reads, if the question carries passages from files or another service has answered before.** Those could contain words that make a model send something private elsewhere.
+- **A no stands for the whole question,** and so does no answer within five minutes. Nobody is charged for the wait.
+- **Nothing is tried twice.** If the answer to a change gets lost, Home says that it may have happened, and doesn't use that tool again for the question.
+- **Adults on the Mac only.** Children, other devices, scheduled questions and the demo have no tools. Parents can't allow them for a child yet.
+- **A disconnect, a stop or lost access ends a use under way,** and a new link doesn't take the place of the one the question started with.
+- **Limits for a question:** 5 services, 40 tools, 8 requests to the provider, 12 uses, 16 KB to send and 20,000 characters of an answer. A tool has 30 seconds.
+- **Each request to the provider counts against the month's limit,** and is booked before it is sent. The question counts as one message.
+- **Answers of tools aren't saved.** The reply is, with a note that says what was used. Later questions don't see what a tool said, only what the model wrote.
+- **All three kinds of provider work,** each with its own format. What a provider needs back unchanged, such as Gemini's and Claude's signatures, goes back. A model that can't use tools gives the provider's error.
+
+What this doesn't prevent: a picked service that only reads can be sent words from the chat, or what Home remembers about the person, without a question. The instructions ask the model not to, which is no guarantee.
+
+| Address | Body or answer |
+|---|---|
+| `POST /api/admin/connections/check` | Each tool may have `chat: {name, about, asks, schema}`. Without it, a chat can't use the tool |
+| `POST /api/admin/connections` | Also takes `chatTools`, a list of these `chat` objects unchanged. `tools` may be empty then |
+| `GET /api/connections` | A connection with such tools has `chatTools: [{name, about, asks}]`, and `scopes` names them too |
+| `POST /api/messages` | Also takes `connections`, a list of IDs |
+| `GET /api/chats/:id/reply` | An event can have `tools: [{serviceID, service, tool, details, state}]`, always the whole list, and `asking: {id, service, tool, about, details, reason}` while Home waits. `state` is `asking`, `running`, `done`, `failed`, `declined` or `unclear`. `reason` is `changes` or `shares` |
+| `POST /api/chats/:id/tools/:question` | `{allow}`. 409 once Home doesn't wait for it any more |
+
+connections.v1.db moves to version 3.
+
+## ADR 059 · YouTube as the first personal connection
+
+**1 January 2027 · [#154](https://github.com/rVerma638/localGPT/issues/154), a prototype on a branch stacked on #152.** Only against a made-up Google, and in no app. [Connecting personal accounts](connections.md) has the permissions, limits, what is missing, and Apple and Amazon.
+
+- **One permission, to read.** Google has nothing narrower than `youtube.readonly`.
+- **Google's own page asks the person,** with PKCE and a state that are new each time. The Keychain keeps the refresh token. Access tokens stay in memory.
+- **Disconnecting tells Google too,** after Home has let go. Google then ends everything that Home has for that account, so Home doesn't tell it while someone else's link uses the same one. A connector can now be told that Home is done with a token. Others do nothing with it.
+- **What was read goes after 30 days,** for every connector, because YouTube's rules ask for it.
+- **No choice of a next provider.** Apple costs money and Amazon needs an approval.
+
 ## ADR 058 · Adding services by MCP or directly
 
 **1 January 2027 · [#152](https://github.com/rVerma638/localGPT/issues/152), on a branch stacked on #150.** The server part. The page is [#153](https://github.com/rVerma638/localGPT/issues/153). Only made-up services on the test machine have been used.
@@ -614,7 +654,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **The owner picks each tool,** and only from those that the service says only read and that need no further details. Nothing is picked beforehand. Home never asks for any other. The service's word is no proof, so the owner has to trust it, and a tool can change what it does later.
 - **An added service can't be changed,** only removed, because people agreed to what it says. It starts off. Removing it ends everyone's links and removes their tokens.
 - **A token goes to the saved address and nowhere else.** Redirects aren't followed. An answer has 10 seconds and 256 KB. There are no retries.
-- **What a service says is only text.** Home shortens it and removes line breaks, control characters and characters that turn the direction of text. It fetches nothing that an answer links to. An MCP server that asks for a model or for input is refused. No answer goes to a chat or a model.
+- **What a service says is only text.** Home shortens it and removes line breaks, control characters and characters that turn the direction of text. It fetches nothing that an answer links to. An MCP server that asks for a model or for input is refused. No answer goes to a chat or a model, except as ADR 061 says.
 - **The owner sees how many people a service has,** so turning it off is no surprise, and never who. In a small family that can be guessed.
 
 | Address, for the owner | Body or answer |

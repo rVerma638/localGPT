@@ -16,6 +16,8 @@ struct ConnectorTool: Encodable, Equatable {
     let about: String
     /// Whether the owner may allow it: the service says that it only reads, and it needs no further details.
     let canAdd: Bool
+    /// What a model would be told if the owner allows it in chats. Missing when Home can't offer it.
+    var chat: ChatTool?
 }
 
 /// One thing that a service returned, such as a playlist with its songs.
@@ -43,15 +45,26 @@ protocol ConnectorAdapter: Sendable {
     func tools() async throws -> [ConnectorTool]
     /// `Connections` has checked that the owner allowed this tool and that the person may use it.
     func read(_ tool: String, token: Data) async throws -> [ConnectorEntry]
+    /// Uses a tool with the details that a model wrote. `Connections` has checked the same, and the person has agreed
+    /// where that is needed. It is called once and never again, because the tool may have changed something.
+    func use(_ tool: ChatTool, details: Data, token: Data) async throws -> ToolAnswer
 }
 
 extension ConnectorAdapter {
+    func use(_ tool: ChatTool, details: Data, token: Data) async throws -> ToolAnswer { throw ConnectorFailure.unusable }
     func isOnline() async -> Bool { true }
 }
 
 /// How a person's own account is connected. Called only after they have agreed.
 protocol ConnectorSignIn: Sendable {
     func link(for person: UUID) async throws -> (token: Data, accountLabel: String)
+    /// Tells the service that Home is done with a token, when it can be told. Home has let go of it already, whatever happens
+    /// here. `others` are the tokens of links that go on, which may be to the same account.
+    func forget(_ token: Data, others: [Data]) async
+}
+
+extension ConnectorSignIn {
+    func forget(_ token: Data, others: [Data]) async {}
 }
 
 struct Connector: Sendable {
@@ -62,6 +75,8 @@ struct Connector: Sendable {
     let scopes: [String]
     let adapter: any ConnectorAdapter
     let signIn: any ConnectorSignIn
+    /// What a model may use in chats. People allow these too when they connect.
+    var chatTools: [ChatTool] = []
 }
 
 // MARK: The example
