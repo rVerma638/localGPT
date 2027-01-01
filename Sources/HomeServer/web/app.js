@@ -1632,9 +1632,9 @@ function listener(turn, input, changed, seat) {
     hush = end;
     button.disabled = true;
     try {
-      const { standing, failed, seconds: longest } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
+      const { standing, problem, seconds: longest } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
       if (over) return;
-      if (standing !== "ready") { end(); getReady(standing, failed); return; }
+      if (standing !== "ready") { end(); getReady(standing, problem); return; }
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (over) { release(); return; }
       const stop = record(stream), time = h("span", { "aria-hidden": "true" }, "0:00"), started = Date.now();
@@ -1674,7 +1674,7 @@ function listener(turn, input, changed, seat) {
   };
 
   /// Speech has to be made ready once on the Mac, by an admin there.
-  const getReady = (standing, failed, name = "Dictate", back = button) => {
+  const getReady = (standing, reason, name = "Dictate", back = button) => {
     if (turn !== opening) return;
     if (standing === "unsupported") { trouble("The home Mac can’t write down speech in this browser’s language. On the Mac, check that Dictation is on for it in System Settings, Keyboard."); return; }
     if (standing === "refused") { trouble(`macOS doesn’t let Home write down speech. On the Mac, open System Settings, Privacy & Security, Speech Recognition, and allow ${homeName}.`); return; }
@@ -1684,15 +1684,15 @@ function listener(turn, input, changed, seat) {
         if (turn !== opening || panel.hidden || !panel.querySelector("[role=status]")) return;
         const now = await api("GET", "/voice?language=" + encodeURIComponent(language())).catch(() => ({ standing: "preparing" }));
         if (turn !== opening || panel.hidden) return;
-        if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.failed, name, back);
+        if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
       }, 2000);
       return;
     }
     if (!managesHome() || !onMac) { trouble(`Speech isn’t set up yet. ${managesHome() ? "Press" : "Ask an admin to press"} ${name} once on the Mac where Home runs.`); return; }
-    const problem = h("p", { className: "bad", role: "alert", hidden: !failed }, "That didn’t work. Check the Mac’s internet connection and try again.");
+    const problem = h("p", { className: "bad", role: "alert", hidden: !reason }, `That didn’t work. Check the Mac’s internet connection and try again. (${reason})`);
     const go = h("button", { type: "button", className: "main", onclick: () => run(go, problem, async () => {
       const now = await api("POST", "/admin/voice", { language: language() });
-      if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.failed, name, back);
+      if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
     }) }, "Get it ready");
     show(h("p", {}, "The Mac has to get ready to listen first. It may download Apple’s speech model for your language, or ask for your permission. After that it works without the internet, and the sound never leaves this Mac."), problem,
       h("div", { className: "row" }, go, h("button", { type: "button", onclick: () => { show(); back.focus(); } }, "Not now")));
@@ -1710,11 +1710,11 @@ function listener(turn, input, changed, seat) {
     hush = () => { left = true; };
     talk.disabled = true;
     try {
-      const { standing, failed } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
+      const { standing, problem } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
       if (left) { sound.close(); return; }
       hush = () => {};
       show();
-      if (standing === "ready") converse(seat, sound); else { sound.close(); getReady(standing, failed, "Talk", talk); }
+      if (standing === "ready") converse(seat, sound); else { sound.close(); getReady(standing, problem, "Talk", talk); }
     } catch (error) {
       sound.close();
       if (!left) trouble(error.message);

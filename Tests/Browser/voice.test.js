@@ -13,7 +13,8 @@ async function stand(person, microphone = "hum") {
     // Made by the press itself, because WebKit keeps a context that is made later silent.
     let context = null;
     addEventListener("click", () => { context ??= new AudioContext(); context.resume(); }, true);
-    navigator.mediaDevices.getUserMedia = async () => {
+    // On the prototype, because WebKit can make `mediaDevices` anew and then forgets what was put on it.
+    MediaDevices.prototype.getUserMedia = async () => {
       if (microphone === "refused") throw new DOMException("no", "NotAllowedError");
       const hum = context.createOscillator(), level = context.createGain(), out = context.createMediaStreamDestination();
       // Someone who speaks for a moment, is quiet, and speaks again later.

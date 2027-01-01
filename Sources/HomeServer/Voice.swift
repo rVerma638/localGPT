@@ -27,28 +27,28 @@ actor VoiceDesk {
     private let patience: Duration
     private var people: Set<UUID> = []
     private var preparing: Set<String> = []
-    /// Languages whose preparation failed. It is forgotten at the next try.
-    private var failed: Set<String> = []
+    /// Languages whose preparation failed, and the kind of error: a domain and a number, never a text. It is forgotten at the next try.
+    private var failed: [String: String] = [:]
 
     init(_ reader: (any SpeechReader)?, patience: Duration = .seconds(60)) { (self.reader, self.patience) = (reader, patience) }
 
     func use(_ reader: (any SpeechReader)?) { self.reader = reader }
 
-    func standing(in language: Locale) async -> (now: SpeechStanding, failed: Bool) {
-        guard let reader else { return (.unsupported, false) }
-        if preparing.contains(language.identifier) { return (.preparing, false) }
-        return (await reader.standing(in: language), failed.contains(language.identifier))
+    func standing(in language: Locale) async -> (now: SpeechStanding, problem: String?) {
+        guard let reader else { return (.unsupported, nil) }
+        if preparing.contains(language.identifier) { return (.preparing, nil) }
+        return (await reader.standing(in: language), failed[language.identifier])
     }
 
     /// Goes on after the request that asked for it.
     func prepare(for language: Locale) {
         guard let reader, preparing.insert(language.identifier).inserted else { return }
-        failed.remove(language.identifier)
+        failed[language.identifier] = nil
         Task {
-            var worked = true
-            do { try await reader.prepare(for: language) } catch { worked = false }
+            var problem: String?
+            do { try await reader.prepare(for: language) } catch { problem = "\((error as NSError).domain) \((error as NSError).code)" }
             preparing.remove(language.identifier)
-            if !worked { failed.insert(language.identifier) }
+            failed[language.identifier] = problem
         }
     }
 
@@ -103,8 +103,8 @@ extension HomeServer {
 
     private struct VoiceView: Encodable {
         let standing: SpeechStanding
-        /// True when the last try to get it ready didn't work.
-        let failed: Bool
+        /// The kind of error, when the last try to get it ready didn't work.
+        let problem: String?
         let seconds = VoiceDesk.longest
     }
 
@@ -113,7 +113,7 @@ extension HomeServer {
         router.get("/api/voice") { request, _ in
             _ = try self.account(request)
             let found = await self.voice.standing(in: try Self.language(request.uri.queryParameters.get("language")))
-            return try Self.json(VoiceView(standing: found.now, failed: found.failed))
+            return try Self.json(VoiceView(standing: found.now, problem: found.problem))
         }
 
         struct Preparation: Decodable { let language: String }
@@ -121,7 +121,7 @@ extension HomeServer {
             let language = try Self.language(try await self.adminForm(Preparation.self, request).language)
             await self.voice.prepare(for: language)
             let found = await self.voice.standing(in: language)
-            return try Self.json(VoiceView(standing: found.now, failed: found.failed))
+            return try Self.json(VoiceView(standing: found.now, problem: found.problem))
         }
 
         struct Said: Encodable { let text: String }

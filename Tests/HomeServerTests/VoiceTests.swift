@@ -100,6 +100,22 @@ final class VoiceTests: HomeTestCase {
         }
     }
 
+    func testAFailedPreparationSaysWhichKind() async throws {
+        struct Refusing: SpeechReader {
+            func standing(in language: Locale) async -> SpeechStanding { .needsSetup }
+            func prepare(for language: Locale) async throws { throw NSError(domain: "made up", code: 7, userInfo: [NSLocalizedDescriptionKey: "wombat"]) }
+            func text(from samples: [Int16], in language: Locale) async throws -> String { "" }
+        }
+        let desk = VoiceDesk(Refusing()), english = Locale(identifier: "en-US")
+        await desk.prepare(for: english)
+        var found = await desk.standing(in: english)
+        for _ in 0..<100 where found.now == .preparing {
+            try await Task.sleep(for: .milliseconds(20))
+            found = await desk.standing(in: english)
+        }
+        XCTAssertEqual(found.problem, "made up 7")
+    }
+
     func testARecognitionThatHangsIsGivenUp() async throws {
         let desk = VoiceDesk(Reader { try await Task.sleep(for: .seconds(60)); return "" }, patience: .milliseconds(50))
         do {

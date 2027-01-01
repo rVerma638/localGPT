@@ -587,7 +587,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 | Address | Who | Body or answer |
 |---|---|---|
-| `GET /api/voice?language=en-US` | everyone | `{standing, failed, seconds}`. `standing` is `ready`, `needsSetup`, `preparing`, `refused` or `unsupported`. `seconds` is the longest recording |
+| `GET /api/voice?language=en-US` | everyone | `{standing, problem, seconds}`. `standing` is `ready`, `needsSetup`, `preparing`, `refused` or `unsupported`. `problem` is the kind of error of the last try to get ready, such as a domain and a number. `seconds` is the longest recording |
 | `POST /api/admin/voice` | admins, on the Mac | `{language}`. Starts getting it ready and answers like the address above |
 | `POST /api/voice/text?language=en-US` | everyone | one channel of 16-bit little-endian samples, 16,000 a second. `{text}`, which is empty when there were no words |
 
