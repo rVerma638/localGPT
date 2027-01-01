@@ -3,15 +3,7 @@ const { KEY, assert, eventually, sleep, workflow } = require("./helper");
 
 const steps = (person) => person.page.getByRole("region", { name: "Two ways to start" });
 const wide = (page) => page.evaluate(() => { const node = document.querySelector(".scroll"); return node.scrollWidth - node.clientWidth; });
-const focused = (page) => page.evaluate(() => document.activeElement?.textContent ?? "");
-/// Moves the keyboard forward until `label` has it, and fails if that takes more than a few presses.
-async function tabTo(page, label) {
-  for (let presses = 0; presses < 40; presses++) {
-    await page.keyboard.press("Tab");
-    if (await focused(page) === label) return;
-  }
-  throw new Error(`The keyboard never reached ${label}`);
-}
+// WebKit, like Safari, doesn't Tab to buttons unless asked to, so each button gets the keyboard and then Return.
 
 workflow("With no model on, the owner gets first steps that choose and send nothing, by keyboard too", async (home) => {
   const owner = await home.person("Sam");
@@ -29,22 +21,19 @@ workflow("With no model on, the owner gets first steps that choose and send noth
   assert.deepEqual((await owner.api("GET", "/chats")).body, [], "no chat was started");
 
   // The demo, only when pressed, and back to the same steps.
-  await tabTo(owner.page, "Try the offline demo");
-  await owner.page.keyboard.press("Enter");
+  await owner.button("Try the offline demo").press("Enter");
   await owner.heading("Offline demo").waitFor();
   await owner.button("Leave the demo").press("Enter");
   await steps(owner).waitFor();
 
   // Providers and models, from the first step.
-  await tabTo(owner.page, "Add a provider");
-  await owner.page.keyboard.press("Enter");
+  await owner.button("Add a provider").press("Enter");
   await owner.page.getByRole("main").getByRole("heading", { name: "Providers and models", exact: true }).waitFor();
   await owner.button("New chat").click();
   await steps(owner).waitFor();
 
   // Hidden by keyboard, with the keyboard left somewhere it can go on from.
-  await tabTo(owner.page, "Hide these steps");
-  await owner.page.keyboard.press("Enter");
+  await owner.button("Hide these steps").press("Enter");
   await steps(owner).waitFor({ state: "detached" });
   await eventually("the page heading has the keyboard", () => owner.page.evaluate(() => document.activeElement?.tagName === "H1"));
   await owner.button("Add a provider").waitFor();
@@ -64,8 +53,9 @@ workflow("With no model on, the owner gets first steps that choose and send noth
 });
 
 workflow("The first steps fit a 320-pixel screen", async (home) => {
-  const owner = await home.person("Sam", { viewport: { width: 320, height: 640 } });
+  const owner = await home.person("Sam");
   await owner.createHome();
+  await owner.page.setViewportSize({ width: 320, height: 640 });
   // On a narrow screen New chat is behind the menu.
   const menu = owner.button(/^Menu( \d+ new)?$/);
   if (await menu.isVisible()) await menu.click();
