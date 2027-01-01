@@ -25,6 +25,7 @@ async function stand(person, microphone = "hum") {
       hum.connect(level).connect(out);
       hum.start();
       window.sound = context;
+      window.spoken = context.currentTime + 1.2;
       window.tracks.push(...out.stream.getTracks());
       return out.stream;
     };
@@ -48,6 +49,8 @@ async function listening(person, time) {
     assert.fail("It never listened: " + JSON.stringify(await person.page.evaluate(() => [document.querySelector(".compose")?.innerText, window.sound?.state, typeof MediaRecorder])));
   }
 }
+/// By the sound's own clock, which a busy Mac starts late.
+const spoken = (person) => person.page.waitForFunction(() => window.sound.currentTime > window.spoken);
 const free = (person) => person.page.evaluate(() => window.tracks.every((track) => track.readyState === "ended"));
 
 workflow("Speech becomes text to check before it is sent", async (home) => {
@@ -56,7 +59,7 @@ workflow("Speech becomes text to check before it is sent", async (home) => {
   await owner.button("Dictate").click();
   await listening(owner);
   assert.equal(await free(owner), false);
-  await owner.page.waitForTimeout(1300);
+  await spoken(owner);
   await owner.picture("voice-listening");
   await owner.button("Done").click();
   await eventually("the words are in the message box", async () => await owner.message.inputValue() === "Hello. " + WORDS);
@@ -92,7 +95,7 @@ workflow("Silence and a refused microphone are explained", async (home) => {
   const owner = await furnish(home, { microphone: "silent" });
   await owner.button("Dictate").click();
   await listening(owner);
-  await owner.page.waitForTimeout(1300);
+  await spoken(owner);
   await owner.button("Done").click();
   await owner.text("didn’t hear any words").waitFor();
   const kim = await home.member(owner);
@@ -121,7 +124,7 @@ workflow("A child can speak, and the child’s rules still decide", async (home)
   await stand(child);
   await child.button("Dictate").click();
   await listening(child);
-  await child.page.waitForTimeout(1300);
+  await spoken(child);
   await child.button("Done").click();
   await eventually("the words are there", async () => await child.message.inputValue() === "Tell me about [drugs]");
   await child.message.press("Enter");
