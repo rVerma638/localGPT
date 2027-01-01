@@ -68,8 +68,11 @@ setting("A made-up or old code gets the same help, and a reload doesn't bring th
   assert.ok((await device.button("Paste a new link").boundingBox()).height >= 40);
 
   // A good link, then a reload before using it: the link is gone and has to be pasted.
+  // The page is still the failed form, so it waits for the new link's own form, which starts empty and has taken the
+  // code out of the address. A reload before then would only open the link again.
   await device.page.goto(await link(sam));
-  await device.page.getByLabel("Name for this device").waitFor();
+  await eventually("the new link's form is open", () => device.page.evaluate(() =>
+    location.hash === "" && document.querySelector("input[name=device]")?.value === "" && !document.querySelector(".recovery:not([hidden])")));
   await device.reload();
   await device.heading("Add this device first").waitFor();
   await device.text("On the Mac where Home runs, sign in as yourself and open Your account.").waitFor();
