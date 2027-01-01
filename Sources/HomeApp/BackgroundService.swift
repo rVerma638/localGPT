@@ -77,7 +77,7 @@ enum BackgroundService {
             do {
                 let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: try HomeFiles.key(mayCreate: false),
                                                        build: HomeFiles.build, port: HomeFiles.edition.port,
-                                                       edition: HomeFiles.edition)
+                                                       edition: HomeFiles.edition, secrets: ConnectionKeychain())
                 try await server.run {}
                 exit(0)
             } catch is CancellationError {

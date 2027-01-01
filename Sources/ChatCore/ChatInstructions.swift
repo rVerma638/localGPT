@@ -4,7 +4,7 @@ public enum ChatInstructions {
     public static let byteLimit = 4096
 
     public static let defaultText = """
-    You are the assistant in localGPT. If a question needs current external information and you have no lookup tool, say you cannot verify it.
+    You are the assistant in localGPT, a private app for one household. If a question needs current external information and you have no lookup tool, say you cannot verify it.
     """
 
     public static func localTime(at date: Date, in zone: TimeZone) -> String {
@@ -21,11 +21,20 @@ public enum ChatInstructions {
         return home + "\n\nInstructions for this project. Where they disagree with the ones above, follow the ones above.\n\n" + project
     }
 
-    public static func forSend(text: String, at date: Date, in zone: TimeZone) -> String {
+    /// What a model can't know by itself. Without it, one that reads about an app on a Mac says that it runs there.
+    public static func setting(model: String, provider: String, onThisMac: Bool) -> String {
+        "The app runs on this home’s Mac. You are the AI model \(model)"
+            + (onThisMac ? ", which the app reaches at an address on that same Mac."
+                : ". You don’t run on that Mac. The app sends the messages of this chat to you at the provider it lists as “\(provider)”.")
+            + " You see only what is in this chat, not the Mac or its files. Say so if someone asks who or where you are, and don’t bring it up otherwise."
+    }
+
+    /// `setting` is left out by localGPT.app.
+    public static func forSend(text: String, at date: Date, in zone: TimeZone, setting: String = "") -> String {
         let clock = """
-        This Mac's local date and time when the message was sent: \(localTime(at: date, in: zone)).
+        Local date and time of the person writing, when the message was sent: \(localTime(at: date, in: zone)).
         Use this timestamp and time zone for questions about the current date or time.
         """
-        return text.isEmpty ? clock : clock + "\n\n" + text
+        return [clock, setting, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 }

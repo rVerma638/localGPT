@@ -191,6 +191,11 @@ struct ProviderClient: Sendable {
         }
     }
 
+    /// What the model is told about where it runs. An address elsewhere can also be a computer of the household.
+    func setting(of model: ProviderModel) -> String {
+        ChatInstructions.setting(model: model.id, provider: provider.name, onThisMac: ProviderRules.isThisMac(provider.address))
+    }
+
     /// A message as this provider takes it. Photos come before the words that ask about them.
     private func turn(_ message: Message, _ photos: [Data]) -> [String: Any] {
         guard !photos.isEmpty else { return ["role": message.role, "content": message.text] }
