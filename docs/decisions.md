@@ -587,6 +587,16 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
+## ADR 059 · YouTube as the first personal connection
+
+**1 January 2027 · [#154](https://github.com/rVerma638/localGPT/issues/154), a prototype on a branch stacked on #152.** Only against a made-up Google, and in no app. [Connecting personal accounts](connections.md) has the permissions, limits, what is missing, and Apple and Amazon.
+
+- **One permission, to read.** Google has nothing narrower than `youtube.readonly`.
+- **Google's own page asks the person,** with PKCE and a state that are new each time. The Keychain keeps the refresh token. Access tokens stay in memory.
+- **Disconnecting tells Google too,** after Home has let go. Google then ends everything that Home has for that account, so Home doesn't tell it while someone else's link uses the same one. A connector can now be told that Home is done with a token. Others do nothing with it.
+- **What was read goes after 30 days,** for every connector, because YouTube's rules ask for it.
+- **No choice of a next provider.** Apple costs money and Amazon needs an approval.
+
 ## ADR 058 · Adding services by MCP or directly
 
 **1 January 2027 · [#152](https://github.com/rVerma638/localGPT/issues/152), on a branch stacked on #150.** The server part. The page is [#153](https://github.com/rVerma638/localGPT/issues/153). Only made-up services on the test machine have been used.

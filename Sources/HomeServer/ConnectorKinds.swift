@@ -24,25 +24,33 @@ struct ConnectorTransport: Sendable {
 
     /// `path` is one more part of the address, and has to be a tool's name.
     func send(_ method: String, _ path: String? = nil, headers: [String: String] = [:], body: Data? = nil, token: Data?) async throws -> Data {
+        let (status, data) = try await answer(method, path, headers: headers, body: body, token: token.map { String(decoding: $0, as: UTF8.self) })
+        switch status {
+        case 200: return data
+        case 401: throw ConnectorFailure.revoked
+        case 429, 500...: throw ConnectorFailure.offline
+        // Also a redirect, which is never followed.
+        default: throw ConnectorFailure.unusable
+        }
+    }
+
+    /// For a service whose errors say more than their status.
+    func answer(_ method: String, _ path: String? = nil, query: [String: String] = [:], headers: [String: String] = [:], body: Data? = nil,
+                token: String?) async throws -> (status: Int, body: Data) {
         // Again for each request, because what is allowed can change after an address was saved.
         guard destinations.allows(address), path.map(OutsideText.isToolName) != false else { throw ConnectorFailure.unusable }
-        var request = URLRequest(url: path.map { address.appendingPathComponent($0) } ?? address)
+        var url = path.map { address.appendingPathComponent($0) } ?? address
+        if !query.isEmpty { url.append(queryItems: query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0, value: $1) }) }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
         request.setValue("localGPT-Home", forHTTPHeaderField: "User-Agent")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        if let token { request.setValue("Bearer " + String(decoding: token, as: UTF8.self), forHTTPHeaderField: "Authorization") }
+        if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         return try await within(deadline) { [request] in
             let status: Int, body: AsyncThrowingStream<Data, Error>, cancel: @Sendable () -> Void
             do { (status, _, body, cancel) = try await ProviderTransport.open(request) } catch { throw ConnectorFailure.offline }
             defer { cancel() }
-            switch status {
-            case 200: break
-            case 401: throw ConnectorFailure.revoked
-            case 429, 500...: throw ConnectorFailure.offline
-            // Also a redirect, which is never followed.
-            default: throw ConnectorFailure.unusable
-            }
             var data = Data()
             do {
                 for try await chunk in body {
@@ -50,7 +58,7 @@ struct ConnectorTransport: Sendable {
                     guard data.count <= Self.limit else { throw ConnectorFailure.unusable }
                 }
             } catch { throw error as? ConnectorFailure ?? .offline }
-            return data
+            return (status, data)
         }
     }
 
