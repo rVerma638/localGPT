@@ -206,11 +206,13 @@ workflow("Losing access or signing out leaves nothing of a person's connections 
 workflow("Connections work by keyboard on a 320-pixel screen", async (home) => {
   const fake = new FakeConnections([CALENDAR]);
   const owner = await home.person("Sam");
-  const kim = await home.person("Kim", { viewport: { width: 320, height: 640 } });
+  const kim = await home.person("Kim");
   await fake.serve(owner, { owner: true, label: "sam@example.test" });
   await fake.serve(kim, { label: "a-very-long-made-up-address-for-kim@example.test" });
   await owner.createHome();
   await kim.join(await owner.invite("Kim"));
+  // Narrowed after joining, because Sign out is behind the menu at this width.
+  await kim.page.setViewportSize({ width: 320, height: 640 });
   await kim.goTo("Connections");
   const connect = card(kim, "Calendar").getByRole("button", { name: "Connect", exact: true });
   await connect.focus();
