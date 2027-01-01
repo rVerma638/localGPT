@@ -7,6 +7,8 @@ import HomeServer
 // With "desktop" it also makes invented localGPT.app data in the folder, for the preview of a move.
 // With "tasks" scheduled questions are on from the start, and with HOME_TEST_CHILDREN=1 child accounts. In the app both
 // start off, and an admin turns them on in Features.
+// HOME_TEST_SPEECH is what it hears in any recording that isn't silent. "setup:" before the words makes an admin get speech
+// ready first. "mac" uses the Mac's own recognition, for scripts/test-speech.sh. Without it there is no speech.
 
 func refuse(_ reason: String) -> Never {
     FileHandle.standardError.write(Data((reason + "\n").utf8))
@@ -46,6 +48,8 @@ let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, c
                                        secrets: MadeUpSecrets(),
                                        // Only a service that a test runs on this Mac.
                                        destinations: ConnectorDestinations { $0.host == "127.0.0.1" })
+let heard = ProcessInfo.processInfo.environment["HOME_TEST_SPEECH"]
+if heard != "mac" { await server.useSpeech(heard.map(MadeUpSpeech.init)) }
 let entrance = try server.entrance().absoluteString
 try await server.run {
     print("ready " + entrance)

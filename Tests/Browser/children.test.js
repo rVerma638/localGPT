@@ -236,3 +236,21 @@ workflow("A child’s page fits a small phone", async (home) => {
   await child.text("A parent hasn’t answered yet.").waitFor();
   await fits("the rules");
 }, { children: true });
+
+workflow("A child's question sent while a new chat is still opening stays in view", async (home) => {
+  const owner = await home.furnish(), child = await home.child(owner);
+  let go;
+  const held = new Promise((resolve) => { go = resolve; });
+  await child.message.waitFor();
+  await child.page.route("**/api/rules", async (route) => { await held; await route.continue(); });
+  const asked = child.page.waitForRequest("**/api/rules"), models = child.page.waitForResponse("**/api/models");
+  await child.button("New chat").click();
+  await asked;
+  await (await models).finished();
+  await child.message.fill("Why is the sky blue?");
+  await child.message.press("Enter");
+  await child.page.waitForResponse("**/api/messages");
+  go();
+  await child.questions.filter({ hasText: "Why is the sky blue?" }).waitFor();
+  await child.text("Hello from the stand-in.").waitFor();
+}, { children: true });
