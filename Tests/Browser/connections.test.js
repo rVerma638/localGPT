@@ -180,7 +180,26 @@ workflow("An account that can't be reached says so and can be reconnected, and a
   await card(owner, "Calendar").waitFor();
 });
 
-workflow("The test server's own connection shows for adults, and a child gets no menu entry", async (home) => {
+workflow("Without connections on the server the menu doesn't offer them", async (home) => {
+  // A server without #150 answers 404, whatever the test server in this build has.
+  const asked = new Map();
+  const absent = (person) => person.page.route(/\/api\/connections$/, (route) => {
+    asked.set(person.name, (asked.get(person.name) ?? 0) + 1);
+    return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "Not found." }) });
+  });
+  const owner = await home.person("Sam"), kim = await home.person("Kim");
+  await absent(owner);
+  await absent(kim);
+  await owner.createHome();
+  await kim.join(await owner.invite("Kim"));
+  for (const person of [owner, kim]) {
+    await person.page.getByRole("button", { name: "Your account", exact: true }).waitFor();
+    await eventually(`${person.name}'s page asked`, () => asked.get(person.name) > 0);
+    assert.equal(await person.button("Connections").isVisible(), false, person.name);
+  }
+});
+
+workflow("The test server's own connection works for two adults, and the owner never sees the other's account", async (home) => {
   const owner = await home.person("Sam");
   await owner.createHome();
   const kim = await home.member(owner);
@@ -198,6 +217,10 @@ workflow("The test server's own connection shows for adults, and a child gets no
   await kim.button("Allow and connect").click();
   await card(kim, "Example playlists").getByText(/^Example account /).waitFor();
   assert.ok(!/Example account/.test(await owner.page.locator("body").innerText()), "the owner doesn't see Kim's account");
+  await card(kim, "Example playlists").getByRole("button", { name: "Disconnect" }).click();
+  await kim.button("Disconnect your account?").click();
+  await card(kim, "Example playlists").getByRole("button", { name: "Connect", exact: true }).waitFor();
+  assert.ok(!/Example account/.test(await kim.page.locator("body").innerText()), "nothing of the account is left");
 });
 
 workflow("A child gets no Connections in the menu", async (home) => {
