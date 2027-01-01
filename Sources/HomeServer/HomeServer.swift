@@ -855,6 +855,8 @@ struct Door: RouterMiddleware {
             response = try HomeServer.json(Problem(error: HomeError.storage.localizedDescription), status: .internalServerError)
         }
         for field in Self.rules { response.headers[field.name] = field.value }
+        // Noticing that a page is gone uses up this connection, so the browser shouldn't send its next request on it.
+        if request.uri.path == "/api/voice/text" { response.headers[.connection] = "close" }
         return response
     }
 }

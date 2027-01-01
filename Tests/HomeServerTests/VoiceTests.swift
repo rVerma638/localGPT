@@ -1,6 +1,8 @@
 import Foundation
+import Hummingbird
 import HummingbirdTesting
 import NIOCore
+import NIOPosix
 import XCTest
 @testable import HomeServer
 
@@ -125,12 +127,126 @@ final class VoiceTests: HomeTestCase {
     }
 
     func testAPersonHasOnePlaceAndTheMacThree() async throws {
-        let desk = VoiceDesk(nil), people = (0..<4).map { _ in UUID() }
-        try await desk.enter(people[0])
-        do { try await desk.enter(people[0]); XCTFail("twice") } catch {}
-        for person in people[1...2] { try await desk.enter(person) }
-        do { try await desk.enter(people[3]); XCTFail("four") } catch {}
-        await desk.leave(people[0])
-        try await desk.enter(people[3])
+        let stuck = Stuck(), desk = VoiceDesk(stuck, patience: .milliseconds(50)), english = Locale(identifier: "en-US"), person = UUID()
+        try await desk.enter(person)
+        do { try await desk.enter(person); XCTFail("twice") } catch {}
+        try await desk.enter(UUID())
+        await desk.leave(person)
+        try await desk.enter(person)
+        // These ignore that they should stop. Everyone gets an answer anyway, and no more than three pile up.
+        for _ in 0..<3 {
+            do { _ = try await desk.text(from: [1], in: english); XCTFail("It waited.") } catch let error as HomeError {
+                XCTAssertTrue(error.localizedDescription.contains("too long"), error.localizedDescription)
+            }
+        }
+        do { _ = try await desk.text(from: [1], in: english); XCTFail("four") } catch let error as HomeError {
+            XCTAssertTrue(error.localizedDescription.contains("still writing down"), error.localizedDescription)
+        }
+        XCTAssertEqual(stuck.count, 3)
+        // The next one runs as soon as one of them ends.
+        stuck.end()
+        for _ in 0..<100 {
+            if let text = try? await desk.text(from: [1], in: english) { XCTAssertEqual(text, "late"); return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("No place came back.")
+    }
+
+    func testARevokedSessionGetsNoWords() async throws {
+        try await withHome { owner, server, _, _ in
+            let stuck = Stuck()
+            await server.useSpeech(stuck)
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            async let answer = self.say(self.second, as: kim, expect: 401)
+            try await self.wait { stuck.count == 1 }
+            let same = Browser(owner.client)
+            same.session = kim.session
+            try await same.call(.delete, "/api/session", expect: 204)
+            stuck.end()
+            let said = try await answer
+            XCTAssertNil(said["text"])
+            XCTAssertFalse("\(said)".contains("late"))
+        }
+    }
+
+    /// Real connections that break off while the sound arrives, and while it is written down.
+    func testAPageThatIsGoneFreesItsPlace() async throws {
+        let server = try HomeServer(folder: folder, key: key, port: 0)
+        let ended = Counter()
+        try await server.application().test(.live) { client in
+            let owner = Browser(client), port = try XCTUnwrap(client.port), origin = "http://localhost:\(port)"
+            try await owner.call(.post, "/api/setup", ["code": server.setupCode, "name": "Sam", "password": "correct horse battery"])
+            let head = "POST /api/voice/text?language=en-US HTTP/1.1\r\nHost: localhost:\(port)\r\nOrigin: \(origin)\r\nContent-Type: application/octet-stream\r\nAuthorization: Bearer \(owner.session ?? "")\r\nContent-Length: \(self.second.count)\r\n\r\n"
+            let started = Counter()
+            await server.useSpeech(Reader {
+                started.add()
+                do { try await Task.sleep(for: .seconds(60)) } catch { ended.add(); throw error }
+                return ""
+            })
+            for sound in [self.second.prefix(1000), self.second] {
+                let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton).connect(host: "localhost", port: port).get()
+                try await channel.writeAndFlush(ByteBuffer(bytes: Data(head.utf8) + sound))
+                if sound.count == self.second.count { try await self.wait { started.count == 1 } } else { try await Task.sleep(for: .milliseconds(200)) }
+                try await channel.close()
+            }
+            try await self.wait { ended.count == 1 }
+            XCTAssertEqual(started.count, 1, "half a recording isn't written down")
+            await server.useSpeech(Reader())
+            for _ in 0..<3 {
+                var request = URLRequest(url: try XCTUnwrap(URL(string: origin + "/api/voice/text?language=en-US")))
+                request.httpMethod = "POST"
+                request.httpBody = self.second
+                for (name, value) in ["Authorization": "Bearer " + (owner.session ?? ""), "Origin": origin, "Content-Type": "application/octet-stream"] { request.setValue(value, forHTTPHeaderField: name) }
+                let (data, answer) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((answer as? HTTPURLResponse)?.statusCode, 200, String(decoding: data, as: UTF8.self))
+            }
+        }
+    }
+
+    func testASoundThatStopsArrivingIsGivenUp() async throws {
+        let desk = VoiceDesk(nil, patience: .milliseconds(50)), (stream, source) = AsyncStream<ByteBuffer>.makeStream()
+        source.yield(ByteBuffer(string: "ab"))
+        let request = Request(head: .init(method: .post, scheme: "http", authority: "localhost", path: "/"), body: .init(asyncSequence: stream))
+        do { _ = try await desk.sound(of: request); XCTFail("It waited.") } catch let error as HomeError {
+            XCTAssertTrue(error.localizedDescription.contains("took too long to arrive"), error.localizedDescription)
+        }
+    }
+
+    private func wait(until done: () -> Bool) async throws {
+        for _ in 0..<500 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(done(), "It took too long.")
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var number = 0
+    var count: Int { lock.withLock { number } }
+    func add() { lock.withLock { number += 1 } }
+}
+
+/// A recognition that doesn't stop when it is told to, until `end`.
+private final class Stuck: SpeechReader, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<String, Never>] = []
+    private var isOver = false
+    private var calls = 0
+    var count: Int { lock.withLock { calls } }
+
+    func standing(in language: Locale) async -> SpeechStanding { .ready }
+    func prepare(for language: Locale) async throws {}
+    func text(from samples: [Int16], in language: Locale) async throws -> String {
+        await withCheckedContinuation { continuation in
+            let over = lock.withLock {
+                calls += 1
+                if !isOver { waiting.append(continuation) }
+                return isOver
+            }
+            if over { continuation.resume(returning: "late") }
+        }
+    }
+    func end() {
+        for continuation in lock.withLock({ isOver = true; defer { waiting = [] }; return waiting }) { continuation.resume(returning: "late") }
     }
 }

@@ -15,7 +15,7 @@ package enum SpeechStanding: String, Encodable, Sendable {
     case ready, needsSetup, preparing, refused, unsupported
 }
 
-/// Speech arriving from the household's browsers. The Mac works for a few people at once, and for each person once.
+/// Speech arriving from the household's browsers. Each person has one recording here at a time, and the Mac writes down three at once.
 actor VoiceDesk {
     static let rate = 16_000
     static let longest = 120
@@ -26,6 +26,9 @@ actor VoiceDesk {
     private var reader: (any SpeechReader)?
     private let patience: Duration
     private var people: Set<UUID> = []
+    /// Recordings that are being written down, also those that nobody waits for any more. A recognition that doesn't stop
+    /// when it is told to keeps its place, so they can't pile up.
+    private var working = 0
     private var preparing: Set<String> = []
     /// Languages whose preparation failed, and the kind of error: a domain and a number, never a text. It is forgotten at the next try.
     private var failed: [String: String] = [:]
@@ -53,30 +56,93 @@ actor VoiceDesk {
     }
 
     func enter(_ person: UUID) throws {
-        guard !people.contains(person), people.count < Self.places else { throw HomeError.busy("Home is still writing down what was said before. Try again in a moment.") }
-        people.insert(person)
+        guard people.insert(person).inserted else { throw Self.busy }
     }
 
     func leave(_ person: UUID) { people.remove(person) }
 
+    private static var busy: HomeError { .busy("Home is still writing down what was said before. Try again in a moment.") }
+
+    /// The sound of a request. Someone whose connection stalls gets their place back.
+    nonisolated func sound(of request: Request) async throws -> ByteBuffer {
+        try await withThrowingTaskGroup(of: ByteBuffer.self) { group in
+            group.addTask {
+                var request = request
+                do { return try await request.collectBody(upTo: Self.byteLimit) } catch {
+                    throw HomeError.invalid("This is too long. Say it in parts of up to \(Self.longest / 60) minutes.")
+                }
+            }
+            group.addTask { [patience] in
+                try await Task.sleep(for: patience)
+                throw HomeError.busy("The recording took too long to arrive. Try again.")
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    /// Ends with the words, when the time is up, or when whoever asked is gone, even if the recognition itself goes on.
     func text(from samples: [Int16], in language: Locale) async throws -> String {
-        guard let reader, await reader.standing(in: language) == .ready else {
-            throw HomeError.busy("Speech isn’t ready on the home Mac. Press Dictate to see why.")
+        guard let reader else { throw Self.notReady }
+        guard working < Self.places else { throw Self.busy }
+        working += 1
+        let answer = Answer()
+        let work = Task {
+            let result: Result<String, any Error>
+            do {
+                guard await reader.standing(in: language) == .ready else { throw Self.notReady }
+                try Task.checkCancellation()
+                result = .success(try await reader.text(from: samples, in: language))
+            } catch { result = .failure(error) }
+            working -= 1
+            answer.give(result)
+        }
+        let limit = Task { [patience] in
+            try await Task.sleep(for: patience)
+            answer.give(.failure(HomeError.busy("The home Mac took too long to write this down. Try again, or say it in shorter parts.")))
+        }
+        defer {
+            work.cancel()
+            limit.cancel()
         }
         do {
-            let text = try await withThrowingTaskGroup(of: String?.self) { group in
-                group.addTask { try await reader.text(from: samples, in: language) }
-                group.addTask { [patience] in try await Task.sleep(for: patience); return nil }
-                defer { group.cancelAll() }
-                return try await group.next() ?? nil
-            }
-            guard let text else { throw HomeError.busy("The home Mac took too long to write this down. Try again, or say it in shorter parts.") }
+            let text = try await withTaskCancellationHandler { try await answer.value() } onCancel: { answer.give(.failure(CancellationError())) }
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch let error as HomeError {
             throw error
         } catch {
             // Apple's reasons are for programmers, and could one day quote what was said.
             throw HomeError.busy("The home Mac couldn’t write this down. Try again. If it happens again, check on the Mac that Dictation is on in System Settings, Keyboard.")
+        }
+    }
+
+    private static var notReady: HomeError { .busy("Speech isn’t ready on the home Mac. Press Dictate to see why.") }
+
+    /// The first of several possible endings. The others are ignored.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<String, any Error>?
+        private var waiting: CheckedContinuation<String, any Error>?
+
+        func give(_ ending: Result<String, any Error>) {
+            let waiting = lock.withLock { () -> CheckedContinuation<String, any Error>? in
+                guard result == nil else { return nil }
+                result = ending
+                defer { self.waiting = nil }
+                return self.waiting
+            }
+            waiting?.resume(with: ending)
+        }
+
+        /// Waited for once.
+        func value() async throws -> String {
+            try await withCheckedThrowingContinuation { continuation in
+                let result = lock.withLock {
+                    if self.result == nil { waiting = continuation }
+                    return self.result
+                }
+                if let result { continuation.resume(with: result) }
+            }
         }
     }
 }
@@ -130,10 +196,7 @@ extension HomeServer {
             let person = try self.account(request)
             try await self.voice.enter(person.id)
             do {
-                var request = request
-                guard let buffer = try? await request.collectBody(upTo: VoiceDesk.byteLimit) else {
-                    throw HomeError.invalid("This is too long. Say it in parts of up to \(VoiceDesk.longest / 60) minutes.")
-                }
+                let buffer = try await self.voice.sound(of: request)
                 // Access can change while the sound arrives.
                 _ = try self.account(request)
                 let language = try Self.language(request.uri.queryParameters.get("language"))
@@ -141,7 +204,10 @@ extension HomeServer {
                 guard bytes.count.isMultiple(of: 2) else { throw HomeError.invalid("The recording was cut off. Try again.") }
                 let samples = stride(from: 0, to: bytes.count, by: 2).map { Int16(bitPattern: UInt16(bytes[$0]) | UInt16(bytes[$0 + 1]) << 8) }
                 // Less than a quarter of a second is a slip of the finger.
-                let text = samples.count < VoiceDesk.rate / 4 ? "" : try await self.voice.text(from: samples, in: language)
+                let text = samples.count < VoiceDesk.rate / 4 ? "" : try await request.body.withCancellationOnInboundClose {
+                    // Nobody waits for the words of a page that is gone, and its person may already be speaking again.
+                    try await self.voice.text(from: samples, in: language)
+                }
                 _ = try self.account(request)
                 await self.voice.leave(person.id)
                 return try Self.json(Said(text: text))
