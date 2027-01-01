@@ -2,6 +2,8 @@
 
 **Milestone 4 preview · Separate Digest, Schedules and Activity verified.** Follow the [current plan](backlog.md) and [working agreement](../AGENTS.md). Personal-AI is reference only. The original Cloud handoff below is historical.
 
+- 1 January 2027 · The owner endorsed the [household assistant direction](household-assistant.md). See the [Home backlog](backlog.md#household-assistant) for the proposed repair demonstration and later work on `ask-your-files`. Planning only. No feature was enabled or tested. Model training remains a future research question.
+
 - 31 December 2026 · localGPT Home Stage, a second app for trying a new version beside the real Home, and version numbers in the app and page ([ADR 052](decisions.md)). No database version change. Checked on Linux with stand-ins and in Chromium. **Not run:** the owner's Mac.
 - 27 December 2026 · Children can have accounts with rules that parents change, and nothing else yet: no model, file or project ([rules](children.md), [ADR 040](decisions.md), [#49](https://github.com/rVerma638/localGPT/issues/49)), on a branch stacked on #40. Off in every app. No database version change. The pages come with #56. Checked on Linux with made-up people. **Not run:** the owner's Mac.
 - 26 December 2026 · A run of a scheduled question can be cancelled, and tried again by a person, who has to accept it when the provider may have the question already ([ADR 036](decisions.md), [#40](https://github.com/rVerma638/localGPT/issues/40)), on a branch stacked on #35. Still off in every build. home.v1.db moves to version 14, which earlier builds refuse to open. It needs buttons on the page. Checked on Linux with a stand-in provider. **Not run:** the owner's Mac.

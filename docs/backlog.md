@@ -27,6 +27,10 @@ localGPT Home is the one app developed from here on ([ADR 014](decisions.md)). I
 | 7 · Move from localGPT.app | An optional, explicit move of chats, files, facts, digests, schedules and settings. | Counts and contents match on a synthetic copy and the original is unchanged. Each moved schedule is active in only one app, also after an interrupted move. |
 | 8 · Agents and tools | Agents, configurable tools, skills and Bedrock, using C, F and G2 below. | Each tool acts only with the person's current permissions and limits. |
 
+### Household assistant
+
+The [household assistant design](household-assistant.md) gives Home a way to follow through for the family. Prove one repair request in Stage, then introduce individual briefings, recurring duties and limited specialist work. Use the existing people, projects, parent controls, voice, task and connector work. The first demonstration needs no live provider or external account. Keep all current release checks.
+
 ### Children and parental controls
 
 Home will support children under 13, so step 4 is firm. No child uses the app before it is done and reviewed. The controls, and who decided what, are in [children.md](children.md). Parents can change every one of them.
