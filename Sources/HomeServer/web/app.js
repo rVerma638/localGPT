@@ -37,6 +37,7 @@ const session = {
   end() {
     session.ended++;
     opening++;
+    hush();
     state.reply?.abort();
     localStorage.removeItem("session");
     kept.clear();
@@ -726,6 +727,7 @@ async function leaveProjects(gone, own) {
   let turn = opening;
   if (inView) {
     turn = ++opening;
+    hush();
     state.reply?.abort();
     Object.assign(state, { reply: null, chat: null });
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
@@ -1061,6 +1063,9 @@ async function sendOnce(question) {
 /// `demo` is the offline demo, when someone chose it for this new chat. It lasts for that chat only, and never in a project.
 async function openChat(id, message, project = state.project, demo) {
   let turn = ++opening;
+  // A spoken question that started this chat goes on in it.
+  if (!id || conversation?.goingTo !== id) hush(); else conversation.goingTo = null;
+  const talking = conversation;
   state.reply?.abort();
   state.reply = null;
   reopen = null;
@@ -1076,6 +1081,7 @@ async function openChat(id, message, project = state.project, demo) {
       if (within && !projectName(within)) await readProjects();
       if (within && !projectName(within)) throw new Error("This chat isn’t available any more.");
     } catch (error) {
+      if (turn === opening) hush();
       if (turn === opening && state.account) show("Chat unavailable", null, null, h("div", { className: "scroll" }, trouble(error, () => openChat(id),
         h("button", { type: "button", onclick: () => openChat(null) }, "New chat"))));
       if (error.status === 404) readProjects().catch(() => {});
@@ -1087,6 +1093,7 @@ async function openChat(id, message, project = state.project, demo) {
     const known = () => state.projects.some((other) => other.id === project);
     const models = await api("GET", "/models" + (known() ? "?project=" + project : "")).catch(() => null);
     if (!known()) project = null;
+    await rules; // The page isn't there before them either.
     if (starting === turn) starting = 0;
     // A page that stays in view keeps the models its picker was made from.
     if (models && (turn === opening || !state.models.length)) takeModels(models);
@@ -1117,6 +1124,9 @@ async function openChat(id, message, project = state.project, demo) {
     },
   });
   const fit = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + 2 + "px"; };
+  // Turning a phone changes how many lines the text takes.
+  let width = 0;
+  new ResizeObserver(() => { if (input.clientWidth !== width) { width = input.clientWidth; requestAnimationFrame(fit); } }).observe(input);
   const picker = h("select", { "aria-label": "Model" }, state.models.map((model, index) =>
     h("option", { value: index }, modelName(model) + " · " + model.provider + (standing(model).picker ?? ""))));
   const details = () => { const model = state.models[picker.value]; picker.title = model ? "Model ID: " + model.model : ""; };
@@ -1148,6 +1158,7 @@ async function openChat(id, message, project = state.project, demo) {
   const update = () => {
     button.textContent = state.reply ? "Stop" : "Send";
     button.disabled = !state.reply && !ready();
+    if (talk?.talk) talk.talk.disabled = Boolean(state.reply) || !(state.chat || demo || picker.value !== "");
   };
 
   const model = () => state.chat && h("span", { title: "Model ID: " + state.chat.model }, [projectName(state.chat.project), chatModelName(state.chat), state.chat.providerName].filter(Boolean).join(" · "));
@@ -1216,6 +1227,8 @@ async function openChat(id, message, project = state.project, demo) {
   const about = demo || saved?.chat.demo || isChild() ? null : filePicker(turn, project, saved, problem);
   drawFiles = () => { about?.draw(); update(); };
   const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
+  const seat = { turn, place: h("div", { className: "talking" }), send: (text) => send(text) };
+  const talk = listener(turn, input, () => { setDraft(draft, input.value); fit(); update(); }, seat);
   const closed = (...content) => h("div", { className: "compose" }, h("div", { className: "column" }, problem, h("p", { className: "quiet" }, ...content)));
   let compose, limits = null;
   if (saved?.chat.archived) {
@@ -1232,8 +1245,8 @@ async function openChat(id, message, project = state.project, demo) {
       if (now === opening) openChat(null);
     };
   } else {
-    const box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, input,
-      about?.names, about?.panel, templates.panel,
+    const box = seat.box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, seat.place, h("div", { className: "words" }, input, talk?.button, talk?.talk),
+      about?.names, about?.panel, templates.panel, talk?.panel,
       h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker, about?.button, onMac && !isChild() && templates.button), button));
     // The box goes away while a child can't ask, so what went wrong stays outside it.
     if (isChild()) limits = childLimits(id, own, box, problem, (item) => send(item.question, item.id));
@@ -1248,7 +1261,7 @@ async function openChat(id, message, project = state.project, demo) {
   const send = async (earlier, allowed) => {
     const text = earlier ?? input.value.trim();
     if (state.reply) return;
-    if (text && about?.adding()) { fail(new Error("A file is still being added. Send your question when it’s there.")); return; }
+    if (text && about?.adding()) { fail(new Error("A file is still being added. Send your question when it’s there.")); conversation?.failed(problem.textContent); return; }
     if (!(earlier || ready())) return;
     problem.hidden = true;
     // A question asked here while another new chat is opening keeps this one in view.
@@ -1277,7 +1290,7 @@ async function openChat(id, message, project = state.project, demo) {
       about?.sent(files);
       state.chats = [chat, ...state.chats.filter((other) => other.id !== chat.id)];
       if (turn !== opening) { drawList(openNow()); return; }
-      if (!state.chat) { openChat(chat.id); return; }
+      if (!state.chat) { if (conversation) conversation.goingTo = chat.id; openChat(chat.id); return; }
       drawList(chat.id);
       fit();
       clearRetry();
@@ -1297,6 +1310,7 @@ async function openChat(id, message, project = state.project, demo) {
       fail(error);
       update();
       limits?.look();
+      conversation?.failed(error.message);
     } finally { input.readOnly = false; }
   };
 
@@ -1368,6 +1382,7 @@ async function openChat(id, message, project = state.project, demo) {
     state.reply = null;
     update();
     limits?.look();
+    conversation?.answered({ state: ending.state, text, note: ending.note });
   };
 
   const next = (...content) => column.append(h("div", { className: "next", "data-retry": "" }, ...content));
@@ -1440,6 +1455,13 @@ async function openChat(id, message, project = state.project, demo) {
   }
   fit();
   update();
+  if (talking && talking === conversation) {
+    const last = saved.messages.at(-1);
+    if (!seat.box) { hush(); return; }
+    talking.sit(seat);
+    if (last.state !== "pending") talking.answered(last);
+    return;
+  }
   if (matchMedia("(hover: hover)").matches) input.focus();
   // A chat that can't be continued has no message box, and a phone would open its keyboard for one.
   if (document.activeElement === document.body) main.querySelector("h1").focus({ preventScroll: true });
@@ -1462,8 +1484,387 @@ function bubble(message) {
   if (fromHome) holder.append(fromHome);
   if (message.usage) holder.append(h("div", { className: "note used", title: "Tokens are the pieces of words that providers count and charge for." },
     `${message.usage.input.toLocaleString()} tokens read · ${message.usage.output.toLocaleString()} written`));
-  if (message.text && !waiting) holder.append(copyButton("Copy reply", message.text));
+  if (message.text && !waiting) holder.append(...[copyButton("Copy reply", message.text), readButton(message.text)].filter(Boolean));
   return holder;
+}
+
+// Voice
+
+/// Ends what is being recorded or read aloud here. There is never more than one of them.
+let hush = () => {};
+
+/// The language of this browser, for what is said and for the voice.
+const language = () => navigator.language || "en-US";
+
+/// The words of an answer as someone would read them out: without marks, web addresses and code.
+function toSay(text) {
+  const page = h("div", {}, markdown(text.replace(/\s*\[S\d+\]/g, "")));
+  for (const code of page.querySelectorAll(".code")) code.replaceWith(h("p", {}, "There is code here, which is on the screen."));
+  for (const cell of page.querySelectorAll(":is(th, td) + :is(th, td)")) cell.prepend(", ");
+  for (const block of page.querySelectorAll("p, li, h3, h4, tr, br")) { block.before("\n"); block.after("\n"); }
+  // One sentence at a time, because browsers cut off long texts.
+  return page.textContent.replace(/https?:\/\/\S+/g, "a web address").split("\n").flatMap((line) => line.split(/(?<=[.!?…。！？।])\s+/))
+    .map((part) => part.trim()).filter((part) => /[\p{L}\p{N}]/u.test(part));
+}
+
+/// A voice of this device itself. Some browsers also have voices that send the text to their maker, and those are left out.
+async function ownVoice() {
+  const all = () => speechSynthesis.getVoices();
+  // The first time, a browser may still be collecting them.
+  for (let wait = 0; !all().length && wait < 10; wait++) await new Promise((done) => setTimeout(done, 100));
+  const own = all().filter((voice) => voice.localService), wanted = language().toLowerCase();
+  const name = (voice) => voice.lang.replace("_", "-").toLowerCase();
+  const exact = own.filter((voice) => name(voice) === wanted), near = own.filter((voice) => name(voice).split("-")[0] === wanted.split("-")[0]);
+  const fits = exact.length ? exact : near;
+  // A Mac also lists joke voices, so the first one isn't good enough.
+  return fits.find((voice) => /premium|enhanced/i.test(voice.name)) ?? fits.find((voice) => voice.default)
+    ?? fits.find((voice) => /^(Samantha|Daniel|Karen|Moira|Rishi|Tessa)/.test(voice.name)) ?? fits[0];
+}
+
+/// Reads a text aloud on this device, and returns what stops it. `ended` is called once, with an error if it didn't work.
+function readAloud(text, ended) {
+  let over = false;
+  const finish = (error) => {
+    if (over) return;
+    over = true;
+    speechSynthesis.cancel();
+    ended(error);
+  };
+  const parts = toSay(text);
+  ownVoice().then((voice) => {
+    if (over) return;
+    if (!voice) throw new Error("This device has no voice for your language");
+    const next = () => {
+      if (over) return;
+      if (!parts.length) { finish(); return; }
+      const part = new SpeechSynthesisUtterance(parts.shift());
+      part.voice = voice;
+      part.lang = voice.lang;
+      part.onend = next;
+      part.onerror = () => finish(new Error("Couldn’t read this aloud"));
+      speechSynthesis.speak(part);
+    };
+    next();
+  }).catch(finish);
+  return () => finish();
+}
+
+function readButton(text) {
+  if (!("speechSynthesis" in window)) return null;
+  const label = "Read aloud";
+  const button = h("button", { type: "button", className: "plain copy", onclick: () => {
+    if (button.textContent === "Stop reading") { hush(); return; }
+    hush();
+    hush = readAloud(text, (error) => {
+      hush = () => {};
+      button.textContent = error?.message ?? label;
+      if (error) { say(error.message); setTimeout(() => { if (button.textContent === error.message) button.textContent = label; }, 4000); }
+    });
+    button.textContent = "Stop reading";
+  } }, label);
+  return button;
+}
+// It goes on after the page is gone in some browsers.
+addEventListener("pagehide", () => hush());
+
+/// The sound of a recording, as the server reads it: one channel of 16-bit numbers, 16,000 a second.
+async function toSamples(recording) {
+  const sound = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await recording.arrayBuffer());
+  const channels = Array.from({ length: sound.numberOfChannels }, (_, index) => sound.getChannelData(index));
+  return Int16Array.from(channels[0], (_, at) => Math.max(-1, Math.min(1, channels.reduce((sum, channel) => sum + channel[at], 0) / channels.length)) * 32767);
+}
+
+/// What a press of Talk or Dictate allows: recordings go to the home Mac until `end`, and only in the session of that press.
+/// Another tab can change the saved session without this one noticing, so what would be sent is compared too.
+function permit() {
+  const same = session.same(), headers = session.headers(), ending = new AbortController();
+  return {
+    headers, signal: ending.signal, end: () => ending.abort(),
+    /// Throws once the recording may not be used any more.
+    check() {
+      ending.signal.throwIfAborted();
+      same();
+      if (JSON.stringify(session.headers()) !== JSON.stringify(headers)) throw new Error("You were signed out before this finished.");
+    },
+  };
+}
+
+/// Sends a recording to the home Mac, which writes it down. The browser's own recognition isn't used, because it can send
+/// the sound to the browser's maker.
+async function writeDown(recording, allowed) {
+  allowed.check();
+  const body = await toSamples(recording).catch(() => { throw new Error("This browser couldn’t prepare the recording. Try again."); });
+  // Preparing it takes a moment, and someone can have ended it meanwhile.
+  allowed.check();
+  const response = await fetch("/api/voice/text?language=" + encodeURIComponent(language()), { method: "POST", body, signal: allowed.signal,
+    headers: { ...allowed.headers, "Content-Type": "application/octet-stream" } }).catch(() => { throw new Error(silent); });
+  const data = await response.json().catch(() => null);
+  allowed.check();
+  if (response.status === 401 && state.account) signedOut();
+  if (!response.ok) throw new Error(data?.error ?? "The home Mac couldn’t write this down. Try again.");
+  return data.text;
+}
+
+/// Records an open microphone until it is stopped, which gives the recording.
+function record(stream) {
+  const recorder = new MediaRecorder(stream), parts = [];
+  recorder.ondataavailable = (event) => parts.push(event.data);
+  const stopped = new Promise((done) => { recorder.onstop = () => done(new Blob(parts, { type: recorder.mimeType })); });
+  recorder.start();
+  // It stops by itself when the microphone is turned off.
+  return () => { if (recorder.state !== "inactive") recorder.stop(); return stopped; };
+}
+
+const microphoneTroubles = {
+  NotAllowedError: "This browser may not use the microphone. Allow it for this page in the browser’s settings, and for the browser in the device’s privacy settings.",
+  NotFoundError: "No microphone was found on this device.",
+  NotReadableError: "The microphone is in use by another app.",
+};
+
+/// The button that turns speech into text in the message box. Nothing is sent to an AI until the person sends it.
+/// Null where a browser allows no microphone, which includes every page of another device without an encrypted connection.
+function listener(turn, input, changed, seat) {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) return null;
+  const panel = h("div", { className: "picker", hidden: true });
+  const button = h("button", { type: "button", title: "Say your message", onclick: () => finish ? finish() : listen() }, "Dictate");
+  let finish = null;
+  const show = (...content) => { panel.hidden = !content.length; panel.replaceChildren(...content); };
+  const trouble = (text) => show(h("p", { className: "bad", role: "alert" }, text));
+
+  const listen = async () => {
+    hush();
+    const allowed = permit();
+    let over = false, stream, timer;
+    const release = () => {
+      clearInterval(timer);
+      for (const track of stream?.getTracks() ?? []) track.stop();
+    };
+    const end = () => {
+      if (over) return;
+      over = true;
+      allowed.end();
+      release();
+      hush = () => {};
+      finish = null;
+      button.textContent = "Dictate";
+      button.classList.remove("main");
+      button.disabled = false;
+      show();
+    };
+    // Whatever else starts, or another page, ends this without a trace.
+    hush = end;
+    button.disabled = true;
+    try {
+      const { standing, problem, seconds: longest } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
+      if (over) return;
+      if (standing !== "ready") { end(); getReady(standing, problem); return; }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (over) { release(); return; }
+      const stop = record(stream), time = h("span", { "aria-hidden": "true" }, "0:00"), started = Date.now();
+      const done = new Promise((resolve) => { finish = resolve; });
+      timer = setInterval(() => {
+        const seconds = Math.floor((Date.now() - started) / 1000);
+        time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        if (seconds >= longest) finish?.();
+      }, 250);
+      button.textContent = "Done";
+      button.classList.add("main");
+      button.disabled = false;
+      show(h("div", { className: "row" }, h("p", {}, h("span", { role: "status" }, "Listening… "), time),
+        h("button", { type: "button", className: "plain", onclick: () => { end(); button.focus(); } }, "Cancel")));
+      await done;
+      finish = null;
+      button.disabled = true;
+      const recording = await stop();
+      release();
+      if (over) return;
+      show(h("p", { className: "quiet", role: "status" }, "Writing it down…"));
+      const text = await writeDown(recording, allowed);
+      if (over || turn !== opening) return;
+      end();
+      if (!text) { trouble("Home didn’t hear any words. Try again, closer to the microphone."); button.focus(); return; }
+      input.value = [input.value.trimEnd(), text].filter(Boolean).join(" ");
+      changed();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      say("Your words are in the message box. Send them when they’re right.");
+    } catch (error) {
+      if (over) return;
+      end();
+      trouble(microphoneTroubles[error.name] ?? error.message);
+      button.focus();
+    }
+  };
+
+  /// Speech has to be made ready once on the Mac, by an admin there.
+  const getReady = (standing, reason, name = "Dictate", back = button) => {
+    if (turn !== opening) return;
+    if (standing === "unsupported") { trouble("The home Mac can’t write down speech in this browser’s language. On the Mac, check that Dictation is on for it in System Settings, Keyboard."); return; }
+    if (standing === "refused") { trouble(`macOS doesn’t let Home write down speech. On the Mac, open System Settings, Privacy & Security, Speech Recognition, and allow ${homeName}.`); return; }
+    if (standing === "preparing") {
+      show(h("p", { role: "status" }, "The Mac is getting ready to listen. This can take a few minutes."));
+      setTimeout(async () => {
+        if (turn !== opening || panel.hidden || !panel.querySelector("[role=status]")) return;
+        const now = await api("GET", "/voice?language=" + encodeURIComponent(language())).catch(() => ({ standing: "preparing" }));
+        if (turn !== opening || panel.hidden) return;
+        if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
+      }, 2000);
+      return;
+    }
+    if (!managesHome() || !onMac) { trouble(`Speech isn’t set up yet. ${managesHome() ? "Press" : "Ask an admin to press"} ${name} once on the Mac where Home runs.`); return; }
+    const problem = h("p", { className: "bad", role: "alert", hidden: !reason }, `That didn’t work. Check the Mac’s internet connection and try again. (${reason})`);
+    const go = h("button", { type: "button", className: "main", onclick: () => run(go, problem, async () => {
+      const now = await api("POST", "/admin/voice", { language: language() });
+      if (now.standing === "ready") show(h("p", { role: "status" }, `Ready. Press ${name} and say your message.`)); else getReady(now.standing, now.problem, name, back);
+    }) }, "Get it ready");
+    show(h("p", {}, "The Mac has to get ready to listen first. It may download Apple’s speech model for your language, or ask for your permission. After that it works without the internet, and the sound never leaves this Mac."), problem,
+      h("div", { className: "row" }, go, h("button", { type: "button", onclick: () => { show(); back.focus(); } }, "Not now")));
+    go.focus();
+  };
+
+  const talk = "speechSynthesis" in window && h("button", { type: "button", title: "Talk without typing", onclick: async () => {
+    hush();
+    // Some browsers read aloud later only if a press started it once.
+    speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+    // The same goes for measuring how loud someone is, and waiting for it could take forever.
+    const sound = new AudioContext();
+    sound.resume().catch(() => {});
+    let left = false;
+    hush = () => { left = true; };
+    talk.disabled = true;
+    try {
+      const { standing, problem } = await api("GET", "/voice?language=" + encodeURIComponent(language()));
+      if (left) { sound.close(); return; }
+      hush = () => {};
+      show();
+      if (standing === "ready") converse(seat, sound); else { sound.close(); getReady(standing, problem, "Talk", talk); }
+    } catch (error) {
+      sound.close();
+      if (!left) trouble(error.message);
+    } finally { talk.disabled = false; }
+  } }, "Talk");
+  return { panel, button, talk };
+}
+
+/// The spoken conversation that is going on, if there is one: Home listens, sends what was said, reads the answer aloud
+/// and listens again. It stays when its first question turns a new chat into a saved one, and ends with any other page.
+let conversation = null;
+
+/// `seat` is the message box it takes the place of: `turn`, `box`, `place` for what is shown, and `send`.
+function converse(seat, sound) {
+  let over = false, stream = null, stopReading = null, timer = null, step = 0, unheard = 0;
+  const meter = sound.createAnalyser(), allowed = permit();
+  const release = () => {
+    clearInterval(timer);
+    stopReading?.();
+    stopReading = null;
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    stream = null;
+  };
+  const end = () => {
+    if (over) return;
+    over = true;
+    allowed.end();
+    conversation = null;
+    hush = () => {};
+    release();
+    sound.close();
+    seat.box.classList.remove("hands");
+    seat.place.replaceChildren();
+  };
+  hush = end;
+
+  /// Shows where the conversation is. Whatever was waited for before counts no longer, which the returned function tells.
+  const show = (words, action, act) => {
+    const now = ++step, held = seat.place.contains(document.activeElement) || document.activeElement === document.body || !seat.box.classList.contains("hands");
+    seat.box.classList.add("hands");
+    const go = action && h("button", { type: "button", className: "main", onclick: act }, action);
+    const leave = h("button", { type: "button", onclick: () => { end(); if (matchMedia("(hover: hover)").matches) seat.box.querySelector("textarea").focus(); } }, "End");
+    seat.place.replaceChildren(h("p", { role: "status" }, words), h("div", { className: "row" }, go, leave));
+    if (held) (go || leave).focus({ preventScroll: true });
+    return () => !over && now === step;
+  };
+  const pause = (words) => { release(); show(words, "Speak again", listen); };
+
+  const read = (text, next) => {
+    // The microphone is off, or Home would answer itself.
+    const here = show("Answering…", "Stop and speak", () => stopReading?.());
+    const stop = readAloud(text, (error) => {
+      stopReading = null;
+      if (!here()) return;
+      if (error) pause(error.message + "."); else next();
+    });
+    stopReading = stop;
+  };
+
+  async function listen() {
+    // A child's time can end meanwhile, and the message box goes away then.
+    if (seat.box.hidden) { end(); return; }
+    try {
+      const starting = show("One moment…");
+      if (!stream) {
+        const found = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!starting()) { for (const track of found.getTracks()) track.stop(); return; }
+        stream = found;
+        sound.createMediaStreamSource(stream).connect(meter);
+      }
+      for (const track of stream.getTracks()) track.enabled = true;
+      const stop = record(stream);
+      let finish;
+      const spoke = new Promise((done) => { finish = done; });
+      const listening = show("Listening…", "I’m done", () => finish(true));
+      watch(finish);
+      const heard = await spoke;
+      clearInterval(timer);
+      if (!listening()) return;
+      if (!heard) { pause("I didn’t hear anything."); return; }
+      const writing = show("Writing it down…"), recording = await stop();
+      // Off while Home works, though the browser may go on showing the microphone.
+      for (const track of stream?.getTracks() ?? []) track.enabled = false;
+      const text = await writeDown(recording, allowed);
+      if (!writing()) return;
+      if (!text) {
+        if (++unheard < 3) listen(); else { unheard = 0; pause("I didn’t hear any words."); }
+        return;
+      }
+      unheard = 0;
+      show("Thinking…");
+      await seat.send(text);
+    } catch (error) { if (!over) pause(microphoneTroubles[error.name] ?? error.message); }
+  }
+
+  /// Calls `finish` with true once someone has spoken and then been quiet for a while, or with false if nobody speaks.
+  const watch = (finish) => {
+    const levels = new Float32Array(meter.fftSize), started = Date.now();
+    let last = started, background = 0.015, loud = 0, quiet = 0;
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (seat.box.hidden) { end(); return; }
+      const now = Date.now(), passed = now - last;
+      last = now;
+      meter.getFloatTimeDomainData(levels);
+      const level = Math.sqrt(levels.reduce((sum, value) => sum + value * value, 0) / levels.length);
+      // Follows the quietest sound, and rises only slowly, so a long sentence doesn't become the background.
+      background = Math.min(0.015, level, background * 1.002);
+      if (level > Math.max(0.01, background * 3)) { loud += passed; quiet = 0; } else quiet += passed;
+      if (loud >= 250 && quiet >= 1600 || now - started >= 120000) finish(loud >= 250); else if (loud < 250 && now - started >= 20000) finish(false);
+    }, 50);
+  };
+
+  conversation = {
+    /// The chat whose page takes this conversation over when it opens.
+    goingTo: null,
+    sit(next) {
+      seat = next;
+      show("Thinking…");
+    },
+    answered({ state: how, text, note }) {
+      if (["done", "held"].includes(how) && text) read(text, listen); else this.failed(note || "The answer didn’t arrive.");
+    },
+    /// Said too, for someone who doesn't read.
+    failed(words) { read(words, () => pause(words)); },
+  };
+  listen();
 }
 
 // A child's account
@@ -3174,6 +3575,7 @@ const sureButton = (label, question, problem, action, done) => askTwice(label, q
 /// Leaves the chat and shows a page once its content has loaded.
 async function openPage(id, title, load) {
   const turn = ++opening;
+  hush();
   state.reply?.abort();
   state.reply = null;
   state.chat = null;

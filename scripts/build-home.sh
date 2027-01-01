@@ -47,6 +47,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>HomeVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSSpeechRecognitionUsageDescription</key><string>Home writes down what you say to it in the browser. This Mac does it, and nothing is sent to Apple.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST

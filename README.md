@@ -96,6 +96,14 @@ To make a release: put its number in `VERSION`, merge, wait for both Mac checks 
 
 On the first day, make a backup code and a recovery code, print both, and download a backup.
 
+### Voice
+
+- **Talk** starts a conversation without typing. Home listens until you stop speaking, sends what you said, reads the answer aloud and listens again. Press **Stop and speak** to interrupt an answer, and **End** to stop. What you say is sent without a check, so it isn't for words that have to be exact.
+- **Dictate** writes what you say into the message box. Press **Done**, check the words and send them. On a phone the keyboard's own microphone does this.
+- **Read aloud** under an answer reads it with a voice of your device. For a better one on a Mac, download a Premium or Enhanced voice in System Settings, Accessibility.
+
+The first time, an admin has to press one of them on the Mac where Home runs and choose **Get it ready**. After that the Mac writes down everyone's words itself. The sound is never saved or sent to an AI provider. The words are sent as if you had typed them.
+
 ### People
 
 - **Invite.** In **People**, enter a name and choose **Create invitation**. Send the link privately. It works once, for 3 days, in a browser on this Mac. The person chooses their own password.
