@@ -52,6 +52,35 @@ async function listening(person, time) {
 }
 /// By the sound's own clock, which a busy Mac starts late.
 const spoken = (person) => person.page.waitForFunction(() => window.sound.currentTime > window.spoken);
+/// Says a sentence. Talk notices by itself when it ends.
+async function say(person, way) {
+  await person.button(way).click();
+  await listening(person);
+  await spoken(person);
+  if (way === "Dictate") await person.button("Done").click();
+}
+/// Holds every recording just before it is sent, until `release`.
+const hold = (person) => person.page.evaluate(() => {
+  const decode = OfflineAudioContext.prototype.decodeAudioData;
+  window.decoding = window.decoded = 0;
+  OfflineAudioContext.prototype.decodeAudioData = async function (data) {
+    window.decoding++;
+    await new Promise((go) => { window.letGo = go; });
+    try { return await decode.call(this, data); } catch (error) { window.undecoded = String(error); throw error; } finally { window.decoded++; }
+  };
+});
+const held = (person, count) => person.page.waitForFunction((count) => window.decoding === count, count);
+async function release(person) {
+  await person.page.evaluate(() => window.letGo());
+  await person.page.waitForFunction(() => window.decoded === window.decoding);
+  await person.page.waitForTimeout(300);
+  assert.equal(await person.page.evaluate(() => window.undecoded), undefined);
+}
+const uploads = (person) => {
+  const sent = [];
+  person.page.on("request", (request) => { if (request.url().includes("/voice/text")) sent.push(request); });
+  return sent;
+};
 const free = (person) => person.page.evaluate(() => window.tracks.every((track) => track.readyState === "ended"));
 
 workflow("Speech becomes text to check before it is sent", async (home) => {
@@ -222,4 +251,89 @@ workflow("Talking fits a small phone", async (home) => {
     const box = await owner.button(name).boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.height >= 44, `${name} is cut off`);
   }
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("A recording that is still being prepared isn’t sent once it has ended", async (home) => {
+  const owner = await furnish(home), sent = uploads(owner);
+  await hold(owner);
+  const ways = [
+    ["Talk", () => owner.button("End").click()],
+    ["Talk", () => owner.goTo("Your account")],
+    ["Dictate", () => owner.button("New chat").click()],
+    ["Dictate", () => owner.goTo("Your account")],
+  ];
+  for (const [index, [way, leave]] of ways.entries()) {
+    await owner.goTo("New chat");
+    await owner.message.fill("Hello.");
+    await say(owner, way);
+    await held(owner, index + 1);
+    await leave();
+    await release(owner);
+    await owner.goTo("New chat");
+    assert.equal(await owner.message.inputValue(), "Hello.", "the draft stays as it was");
+    assert.equal(await free(owner), true);
+    assert.equal(sent.length, 0, way);
+  }
+  assert.equal(home.provider.requests.length, 0);
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("A recording never goes out in another person’s session", async (home) => {
+  const owner = await furnish(home), kim = await home.member(owner), sent = uploads(owner), { page } = owner;
+  await hold(owner);
+  let count = 0;
+  for (const way of ["Talk", "Dictate"]) {
+    await owner.goTo("New chat");
+    await say(owner, way);
+    await held(owner, ++count);
+    await owner.button("Sign out Sam").click();
+    await owner.signInPage.waitFor();
+    await page.getByLabel("Name", { exact: true }).fill(kim.name);
+    await page.getByLabel("Password", { exact: true }).fill(kim.password);
+    await owner.button("Sign in").click();
+    await owner.button("Sign out " + kim.name).waitFor();
+    await owner.message.waitFor();
+    await release(owner);
+    assert.equal(await owner.message.inputValue(), "");
+    await owner.button("Sign out " + kim.name).click();
+    await owner.signInPage.waitFor();
+    await owner.signIn();
+    await owner.message.waitFor();
+  }
+  // Another tab changes the session, and this one doesn't know yet.
+  const other = await kim.page.evaluate(() => localStorage.getItem("session")), own = await page.evaluate(() => localStorage.getItem("session"));
+  for (const way of ["Talk", "Dictate"]) {
+    await owner.goTo("New chat");
+    await say(owner, way);
+    await held(owner, ++count);
+    await page.evaluate((other) => localStorage.setItem("session", other), other);
+    await release(owner);
+    await page.getByRole("main").getByText("You were signed out before this finished.").waitFor();
+    await page.evaluate((own) => localStorage.setItem("session", own), own);
+    await owner.goTo("New chat");
+    assert.equal(await owner.message.inputValue(), "");
+  }
+  assert.equal(sent.length, 0);
+  assert.equal(home.provider.requests.length, 0);
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("End also stops a recording that is on its way", async (home) => {
+  const owner = await furnish(home), { page } = owner;
+  // A request that the page itself gives up. The home Mac never gets to answer.
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (address, options) => !String(address).includes("/voice/text") ? real(address, options) : new Promise((_, fail) => {
+      window.sending = "on its way";
+      options.signal?.addEventListener("abort", () => { window.sending = "stopped"; fail(options.signal.reason); });
+    });
+  });
+  for (const [way, leave] of [["Talk", () => owner.button("End").click()], ["Dictate", () => owner.goTo("Your account")]]) {
+    await owner.goTo("New chat");
+    await say(owner, way);
+    await page.waitForFunction(() => window.sending === "on its way");
+    await leave();
+    assert.equal(await page.evaluate(() => window.sending), "stopped", way);
+  }
+  await owner.goTo("New chat");
+  assert.equal(await owner.message.inputValue(), "");
+  assert.equal(home.provider.requests.length, 0);
 }, { env: { HOME_TEST_SPEECH: WORDS } });

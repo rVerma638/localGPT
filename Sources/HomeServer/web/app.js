@@ -1574,14 +1574,32 @@ async function toSamples(recording) {
   return Int16Array.from(channels[0], (_, at) => Math.max(-1, Math.min(1, channels.reduce((sum, channel) => sum + channel[at], 0) / channels.length)) * 32767);
 }
 
+/// What a press of Talk or Dictate allows: recordings go to the home Mac until `end`, and only in the session of that press.
+/// Another tab can change the saved session without this one noticing, so what would be sent is compared too.
+function permit() {
+  const same = session.same(), headers = session.headers(), ending = new AbortController();
+  return {
+    headers, signal: ending.signal, end: () => ending.abort(),
+    /// Throws once the recording may not be used any more.
+    check() {
+      ending.signal.throwIfAborted();
+      same();
+      if (JSON.stringify(session.headers()) !== JSON.stringify(headers)) throw new Error("You were signed out before this finished.");
+    },
+  };
+}
+
 /// Sends a recording to the home Mac, which writes it down. The browser's own recognition isn't used, because it can send
 /// the sound to the browser's maker.
-async function writeDown(recording) {
-  const same = session.same(), body = await toSamples(recording).catch(() => { throw new Error("This browser couldn’t prepare the recording. Try again."); });
-  const response = await fetch("/api/voice/text?language=" + encodeURIComponent(language()), { method: "POST", body,
-    headers: { ...session.headers(), "Content-Type": "application/octet-stream" } }).catch(() => { throw new Error(silent); });
+async function writeDown(recording, allowed) {
+  allowed.check();
+  const body = await toSamples(recording).catch(() => { throw new Error("This browser couldn’t prepare the recording. Try again."); });
+  // Preparing it takes a moment, and someone can have ended it meanwhile.
+  allowed.check();
+  const response = await fetch("/api/voice/text?language=" + encodeURIComponent(language()), { method: "POST", body, signal: allowed.signal,
+    headers: { ...allowed.headers, "Content-Type": "application/octet-stream" } }).catch(() => { throw new Error(silent); });
   const data = await response.json().catch(() => null);
-  same();
+  allowed.check();
   if (response.status === 401 && state.account) signedOut();
   if (!response.ok) throw new Error(data?.error ?? "The home Mac couldn’t write this down. Try again.");
   return data.text;
@@ -1615,6 +1633,7 @@ function listener(turn, input, changed, seat) {
 
   const listen = async () => {
     hush();
+    const allowed = permit();
     let over = false, stream, timer;
     const release = () => {
       clearInterval(timer);
@@ -1623,6 +1642,7 @@ function listener(turn, input, changed, seat) {
     const end = () => {
       if (over) return;
       over = true;
+      allowed.end();
       release();
       hush = () => {};
       finish = null;
@@ -1659,7 +1679,7 @@ function listener(turn, input, changed, seat) {
       release();
       if (over) return;
       show(h("p", { className: "quiet", role: "status" }, "Writing it down…"));
-      const text = await writeDown(recording);
+      const text = await writeDown(recording, allowed);
       if (over || turn !== opening) return;
       end();
       if (!text) { trouble("Home didn’t hear any words. Try again, closer to the microphone."); button.focus(); return; }
@@ -1733,7 +1753,7 @@ let conversation = null;
 /// `seat` is the message box it takes the place of: `turn`, `box`, `place` for what is shown, and `send`.
 function converse(seat, sound) {
   let over = false, stream = null, stopReading = null, timer = null, step = 0, unheard = 0;
-  const meter = sound.createAnalyser();
+  const meter = sound.createAnalyser(), allowed = permit();
   const release = () => {
     clearInterval(timer);
     stopReading?.();
@@ -1744,6 +1764,7 @@ function converse(seat, sound) {
   const end = () => {
     if (over) return;
     over = true;
+    allowed.end();
     conversation = null;
     hush = () => {};
     release();
@@ -1800,7 +1821,7 @@ function converse(seat, sound) {
       const writing = show("Writing it down…"), recording = await stop();
       // Off while Home works, though the browser may go on showing the microphone.
       for (const track of stream?.getTracks() ?? []) track.enabled = false;
-      const text = await writeDown(recording);
+      const text = await writeDown(recording, allowed);
       if (!writing()) return;
       if (!text) {
         if (++unheard < 3) listen(); else { unheard = 0; pause("I didn’t hear any words."); }
