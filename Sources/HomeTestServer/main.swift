@@ -42,7 +42,8 @@ if ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1" { features.i
 // Synthetic and public. It protects nothing.
 let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port, desktop: desktop,
                                        features: features,
-                                       edition: HomeEdition(bundle: ProcessInfo.processInfo.environment["HOME_TEST_STAGE"] == "1" ? HomeEdition.stageBundle : nil, version: "1.2.3"))
+                                       edition: HomeEdition(bundle: ProcessInfo.processInfo.environment["HOME_TEST_STAGE"] == "1" ? HomeEdition.stageBundle : nil, version: "1.2.3"),
+                                       secrets: MadeUpSecrets())
 let entrance = try server.entrance().absoluteString
 try await server.run {
     print("ready " + entrance)

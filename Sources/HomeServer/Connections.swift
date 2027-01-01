@@ -1,0 +1,299 @@
+import ChatCore
+import CryptoKit
+import Foundation
+
+/// Which connectors the owner turned on, and each person's own links to them.
+///
+/// It has a file of its own. Backups leave that out, so a restored home starts with every connector off and nobody linked.
+/// The file holds no token, only the random reference under which `ConnectionSecrets` keeps it.
+final class Connections: @unchecked Sendable {
+    static let file = "connections.v1.db"
+
+    struct View: Encodable, Equatable {
+        let id: String
+        let name: String
+        let enabled: Bool
+        /// The rest is about the person who asks, never about someone else.
+        let linked: Bool
+        let accountLabel: String?
+        let scopes: [String]
+        let online: Bool
+
+        /// Writes a missing label as null, as the contract says.
+        func encode(to encoder: Encoder) throws {
+            var box = encoder.container(keyedBy: CodingKeys.self)
+            try box.encode(id, forKey: .id)
+            try box.encode(name, forKey: .name)
+            try box.encode(enabled, forKey: .enabled)
+            try box.encode(linked, forKey: .linked)
+            try box.encode(accountLabel, forKey: .accountLabel)
+            try box.encode(scopes, forKey: .scopes)
+            try box.encode(online, forKey: .online)
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, name, enabled, linked, accountLabel, scopes, online }
+    }
+
+    struct Reading: Encodable, Equatable {
+        let accountLabel: String
+        let playlists: [Playlist]
+        let readAt: Date
+        /// False for what was read earlier, shown because the service can't be reached now.
+        let current: Bool
+    }
+
+    private struct Link {
+        let reference: String
+        let label: String
+        let content: String
+        let read: Int
+    }
+
+    static let unknown = HomeError.missing("This connection isn’t part of this home.")
+    static let off = HomeError.busy("This connection is turned off in this home. The owner can turn it on.")
+    static let notLinked = HomeError.busy("Connect your account first.")
+    static let ended = HomeError.busy("This connection was ended or turned off meanwhile. Nothing was shown.")
+    static let refused = HomeError.busy("The service no longer accepts this connection. Connect your account again.")
+    static let offline = HomeError.busy("The service can’t be reached right now. Try again later.")
+    static let noSecrets = HomeError.busy("This home has no safe place for a sign-in, so nothing was connected.")
+
+    let db: CipherDatabase
+    private let secrets: (any ConnectionSecrets)?
+    private let connectors: [any Connector]
+    private let lock = NSLock()
+    /// Reads under way, by the reference of their link.
+    private var running: [String: [UUID: Task<[Playlist], any Error>]] = [:]
+
+    init(folder: URL, key: SymmetricKey, secrets: (any ConnectionSecrets)?, connectors: [any Connector]) throws {
+        (self.secrets, self.connectors) = (secrets, connectors)
+        db = try HomeStore.open(folder.appendingPathComponent(Self.file), key: key, purpose: "connections")
+        try db.locked {
+            let version = try db.rows("PRAGMA user_version", read: { $0.int(0) }).first ?? 0
+            guard version <= 1 else { throw LibraryError.newer }
+            guard version == 0 else { return }
+            try db.transaction {
+                // A link is saved before its token, so a token that a crash left behind can always be found.
+                try db.execute("""
+                CREATE TABLE connector(id TEXT PRIMARY KEY NOT NULL, enabled INTEGER NOT NULL);
+                CREATE TABLE link(
+                    reference TEXT PRIMARY KEY NOT NULL, connector TEXT NOT NULL, person TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('pending', 'linked', 'ended')),
+                    label TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', read INTEGER NOT NULL DEFAULT 0);
+                CREATE UNIQUE INDEX one_link ON link(connector, person) WHERE state = 'linked';
+                PRAGMA user_version = 1;
+                """)
+            }
+        }
+    }
+
+    /// A home without an owner has no links. What is left in the folder belongs to an earlier one, and so do its tokens.
+    static func clear(in folder: URL, key: SymmetricKey, secrets: (any ConnectionSecrets)?) {
+        let path = folder.appendingPathComponent(file)
+        guard FileManager.default.fileExists(atPath: path.path) else { return }
+        if let old = try? Connections(folder: folder, key: key, secrets: secrets, connectors: []) { try? old.tidy { _ in false } }
+        for name in [file, file + "-journal"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+    }
+
+    /// Ends the links of people who may not have any, and removes tokens that no link uses. Call it only at the start,
+    /// while nothing else runs. A token that can't be removed now is tried again at the next start.
+    func tidy(mayLink: (UUID) throws -> Bool) throws {
+        let people = try db.locked { try db.rows("SELECT DISTINCT person FROM link WHERE state = 'linked'") { try $0.uuid(0) } }
+        for person in people where try !mayLink(person) { _ = try end("person = ?", [.text(person.uuidString)]) }
+        for reference in try db.locked({ try db.rows("SELECT reference FROM link WHERE state != 'linked'", read: { $0.text(0) }) }) { discard(reference) }
+    }
+
+    // MARK: Connectors
+
+    private func connector(_ id: String) throws -> any Connector {
+        guard let found = connectors.first(where: { $0.id == id }) else { throw Self.unknown }
+        return found
+    }
+
+    func name(of id: String) throws -> String { try connector(id).name }
+
+    /// Call it inside `locked`.
+    private func isOn(_ id: String) throws -> Bool {
+        try db.rows("SELECT enabled FROM connector WHERE id = ?", [.text(id)]) { $0.int(0) == 1 }.first ?? false
+    }
+
+    /// Call it inside `locked`.
+    private func link(_ id: String, of person: UUID) throws -> Link? {
+        try db.rows("SELECT reference, label, content, read FROM link WHERE connector = ? AND person = ? AND state = 'linked'",
+                    [.text(id), .text(person.uuidString)]) { Link(reference: $0.text(0), label: $0.text(1), content: $0.text(2), read: $0.int(3)) }.first
+    }
+
+    func list(for person: UUID) async throws -> [View] {
+        var views: [View] = []
+        for connector in connectors {
+            let online = await connector.isOnline()
+            views.append(try db.locked {
+                let link = try link(connector.id, of: person)
+                return View(id: connector.id, name: connector.name, enabled: try isOn(connector.id), linked: link != nil,
+                            accountLabel: link?.label, scopes: connector.scopes, online: online)
+            })
+        }
+        return views
+    }
+
+    /// Turning one off stops what it is doing and forgets what it read. Each person's link stays theirs, unused, until they
+    /// end it or the connector is turned on again. Returns whether anything changed.
+    func turn(_ id: String, on: Bool) throws -> Bool {
+        _ = try connector(id)
+        let (changed, links): (Bool, [String]) = try db.locked {
+            try db.transaction {
+                guard try isOn(id) != on else { return (false, []) }
+                try db.execute("INSERT OR REPLACE INTO connector VALUES (?, ?)", [.text(id), .int(on ? 1 : 0)])
+                guard !on else { return (true, []) }
+                // Someone who is connecting right now has to begin again.
+                try db.execute("UPDATE link SET state = 'ended' WHERE connector = ? AND state = 'pending'", [.text(id)])
+                try db.execute("UPDATE link SET content = '', read = 0 WHERE connector = ?", [.text(id)])
+                return (true, try db.rows("SELECT reference FROM link WHERE connector = ? AND state = 'linked'", [.text(id)]) { $0.text(0) })
+            }
+        }
+        links.forEach(cancel)
+        return changed
+    }
+
+    // MARK: Linking
+
+    /// Call it only when the person has agreed. `confirm` throws when they may not go on, and is asked again before the link
+    /// counts and right after. Replaces an earlier link once the new one is ready.
+    func link(_ id: String, for person: UUID, confirm: () throws -> Void) async throws {
+        let connector = try connector(id)
+        guard let secrets else { throw Self.noSecrets }
+        let reference = UUID().uuidString.lowercased()
+        try db.locked {
+            try db.transaction {
+                guard try isOn(id) else { throw Self.off }
+                try db.execute("INSERT INTO link(reference, connector, person, state) VALUES (?, ?, ?, 'pending')",
+                               [.text(reference), .text(id), .text(person.uuidString)])
+            }
+        }
+        let earlier: Link?
+        do {
+            let made = try await connector.link(for: person)
+            try secrets.save(made.token, for: reference)
+            try confirm()
+            earlier = try db.locked {
+                try db.transaction {
+                    let earlier = try link(id, of: person)
+                    if let earlier { try db.execute("UPDATE link SET state = 'ended', content = '' WHERE reference = ?", [.text(earlier.reference)]) }
+                    // Disconnecting, or turning the connector off, ended it while it was being made.
+                    try db.execute("UPDATE link SET state = 'linked', label = ? WHERE reference = ? AND state = 'pending'", [.text(made.accountLabel), .text(reference)])
+                    guard db.changes == 1 else { throw Self.ended }
+                    return earlier
+                }
+            }
+        } catch {
+            discard(reference)
+            throw Self.explained(error)
+        }
+        if let earlier {
+            cancel(earlier.reference)
+            discard(earlier.reference)
+        }
+        // Their access may have ended after the last look and before the link counted, when there was nothing to end yet.
+        do { try confirm() } catch {
+            _ = try end("reference = ?", [.text(reference)])
+            throw error
+        }
+    }
+
+    /// Works also while the connector is off.
+    func unlink(_ id: String, for person: UUID) throws {
+        _ = try connector(id)
+        _ = try end("connector = ? AND person = ?", [.text(id), .text(person.uuidString)])
+    }
+
+    /// For someone whose access ended, or who became a child.
+    func unlinkAll(of person: UUID) throws { _ = try end("person = ?", [.text(person.uuidString)]) }
+
+    /// From here on nothing uses these links. A link that is still being made removes its own token. Returns whether there was one.
+    private func end(_ which: String, _ values: [CipherDatabase.Value]) throws -> Bool {
+        let links: [String] = try db.locked {
+            try db.transaction {
+                let links = try db.rows("SELECT reference FROM link WHERE state = 'linked' AND " + which, values) { $0.text(0) }
+                try db.execute("UPDATE link SET state = 'ended', content = '', label = '' WHERE " + which, values)
+                return links
+            }
+        }
+        for link in links {
+            cancel(link)
+            discard(link)
+        }
+        return !links.isEmpty
+    }
+
+    /// Removes the token, then the last trace of its link. If the token can't be removed now, the next start tries again.
+    private func discard(_ reference: String) {
+        try? db.locked { try db.execute("UPDATE link SET state = 'ended', content = '', label = '' WHERE reference = ?", [.text(reference)]) }
+        guard let secrets, (try? secrets.remove(reference)) != nil else { return }
+        try? db.locked { try db.execute("DELETE FROM link WHERE reference = ?", [.text(reference)]) }
+    }
+
+    private static func explained(_ error: any Error) -> any Error {
+        switch error {
+        case ConnectorFailure.revoked: return refused
+        case ConnectorFailure.offline: return offline
+        case is CancellationError: return ended
+        default: return error
+        }
+    }
+
+    // MARK: Reading
+
+    private func cancel(_ reference: String) {
+        for task in lock.withLock({ running.removeValue(forKey: reference) ?? [:] }).values { task.cancel() }
+    }
+
+    /// The person's link, if it may be used now.
+    private func usable(_ id: String, _ person: UUID) throws -> Link {
+        try db.locked {
+            guard try isOn(id) else { throw Self.off }
+            guard let link = try link(id, of: person) else { throw Self.notLinked }
+            return link
+        }
+    }
+
+    /// Reads with the person's own token. The link is checked again once the answer is here, so nothing arrives after it ended.
+    func playlists(_ id: String, for person: UUID) async throws -> Reading {
+        let connector = try connector(id), link = try usable(id, person), number = UUID()
+        let work = Task { () -> [Playlist] in
+            guard let token = try self.secrets?.read(link.reference) else { throw ConnectorFailure.revoked }
+            guard try self.usable(id, person).reference == link.reference else { throw Self.ended }
+            try Task.checkCancellation()
+            return try await connector.playlists(token: token)
+        }
+        lock.withLock { running[link.reference, default: [:]][number] = work }
+        defer {
+            lock.withLock {
+                running[link.reference]?[number] = nil
+                if running[link.reference]?.isEmpty == true { running[link.reference] = nil }
+            }
+        }
+        let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        // Also when the connector was turned off and on again meanwhile, or the service didn't notice that it was told to stop.
+        guard !work.isCancelled else { throw Self.ended }
+        switch result {
+        case .success(let playlists):
+            let now = Int(Date().timeIntervalSince1970), content = String(decoding: try JSONEncoder().encode(playlists), as: UTF8.self)
+            try db.locked {
+                try db.execute("""
+                UPDATE link SET content = ?, read = ? WHERE reference = ? AND state = 'linked'
+                    AND EXISTS (SELECT 1 FROM connector WHERE id = link.connector AND enabled = 1)
+                """, [.text(content), .int(now), .text(link.reference)])
+                guard db.changes == 1 else { throw Self.ended }
+            }
+            return Reading(accountLabel: link.label, playlists: playlists, readAt: Date(timeIntervalSince1970: TimeInterval(now)), current: true)
+        case .failure(ConnectorFailure.revoked):
+            _ = try end("reference = ?", [.text(link.reference)])
+            throw Self.refused
+        case .failure(ConnectorFailure.offline):
+            guard let now = try? usable(id, person), now.reference == link.reference else { throw Self.ended }
+            guard !now.content.isEmpty, let saved = try? JSONDecoder().decode([Playlist].self, from: Data(now.content.utf8)) else { throw Self.offline }
+            return Reading(accountLabel: now.label, playlists: saved, readAt: Date(timeIntervalSince1970: TimeInterval(now.read)), current: false)
+        case .failure(let error):
+            throw Self.explained(error)
+        }
+    }
+}
