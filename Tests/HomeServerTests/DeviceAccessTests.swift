@@ -381,6 +381,8 @@ final class DeviceAccessTests: HomeTestCase {
 
             let phone = try await self.device(kim, server, name: "Kim", password: "a family password"), unused = try await self.code(kim)
             let chat = try await phone.call(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"]) as? [String: Any]
+            // A change before it is sent refuses it instead.
+            for _ in 0..<250 where await fake.requests.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
             try await owner.call(.patch, "/api/admin/people/\(kims)", ["role": "child"])
             XCTAssertEqual(try devices.devices(), [])
             try await phone.call(.get, "/api/chats", expect: 401)
@@ -407,6 +409,141 @@ final class DeviceAccessTests: HomeTestCase {
             try await phone.call(.get, "/api/chats")
             try await tablet.call(.get, "/api/chats", expect: 401)
             try await tablet.signIn("Sam", "another long password")
+        }
+    }
+
+    // MARK: After a restart or an interruption
+
+    /// What an open page on the owner's Mac does against a server that has just started on the same data.
+    private func restarted(_ session: String?, _ phones: [Remote], _ body: @escaping (Browser, HomeServer, [Remote]) async throws -> Void) async throws {
+        let server = try server()
+        let back = phones.map { phone in
+            let same = Remote(server)
+            (same.session, same.secret) = (phone.session, phone.secret)
+            return same
+        }
+        try await server.application().test(.router) { client in
+            let owner = Browser(client)
+            owner.session = session
+            try await body(owner, server, back)
+        }
+    }
+
+    private func withKim(children: Bool = false, _ body: @escaping (_ owner: Browser, _ kim: Browser, HomeServer, _ kimsID: UUID) async throws -> Void) async throws {
+        try await withAccess(children: children) { owner, server, _, _ in
+            let kim = Browser(owner.client)
+            try await kim.join(try await owner.invite("Kim"))
+            try await body(owner, kim, server, try XCTUnwrap(try server.store.account(named: "Kim")).account.id)
+        }
+    }
+
+    func testADeviceRemovedWhileItWasAwayStaysRemovedAfterARestart() async throws {
+        var phones: [Remote] = [], session: String?
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server), tablet = try await self.device(owner, server, "Tablet")
+            let id = try XCTUnwrap(try server.devices.devices().first { $0.name == "Phone" }).id
+            try await owner.call(.delete, "/api/devices/\(id)", expect: 204)
+            (phones, session) = ([phone, tablet], owner.session)
+        }
+        try await restarted(session, phones) { owner, server, phones in
+            let (phone, tablet) = (phones[0], phones[1]), old = phone.session
+            try await phone.call(.get, "/api/chats", expect: 401)
+            try await phone.signIn(expect: 401)
+            try await tablet.call(.get, "/api/chats")
+            try await owner.call(.get, "/api/chats")
+            // Enrolled again it is a new device, for which the old session means nothing.
+            phone.secret = nil
+            try await phone.enroll(try await self.code(owner))
+            try await phone.call(.get, "/api/chats")
+            phone.session = old
+            try await phone.call(.get, "/api/chats", expect: 401)
+        }
+    }
+
+    func testAPasswordReplacedWhileADeviceWasAwayEndsItsSession() async throws {
+        var phones: [Remote] = [], session: String?
+        try await withKim { owner, kim, server, id in
+            let kims = try await self.device(kim, server, name: "Kim", password: "a family password"), sams = try await self.device(owner, server, "Tablet")
+            try await Browser(owner.client).join(try await owner.passwordLink(for: id.uuidString), password: "a newer password")
+            try await kim.call(.get, "/api/chats", expect: 401)
+            (phones, session) = ([kims, sams], owner.session)
+        }
+        try await restarted(session, phones) { owner, _, phones in
+            try await phones[0].call(.get, "/api/chats", expect: 401)
+            try await phones[0].signIn("Kim", "a family password", expect: 401)
+            try await phones[0].signIn("Kim", "a newer password")
+            try await phones[0].call(.get, "/api/chats")
+            try await phones[1].call(.get, "/api/chats")
+            try await owner.call(.get, "/api/chats")
+        }
+    }
+
+    func testASessionFollowsItsPersonsRoleThroughARestart() async throws {
+        var phones: [Remote] = [], session: String?, kims = UUID()
+        try await withKim { owner, kim, server, id in
+            let phone = try await self.device(kim, server, name: "Kim", password: "a family password")
+            try await phone.call(.get, "/api/admin/people", expect: 403)
+            try await owner.call(.patch, "/api/admin/people/\(id)", ["role": "admin"])
+            (phones, session, kims) = ([phone], owner.session, id)
+        }
+        try await restarted(session, phones) { owner, _, phones in
+            try await phones[0].call(.get, "/api/admin/people")
+            try await owner.call(.patch, "/api/admin/people/\(kims)", ["role": "member"])
+            try await phones[0].call(.get, "/api/admin/people", expect: 403)
+            try await phones[0].call(.get, "/api/chats")
+        }
+    }
+
+    /// The change is saved, and then Home stops before the person's devices are removed.
+    func testAnInterruptedChangeBringsNoDeviceBack() async throws {
+        for change in ["access", "role"] {
+            var phones: [Remote] = [], session: String?, kims = UUID()
+            try await withKim(children: true) { owner, kim, server, id in
+                let phone = try await self.device(kim, server, name: "Kim", password: "a family password"), tablet = try await self.device(owner, server, "Tablet")
+                let sam = try XCTUnwrap(try server.store.account(named: "Sam")).account.id
+                if change == "access" { try server.store.setAccess(false, of: id, by: sam) } else { try server.store.setRole(.child, of: id, by: sam) }
+                (phones, session, kims) = ([phone, tablet], owner.session, id)
+            }
+            try await restarted(session, phones) { owner, server, phones in
+                try await phones[0].call(.get, "/api/chats", expect: 401)
+                try await owner.call(.patch, "/api/admin/people/\(kims)", change == "access" ? ["access": true] : ["role": "member"])
+                try await phones[0].call(.get, "/api/chats", expect: 401)
+                try await phones[0].signIn("Kim", "a family password", expect: 401)
+                XCTAssertEqual(try server.devices.devices().map(\.name), ["Tablet"])
+                try await phones[1].call(.get, "/api/chats")
+            }
+            try FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// Access is turned off, and then Home stops before the sessions are ended on its side.
+    func testAnInterruptedSwitchOffBringsNoSessionBack() async throws {
+        var phones: [Remote] = [], session: String?
+        try await withAccess { owner, server, _, _ in
+            phones = [try await self.device(owner, server)]
+            session = owner.session
+            var settings = try server.devices.settings()
+            settings.on = false
+            _ = try server.devices.save(settings)
+        }
+        try await restarted(session, phones) { owner, _, phones in
+            try await owner.call(.put, "/api/admin/access", ["on": true])
+            try await phones[0].call(.get, "/api/chats", expect: 401)
+            try await phones[0].signIn()
+            try await phones[0].call(.get, "/api/chats")
+        }
+    }
+
+    /// Whoever has a lost phone knows its secret and its token, and so could work out what Home saves for them.
+    func testADevicesSessionIsWorthNothingOnTheMac() async throws {
+        try await withAccess { owner, server, _, _ in
+            let phone = try await self.device(owner, server)
+            let caller = try XCTUnwrap(try server.devices.caller(try XCTUnwrap(phone.secret))).caller
+            let local = Browser(owner.client)
+            local.session = caller.bound(try XCTUnwrap(phone.session))
+            XCTAssertNotNil(try server.store.account(session: local.session ?? ""))
+            try await local.call(.get, "/api/chats", expect: 401)
+            try await phone.call(.get, "/api/chats")
         }
     }
 
