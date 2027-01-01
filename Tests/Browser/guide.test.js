@@ -1,4 +1,4 @@
-// The words and choices for every child, as one text that parents change. No app offers child accounts.
+// The words and choices for every child, as one text that parents change.
 const fs = require("node:fs"), path = require("node:path");
 const { assert, eventually, workflow } = require("./helper");
 

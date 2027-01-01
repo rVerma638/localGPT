@@ -24,11 +24,6 @@ extension HomeServer {
         let isThis: Bool
     }
 
-    private func trial() throws -> DeviceAccess {
-        guard let devices else { throw HomeError.missing("Access from other devices isn’t available yet.") }
-        return devices
-    }
-
     private func view(_ settings: DeviceAccess.Settings) throws -> Response {
         try Self.json(AccessView(on: settings.on, network: settings.network, address: settings.address,
                                  networks: HouseholdNetworks.all.map { NetworkView(id: $0.id, name: $0.name, note: $0.note) }))
@@ -37,12 +32,11 @@ extension HomeServer {
     /// The door is already closed for these, so no new reply can start after the running ones are stopped.
     private func end(_ sessions: [Data], startedOn ids: [UUID]?) async throws {
         try store.endSessions(sessions)
-        for chat in devices?.chats(startedOn: ids) ?? [] { await replies.stop(chat) }
+        for chat in devices.chats(startedOn: ids) { await replies.stop(chat) }
     }
 
     /// Call it when a person's access has been turned off, or when they have become a child.
     func removeDevices(of person: UUID) async throws {
-        guard let devices else { return }
         try devices.removeCode(of: person)
         let ids = try devices.devices().filter { $0.person == person }.map(\.id)
         try await end(try devices.remove(ids), startedOn: ids)
@@ -50,7 +44,6 @@ extension HomeServer {
 
     /// Notes which device started a reply, so removing the device stops it. Stops it at once if that happened meanwhile.
     func noteStart(of chat: UUID, _ request: Request) async {
-        guard let devices else { return }
         devices.started(chat, on: DeviceAccess.current?.id)
         if DeviceAccess.current != nil, (try? account(request)) == nil { await replies.stop(chat) }
     }
@@ -58,7 +51,7 @@ extension HomeServer {
     func addDevices(to router: Router<BasicRequestContext>) {
         router.get("/api/admin/access") { request, _ in
             _ = try self.owner(request)
-            return try self.view(try self.trial().settings())
+            return try self.view(self.devices.settings())
         }
 
         struct Change: Decodable {
@@ -69,7 +62,7 @@ extension HomeServer {
         router.put("/api/admin/access") { request, _ in
             _ = try self.owner(request)
             let form = try await Self.body(Change.self, request)
-            let owner = try self.owner(request), devices = try self.trial(), old = try devices.settings()
+            let owner = try self.owner(request), devices = self.devices, old = try devices.settings()
             guard let network = HouseholdNetworks.network(form.network ?? old.network) else {
                 throw HomeError.invalid("Choose one of the listed networks.")
             }
@@ -97,7 +90,7 @@ extension HomeServer {
         router.post("/api/devices/code") { request, _ in
             _ = try self.reader(request)
             let form = try await Self.body(NewCode.self, request)
-            let actor = try self.reader(request), devices = try self.trial(), settings = try devices.settings()
+            let actor = try self.reader(request), devices = self.devices, settings = try devices.settings()
             guard settings.on else { throw HomeError.invalid("Turn on access from other devices first.") }
             let person = form.person ?? actor.id
             if person != actor.id {
@@ -123,7 +116,7 @@ extension HomeServer {
         }
         router.post("/api/devices") { request, _ in
             let form = try await Self.body(Enrollment.self, request)
-            let devices = try self.trial()
+            let devices = self.devices
             let label = try ProviderRules.name(form.device)
             // First the code, so a stranger on the network can't make someone wait by guessing.
             let holder = try devices.holder(ofCode: form.code)
@@ -150,12 +143,12 @@ extension HomeServer {
         router.get("/api/devices") { request, _ in
             let account = try self.reader(request)
             let names = Dictionary(uniqueKeysWithValues: try self.store.people().map { ($0.id, $0.name) })
-            return try Self.json(try self.trial().devices().filter { $0.person == account.id || account.role.managesHome }.map {
+            return try Self.json(self.devices.devices().filter { $0.person == account.id || account.role.managesHome }.map {
                 DeviceView(device: $0, person: names[$0.person] ?? "", isYours: $0.person == account.id, isThis: $0.id == DeviceAccess.current?.id)
             })
         }
         router.delete("/api/devices/:id") { request, context in
-            let account = try self.reader(request), devices = try self.trial(), id = try Self.id(context)
+            let account = try self.reader(request), devices = self.devices, id = try Self.id(context)
             guard let device = try devices.devices().first(where: { $0.id == id }), device.person == account.id || account.role.managesHome else {
                 throw HomeError.missing("This device was already removed.")
             }

@@ -3,8 +3,8 @@ import CryptoKit
 import Foundation
 import HTTPTypes
 
-/// Lets a household's other devices in, through a private network's proxy on this Mac. A prototype for issue #41:
-/// no app turns it on, and without it Home answers its own Mac only.
+/// Lets a household's other devices in, through a private network's proxy on this Mac. Off until the owner turns it on,
+/// and until then Home answers its own Mac only.
 ///
 /// It has a file of its own. Backups leave that out, so a restored home starts without devices and with access off.
 final class DeviceAccess: @unchecked Sendable {
@@ -234,7 +234,7 @@ final class DeviceAccess: @unchecked Sendable {
         "DELETE /api/admin/people/:id", "PUT /api/admin/people/:id/limit", "GET /api/admin/usage", "GET /api/admin/activity",
         "GET /api/admin/providers", "POST /api/admin/providers/:id/refresh", "POST /api/admin/providers/:id/test",
         "PUT /api/admin/providers/:id/models", "GET /api/admin/rates", "PUT /api/admin/providers/:id/rates",
-        "GET /api/demo", "GET /api/admin/instructions", "PUT /api/admin/instructions"
+        "GET /api/demo", "GET /api/features", "GET /api/admin/instructions", "PUT /api/admin/instructions"
     ]
     /// These work before a device is enrolled. The page and its state hold nothing private.
     private static let open: Set<String> = ["GET /", "GET /app.js", "GET /style.css", "GET /manifest.webmanifest", "GET /icon-180.png", "GET /icon-192.png",

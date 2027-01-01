@@ -221,7 +221,8 @@ final class TaskBudgetTests: HomeTestCase {
             try await server.runDueTasks(now: self.hour)
             let runs = try server.store.taskRuns(of: sam)
             XCTAssertEqual(runs.map(\.problem), [HomeError.monthlyLimit.localizedDescription, ""])
-            XCTAssertLessThanOrEqual(try server.store.usage(of: sam).used.total, 1_000)
+            // In the month of the runs, which is the next one late on a month's last day.
+            XCTAssertLessThanOrEqual(try server.store.usage(of: sam, now: self.hour).used.total, 1_000)
             for _ in 0..<100 where await fake.requests.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
             // Stopping the first one doesn't free what the provider may still charge for.
             await server.replies.stopAll(of: sam)

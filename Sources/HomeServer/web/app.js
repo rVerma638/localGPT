@@ -372,6 +372,7 @@ function offerPages() {
   drawWaiting();
   for (const id of ["manage", "admin", "people", "usage"]) document.querySelector("#" + id).hidden = !managesHome();
   for (const id of ["files", "projects", "digests"]) document.querySelector("#" + id).hidden = isChild();
+  document.querySelector("#features").hidden = !managesHome() || !onMac;
   if (!onMac) document.querySelector("#projects").hidden = true;
   document.querySelector("#rules").hidden = !isChild();
   document.querySelector("#backup").hidden = state.account.role !== "owner" || !onMac;
@@ -411,6 +412,7 @@ async function openHome() {
         h("p", { id: "manage", className: "quiet" }, "Manage this home"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
+        h("button", { type: "button", id: "features", className: "plain", onclick: go(openFeatures) }, "Features"),
         h("button", { type: "button", id: "usage", className: "plain", onclick: go(openUsage) }, "Usage and activity"),
         h("button", { type: "button", id: "backup", className: "plain", onclick: go(openBackup) }, "Backup"),
         h("button", { type: "button", id: "rules", className: "plain", onclick: go(openRules) }, "Your rules"),
@@ -2563,7 +2565,7 @@ async function questionParts() {
   return { draw, refresh: none ? async () => {} : refresh, parts: none ? [] : [
     h("section", { className: "section" }, h("h2", {}, "Scheduled questions"),
       h("p", { className: "quiet" }, view.available ? "Home sends these to the provider by itself, also while no page is open, so they count toward your use. Only you see yours."
-        : "Home can’t ask questions by itself in this version, so nothing runs."), tasks, view.available && composer(take)),
+        : "Scheduled questions are turned off in this home, so nothing runs. An admin can turn them on in Features."), tasks, view.available && composer(take)),
     h("section", { className: "section" }, h("h2", {}, "Question history"), runs)] };
 }
 
@@ -3604,6 +3606,48 @@ const openPeople = () => openPage("people", "People", async () => {
       h("div", { className: "row" }, h("button", { type: "button", onclick: openGuide }, "Read or change the text")))].filter(Boolean);
 });
 
+/// Parts of Home that start off. Each says what it does before anyone turns it on, and what ends before it is turned off.
+const features = [
+  { id: "children", title: "Children’s accounts",
+    about: "Invite a child in People. You choose the models, hours, limits and topics for each child, and the owner and admins can read a child’s chats.",
+    before: "Home checks each question of a child with the AI before it’s answered. No check catches everything, so look at the chats now and then. Providers have age rules of their own, and Home shows them before you allow one.",
+    after: "Turning this off stops children’s replies at once, and they can’t ask until it’s on again. Their accounts, chats and rules are kept.",
+    ask: "Stop children from asking?" },
+  { id: "questions", title: "Scheduled questions",
+    about: "Everyone except children can have Home ask a question by itself at set times, under Digests.",
+    before: "These are sent while nobody is watching, and the provider may charge for them. Each question has a monthly limit, and nothing is sent until its person approves it.",
+    after: "Turning this off sends no more of them. An answer that is already on its way still arrives. The questions and their results are kept.",
+    ask: "Send no more questions?" },
+];
+
+const openFeatures = () => openPage("features", "Features", async () => {
+  const mine = opening, list = h("div", {});
+  let on = await api("GET", "/features");
+  const part = ({ id, title, about, before, after, ask }) => {
+    const problem = rowProblem();
+    const set = (value) => async () => { on = await api("PUT", "/admin/features", { [id]: value }); draw(); lookAfterChildren(); };
+    return h("section", { className: "section", "data-row": id },
+      h("div", { className: "head" }, h("h2", {}, title), h("span", { className: "quiet" }, on[id] ? "On" : "Off")),
+      h("p", {}, about), h("p", { className: "quiet" }, on[id] ? after : before), problem,
+      h("div", { className: "row" }, on[id] ? sureButton("Turn off", ask, problem, set(false), `${title} are off.`)
+        : askTwice("Turn on", "Turn on for this home?", (button) => run(button, problem, set(true), `${title} are on.`), "")));
+  };
+  const devices = () => h("section", { className: "section", "data-row": "devices" },
+    h("div", { className: "head" }, h("h2", {}, "Access from other devices"), h("span", { className: "quiet" }, on.devices ? "On" : "Off")),
+    h("p", {}, "Open this home on phones and other computers, through a private network that you set up."),
+    state.account.role === "owner" ? h("div", { className: "row" }, h("button", { type: "button", onclick: () => openAccess() }, on.devices ? "Change access" : "Set up access"))
+      : h("p", { className: "quiet" }, "Only the owner can change this."));
+  const draw = () => list.replaceChildren(...features.map(part), devices());
+  draw();
+  refreshPage = async (turn) => {
+    const busy = () => mine !== turn || turn !== opening || list.querySelector("[data-asking], :disabled");
+    if (busy()) return;
+    const before = on, next = await api("GET", "/features");
+    if (!busy() && on === before && JSON.stringify(next) !== JSON.stringify(on)) { on = next; draw(); }
+  };
+  return [h("p", { className: "quiet" }, "Each of these starts off. You can turn it on or off at any time, and nothing is lost."), list];
+});
+
 /// The words and choices for every child, as one text. What someone typed and didn't save waits here until they sign out.
 const openGuide = () => openPage("people", "How Home talks with children", async () => {
   const mine = opening, problem = rowProblem(), notice = h("div", {}), about = h("p", { className: "quiet" });
@@ -3732,12 +3776,12 @@ function lastUsed(date) {
   return days <= 0 ? "Used today" : days === 1 ? "Last used yesterday" : "Last used " + new Date(date).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 }
 
-/// This person's own devices, or for admins everyone else's. Null where Home lets no other devices in, and for a child.
+/// This person's own devices, or for admins everyone else's. Null for a child, and while Home lets no other devices in and has none.
 async function deviceList(yours) {
   if (state.account.role === "child") return null;
-  const read = () => api("GET", "/devices").catch((error) => { if (error.status === 404) return null; throw error; });
-  let devices = await read();
-  if (!devices) return null;
+  const read = () => api("GET", "/devices");
+  let [devices, features] = await Promise.all([read(), api("GET", "/features")]);
+  if (!features.devices && !devices.length) return null;
   const node = h("div", {});
   const row = ({ device, person, isThis }) => {
     const problem = rowProblem();
@@ -3756,7 +3800,7 @@ async function deviceList(yours) {
   };
   /// Draws the list again when it changed, but never under someone's hands. Says how many of them there are now.
   const look = async (now) => {
-    const next = await read() ?? [];
+    const next = await read();
     if (JSON.stringify(next) !== JSON.stringify(devices) && (now || !node.contains(document.activeElement) && !node.querySelector("[data-asking], :disabled"))) { devices = next; draw(); }
     return devices.length;
   };
@@ -4298,6 +4342,7 @@ function usageSection(person, take) {
     problem, person.canLimit && form);
 }
 
+const featureNames = { children: "children’s accounts", questions: "scheduled questions" };
 const roleWords = { admin: "an admin", member: "a member", child: "a child" };
 const sentences = {
   setUp: () => "set up this home", signedIn: () => "signed in", joined: () => "joined",
@@ -4313,6 +4358,7 @@ const sentences = {
   keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
   rateChanged: (model, provider) => `changed the price of ${friendly(model)} from ${provider}`,
   rateRemoved: (model, provider) => `removed the price of ${friendly(model)} from ${provider}`,
+  featureOn: (name) => `turned on ${featureNames[name]}`, featureOff: (name) => `turned off ${featureNames[name]}`,
   devicesOn: (network) => `let other devices in through ${network}`, devicesOff: () => "turned off access from other devices",
   deviceAdded: (device) => `added the device “${device}”`, deviceRemoved: (device) => `removed the device “${device}”`,
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,
@@ -4660,8 +4706,8 @@ const openYou = () => openPage("you", "Your account", async () => {
     version && h("p", { className: "quiet" }, `${homeName} ${version}`)].filter(Boolean);
 });
 
-/// How the owner lets other devices in. Null where Home has no such setting, and on another device, where it can't be changed.
-const accessSettings = async () => !onMac ? null : api("GET", "/admin/access").catch((error) => { if ([403, 404].includes(error.status)) return null; throw error; });
+/// How the owner lets other devices in. Null for someone who isn't the owner any more, and on another device, where it can't be changed.
+const accessSettings = async () => !onMac ? null : api("GET", "/admin/access").catch((error) => { if (error.status === 403) return null; throw error; });
 
 const accessSection = (access) => access && h("section", { className: "section" }, h("h2", {}, "Access from other devices"),
   h("p", { className: "quiet" }, access.on ? `On, at ${access.address}.` : "Off. Only this Mac can open this home."),

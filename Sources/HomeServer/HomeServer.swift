@@ -6,7 +6,7 @@ import Hummingbird
 import Logging
 
 /// The home server: accounts, providers and chats for one household, reached from a browser.
-/// It accepts connections from this Mac only. A private network's proxy on this Mac may bring in other devices, which no app turns on yet.
+/// It accepts connections from this Mac only. A private network's proxy on this Mac may bring in other devices once the owner turns that on.
 public final class HomeServer: Sendable {
     public static let defaultPort = 8470
 
@@ -27,14 +27,9 @@ public final class HomeServer: Sendable {
     /// It is worth nothing once there is an owner.
     let setupCode: String
     private let presenceKey: SymmetricKey
-    /// Nil in every app. Only tests make it.
-    let devices: DeviceAccess?
+    /// Lets no other device in until the owner turns that on.
+    let devices: DeviceAccess
     let folder: URL
-    /// Scheduled questions can spend money while nobody watches. The app has no way to turn them on until spending
-    /// limits for tasks and approval are in place. Tests turn them on against a made-up provider.
-    let runsPromptTasks: Bool
-    /// Whether children can have accounts. No app turns this on until the rules for them are finished and reviewed.
-    let childAccounts: Bool
     private let mainKey: Data
     let build: String
     let edition: HomeEdition
@@ -47,33 +42,31 @@ public final class HomeServer: Sendable {
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort,
                             desktop: DesktopSource? = nil, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
-        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, runsPromptTasks: false, edition: edition)
+        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, features: [], edition: edition)
     }
 
     /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
-    /// `otherDevices` allows the prototype for a private network.
-    package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, runsPromptTasks: Bool,
-                             childAccounts: Bool = false, otherDevices: Bool = false, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
+    /// `features` are on from the start, unless someone turned them off. In the app only an admin turns them on.
+    package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, features: Set<HomeFeature>,
+                             edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, runsPromptTasks: runsPromptTasks,
-                              childAccounts: childAccounts, otherDevices: otherDevices, edition: edition)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil, runsPromptTasks: Bool = false,
-         childAccounts: Bool = false, otherDevices: Bool = false, edition: HomeEdition = HomeEdition()) throws {
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
+         features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition()) throws {
         self.lock = lock
         self.desktop = desktop
-        self.childAccounts = childAccounts
-        self.runsPromptTasks = runsPromptTasks
         self.folder = folder
         let store = try HomeStore(folder: folder, key: key)
+        try store.start(with: features)
         current = CurrentStore(store)
         // Before anyone sets up or restores a home here, so neither inherits a device.
         if try !store.hasOwner() { DeviceAccess.clear(in: folder) }
-        devices = otherDevices ? try DeviceAccess(folder: folder, key: store.mainKey) : nil
+        devices = try DeviceAccess(folder: folder, key: store.mainKey)
         mainKey = key
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
@@ -139,6 +132,7 @@ public final class HomeServer: Sendable {
         addPages(to: router)
         addAccounts(to: router)
         addPeople(to: router)
+        addFeatures(to: router)
         addDevices(to: router)
         addChildren(to: router)
         addChildQuestions(to: router)
@@ -240,7 +234,7 @@ public final class HomeServer: Sendable {
 
     /// A session made on another device works only together with that device's secret.
     func startSession(for account: Account, password: PasswordHash, on device: DeviceAccess.Caller?) throws -> String {
-        guard let device, let devices else { return try store.createSession(for: account, password: password) }
+        guard let device else { return try store.createSession(for: account, password: password) }
         let token = Data.random(32).token, bound = device.bound(token)
         try devices.note(session: HomeStore.digest(bound), on: device.id)
         try store.createSession(for: account, password: password, token: bound)
@@ -524,11 +518,11 @@ public final class HomeServer: Sendable {
         return (found, choice)
     }
 
-    /// Children can ask only in a build that has child accounts. What they may ask is up to their rules.
+    /// Children can ask only while child accounts are on. What they may ask is up to their rules.
     private func mayAsk(_ account: Account) -> Bool { account.role.canChat || childAccounts }
 
     func checkMayAsk(_ account: Account) throws {
-        guard mayAsk(account) else { throw HomeError.childChat }
+        guard mayAsk(account) else { throw HomeError.childrenOff }
     }
 
     private func addChats(to router: Router<BasicRequestContext>) {
@@ -802,7 +796,7 @@ private final class CurrentStore: @unchecked Sendable {
 struct Door: RouterMiddleware {
     typealias Context = BasicRequestContext
 
-    let devices: DeviceAccess?
+    let devices: DeviceAccess
     let canUseDevices: @Sendable (UUID) throws -> Bool
 
     private static let rules: HTTPFields = [
@@ -821,7 +815,7 @@ struct Door: RouterMiddleware {
         var remote: String?
         if host.map(["127.0.0.1", "localhost"].contains) != true {
             // Only the exact address the owner saved. Nothing else in the request says where it came from.
-            guard let found = try devices?.network(at: authority), !found.network.isPublic(request.headers) else { throw HomeError.notAllowed }
+            guard let found = try devices.network(at: authority), !found.network.isPublic(request.headers) else { throw HomeError.notAllowed }
             remote = found.address
         }
         guard request.method != .get, request.method != .head else { return remote }
@@ -842,7 +836,7 @@ struct Door: RouterMiddleware {
                 next: (Request, Context) async throws -> Response) async throws -> Response {
         var response: Response
         do {
-            if try check(request) != nil, let devices {
+            if try check(request) != nil {
                 let (headers, caller) = try devices.admit(request.method, request.uri.path, request.headers, canUseDevices: canUseDevices)
                 var head = request.head
                 head.headerFields = headers

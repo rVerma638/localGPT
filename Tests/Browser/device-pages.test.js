@@ -7,10 +7,12 @@ const row = (person, name) => person.page.getByRole("listitem").filter({ hasText
 setting("Two devices are listed apart, and removing one clears it while the other goes on", async (home, network) => {
   const sam = await home.furnish();
   await sam.goTo("Your account");
-  await sam.text("You haven’t added another device.").waitFor();
-  await make(sam).click();
-  await sam.text("Turn on access from other devices first.").waitFor();
+  await sam.text("Off. Only this Mac can open this home.").waitFor();
+  assert.equal(await make(sam).count(), 0, "no list and no link while access is off");
+  assert.equal((await sam.api("POST", "/devices/code", {})).body.error, "Turn on access from other devices first.");
   await home.setAccess(sam, true);
+  await sam.goTo("Your account");
+  await sam.text("You haven’t added another device.").waitFor();
 
   // Without a link there is only an explanation. The password alone opens nothing.
   const first = await home.device("Sam", phone), second = await home.device("Sam");
@@ -244,11 +246,12 @@ setting("A child’s account opens without any devices", async (home) => {
   assert.equal(await child.page.getByRole("main").getByText(/device/i).count(), 0);
 }, { children: true });
 
-workflow("Where Home lets no other devices in, nothing about them is shown", async (home) => {
+workflow("While Home lets no other devices in, there is no list of them", async (home) => {
   const sam = await home.furnish();
   await sam.goTo("Your account");
   await sam.button("Sign out other browsers").waitFor();
-  assert.equal(await sam.page.getByRole("main").getByText(/device/i).count(), 0);
+  assert.equal(await sam.page.getByRole("main").getByText("Your devices").count(), 0);
+  await sam.text("Off. Only this Mac can open this home.").waitFor();
   await sam.goTo("People");
   await sam.button("Create invitation").waitFor();
   assert.equal(await sam.page.getByRole("main").getByText(/people’s devices/i).count(), 0);

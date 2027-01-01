@@ -95,7 +95,7 @@ function setting(name, body, options) {
       home.device = (name, options) => home.person(name, { ...network.browser, ...options });
       await body(home, network);
     } finally { network.stop(); }
-  }, { devices: true, ...options });
+  }, options);
 }
 
 /// Makes a link on the Mac.

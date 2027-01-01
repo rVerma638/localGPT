@@ -5,11 +5,10 @@ import HomeServer
 // only a folder inside the temporary directory, so it can't reach a real home.
 // Usage: HomeTestServer <existing folder> <port> [desktop] [tasks]
 // With "desktop" it also makes invented localGPT.app data in the folder, for the preview of a move.
-// With "tasks" it asks scheduled questions, which both apps leave off.
-// HOME_TEST_CHILDREN=1 allows child accounts, which no app does yet.
+// With "tasks" scheduled questions are on from the start, and with HOME_TEST_CHILDREN=1 child accounts. In the app both
+// start off, and an admin turns them on in Features.
 // HOME_TEST_SPEECH is what it hears in any recording that isn't silent. "setup:" before the words makes an admin get speech
 // ready first. "mac" uses the Mac's own recognition, for scripts/test-speech.sh. Without it there is no speech.
-// HOME_TEST_OTHER_DEVICES=1 allows the prototype for other devices. The server still listens on 127.0.0.1 only.
 
 func refuse(_ reason: String) -> Never {
     FileHandle.standardError.write(Data((reason + "\n").utf8))
@@ -38,11 +37,13 @@ if extras.contains("desktop") {
     desktop = DesktopSource(folder: sample, key: DesktopSample.key)
 }
 
+var features: Set<HomeFeature> = []
+if extras.contains("tasks") { features.insert(.questions) }
+if ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1" { features.insert(.children) }
+
 // Synthetic and public. It protects nothing.
 let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port, desktop: desktop,
-                                       runsPromptTasks: extras.contains("tasks"),
-                                       childAccounts: ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1",
-                                       otherDevices: ProcessInfo.processInfo.environment["HOME_TEST_OTHER_DEVICES"] == "1",
+                                       features: features,
                                        edition: HomeEdition(bundle: ProcessInfo.processInfo.environment["HOME_TEST_STAGE"] == "1" ? HomeEdition.stageBundle : nil, version: "1.2.3"))
 let heard = ProcessInfo.processInfo.environment["HOME_TEST_SPEECH"]
 if heard != "mac" { await server.useSpeech(heard.map(MadeUpSpeech.init)) }

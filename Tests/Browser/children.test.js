@@ -1,4 +1,4 @@
-// A child's own page. No app offers child accounts, so only these workflows and the server's tests turn them on.
+// A child's own page.
 const fs = require("node:fs");
 const { assert, eventually, workflow } = require("./helper");
 

@@ -149,14 +149,12 @@ workflow("A home that can't ask by itself approves nothing, and still takes appr
   const { id, scope } = await task(owner, "Morning");
   assert.equal((await owner.api("POST", `/tasks/${id}/approval`, { scope, days: 30 })).status, 200);
 
-  // The same data in a home as both apps start it.
-  await home.server.kill();
-  home.server.extras = [];
-  await home.server.start();
+  // Turned off for the home.
+  assert.equal((await owner.api("PUT", "/admin/features", { questions: false })).status, 200);
   await owner.reload();
   await owner.goTo("Digests");
   const morning = row(owner, "Morning");
-  await owner.text("Home can’t ask questions by itself in this version, so nothing runs.").waitFor();
+  await owner.text("Scheduled questions are turned off in this home, so nothing runs.").waitFor();
   assert.equal(await morning.getByRole("button", { name: /^Review/ }).count(), 0);
   await owner.pressTwice("Take back the approval", "Take it back?", morning);
   await eventually("it's taken back", async () => (await task(owner, "Morning")).approval === "missing");

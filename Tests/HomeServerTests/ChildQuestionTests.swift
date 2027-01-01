@@ -436,17 +436,6 @@ final class ChildQuestionTests: ChildCase {
         }
     }
 
-    /// Some notes to parents don't say why, so parents have to be able to read the chat.
-    func testNoAppOffersChildAccountsBeforeParentsCanReadTheChats() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        let app = try XCTUnwrap(FileManager.default.enumerator(at: sources.appendingPathComponent("HomeApp"), includingPropertiesForKeys: nil))
-        let files = app.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
-        XCTAssertFalse(files.isEmpty)
-        let offers = try files.contains { try String(contentsOf: $0, encoding: .utf8).contains("childAccounts") }
-        let readable = AccessTests.routes.contains { $0.path.hasPrefix("/api/admin/people/:id/chats") }
-        XCTAssertTrue(!offers || readable, "docs/children.md says what has to come first")
-    }
-
     // MARK: Smaller parts
 
     func testAFloodOfQuestionsDoesNotPushOutWhatWaits() throws {

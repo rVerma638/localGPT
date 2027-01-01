@@ -33,6 +33,7 @@ struct HomeEvent: Encodable, Equatable {
     enum Kind: String, Encodable {
         case setUp, signedIn, invited, linkMade, invitationCancelled, joined, passwordReplaced, passwordChanged
         case accessOff, accessOn, roleChanged, limitChanged, recoveryCodeMade, tookOver
+        case featureOn, featureOff
         case devicesOn, devicesOff, deviceAdded, deviceRemoved
         case backupCodeShown, backupMade, restored, backupKept, backupPlanChanged, backupPlanEnded
         case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged, rateChanged, rateRemoved
