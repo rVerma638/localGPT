@@ -1093,6 +1093,7 @@ async function openChat(id, message, project = state.project, demo) {
     const known = () => state.projects.some((other) => other.id === project);
     const models = await api("GET", "/models" + (known() ? "?project=" + project : "")).catch(() => null);
     if (!known()) project = null;
+    await rules; // The page isn't there before them either.
     if (starting === turn) starting = 0;
     // A page that stays in view keeps the models its picker was made from.
     if (models && (turn === opening || !state.models.length)) takeModels(models);
