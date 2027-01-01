@@ -5,14 +5,16 @@ import Speech
 /// Apple's speech recognition, only in the forms that work on the Mac itself. Where these don't know a language, Home says so
 /// and never sends the sound to Apple instead.
 ///
-/// macOS 26 has a newer recognition for longer speech. Earlier versions, and languages it doesn't know, use the one behind Dictation.
+/// macOS 26 has a newer recognition for longer speech. Macs and languages without it use the one behind Dictation: through the
+/// same analyzer from macOS 26, which asks no permission, and through `SFSpeechRecognizer` before that.
 struct MacSpeech: SpeechReader {
-    private struct Unavailable: Error {}
+    // Not private, so that the kind of error has a readable name.
+    struct Unavailable: Error {}
 
     func standing(in language: Locale) async -> SpeechStanding {
         #if compiler(>=6.2)
         if #available(macOS 26, *), let transcriber = await Self.transcriber(for: language) {
-            switch await AssetInventory.status(forModules: [transcriber]) {
+            switch await AssetInventory.status(forModules: [transcriber.module]) {
             case .installed: return .ready
             case .downloading: return .preparing
             case .supported: return .needsSetup
@@ -30,9 +32,8 @@ struct MacSpeech: SpeechReader {
 
     func prepare(for language: Locale) async throws {
         #if compiler(>=6.2)
-        if #available(macOS 26, *), let transcriber = await Self.transcriber(for: language),
-           await AssetInventory.status(forModules: [transcriber]) != .unsupported {
-            try await AssetInventory.assetInstallationRequest(supporting: [transcriber])?.downloadAndInstall()
+        if #available(macOS 26, *), let transcriber = await Self.transcriber(for: language) {
+            try await AssetInventory.assetInstallationRequest(supporting: [transcriber.module])?.downloadAndInstall()
             return
         }
         #endif
@@ -45,7 +46,7 @@ struct MacSpeech: SpeechReader {
         let sound = try Self.buffer(samples)
         #if compiler(>=6.2)
         if #available(macOS 26, *), let transcriber = await Self.transcriber(for: language),
-           await AssetInventory.status(forModules: [transcriber]) == .installed {
+           await AssetInventory.status(forModules: [transcriber.module]) == .installed {
             return try await Self.read(sound, with: transcriber)
         }
         #endif
@@ -57,18 +58,47 @@ struct MacSpeech: SpeechReader {
 
     #if compiler(>=6.2)
     @available(macOS 26, *)
-    private static func transcriber(for language: Locale) async -> SpeechTranscriber? {
-        guard SpeechTranscriber.isAvailable, let known = await SpeechTranscriber.supportedLocale(equivalentTo: language) else { return nil }
-        return SpeechTranscriber(locale: known, preset: .transcription)
+    private enum Transcriber {
+        case speech(SpeechTranscriber)
+        case dictation(DictationTranscriber)
+
+        var module: any SpeechModule {
+            switch self {
+            case .speech(let transcriber): return transcriber
+            case .dictation(let transcriber): return transcriber
+            }
+        }
+
+        /// Everything it writes down, until its analyzer finishes.
+        func words() async throws -> String {
+            switch self {
+            case .speech(let transcriber): return try await transcriber.results.reduce(into: "") { $0 += String($1.text.characters) }
+            case .dictation(let transcriber): return try await transcriber.results.reduce(into: "") { $0 += String($1.text.characters) }
+            }
+        }
+    }
+
+    /// The newest one that this Mac has for the language, downloaded or not. Nil when it has neither.
+    @available(macOS 26, *)
+    private static func transcriber(for language: Locale) async -> Transcriber? {
+        if SpeechTranscriber.isAvailable, let known = await SpeechTranscriber.supportedLocale(equivalentTo: language) {
+            let transcriber = SpeechTranscriber(locale: known, preset: .transcription)
+            if await AssetInventory.status(forModules: [transcriber]) != .unsupported { return .speech(transcriber) }
+        }
+        if let known = await DictationTranscriber.supportedLocale(equivalentTo: language) {
+            let transcriber = DictationTranscriber(locale: known, preset: .longDictation)
+            if await AssetInventory.status(forModules: [transcriber]) != .unsupported { return .dictation(transcriber) }
+        }
+        return nil
     }
 
     @available(macOS 26, *)
-    private static func read(_ sound: AVAudioPCMBuffer, with transcriber: SpeechTranscriber) async throws -> String {
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else { throw Unavailable() }
+    private static func read(_ sound: AVAudioPCMBuffer, with transcriber: Transcriber) async throws -> String {
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber.module]) else { throw Unavailable() }
         let input = AnalyzerInput(buffer: try convert(sound, to: format))
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let analyzer = SpeechAnalyzer(modules: [transcriber.module])
         return try await withTaskCancellationHandler {
-            async let words = transcriber.results.reduce(into: "") { $0 += String($1.text.characters) }
+            async let words = transcriber.words()
             do {
                 let (sequence, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
                 feed.yield(input)
