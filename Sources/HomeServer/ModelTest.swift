@@ -100,6 +100,7 @@ extension HomeServer {
             bill.settle(entry, served || failure == .interrupted
                 ? .served(await tally.usage, bytes: await tally.bytes, .brokenOff) : .notServed)
             try store.record(.testFailed(failure), for: model.id, of: provider)
+            if ProviderRules.isThisMac(provider.address), [.rejected, .model].contains(failure) { return client.words(for: failure) }
             switch failure {
             case .unsupported, .tooLong: return "This model can’t take the messages Home sends, so it can’t chat here. Choose another model."
             case .format: return "The model’s answer came in a form Home can’t read, so it can’t chat here. Choose another model. If none work, check the provider’s type and address."
@@ -107,7 +108,7 @@ extension HomeServer {
             case .denied: return "The provider doesn’t let your key use this model. Choose another model. If none work, check the key’s permissions on the provider’s website."
             case .model: return "The provider couldn’t find this model for your account. Choose another model."
             case .refused: return "The model answered by declining the test. It may still work in a chat."
-            default: return failure.localizedDescription
+            default: return client.words(for: failure)
             }
         }
     }

@@ -114,7 +114,7 @@ actor ReplyCenter {
                 let failure = error as? ProviderFailure ?? .interrupted
                 if !Task.isCancelled { onSign(.failed(failure)) }
                 // A connection that broke before an answer may still have delivered the request.
-                finish(chat.id, reply, .failed, note: failure.localizedDescription, served: served || failure == .interrupted)
+                finish(chat.id, reply, .failed, note: client.words(for: failure), served: served || failure == .interrupted)
             }
         }
         return chat

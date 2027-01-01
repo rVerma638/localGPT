@@ -138,6 +138,17 @@ final class ProviderClientTests: XCTestCase {
         let local = try ProviderRules.address("http://localhost:11434/v1", kind: .compatible)
         XCTAssertEqual(try ProviderRules.key("", address: local), "")
         XCTAssertThrowsError(try ProviderRules.key("", address: ProviderRules.address(nil, kind: .openAI)))
+        // Another computer of the home needs HTTPS too. In a private network it needs no key.
+        XCTAssertEqual(try ProviderRules.key("", address: ProviderRules.address("https://studio.example.ts.net/v1", kind: .compatible)), "")
+        for other in ["https://example.com/v1", "https://ts.net.example.com/v1", "https://examplets.net/v1"] {
+            XCTAssertThrowsError(try ProviderRules.key("", address: ProviderRules.address(other, kind: .compatible)), other)
+        }
+        for (address, atHome) in [("http://192.168.1.20:11434/v1", true), ("http://10.0.0.2/v1", true), ("http://172.20.0.2/v1", true), ("http://100.100.1.1/v1", true), ("http://studio.local:1234/v1", true),
+                                  ("http://studio.example.ts.net/v1", true), ("http://172.32.0.2/v1", false), ("http://192.168.1.20.example.com/v1", false), ("http://example.com/v1", false)] {
+            XCTAssertThrowsError(try ProviderRules.address(address, kind: .compatible), address) {
+                XCTAssertEqual($0.localizedDescription.contains("unencrypted"), atHome, address)
+            }
+        }
         XCTAssertThrowsError(try ProviderRules.key("two words here", address: local))
         XCTAssertFalse(ProviderRules.validModel("sk-something-pasted-by-mistake"))
     }

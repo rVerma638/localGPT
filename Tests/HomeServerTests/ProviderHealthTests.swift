@@ -127,7 +127,7 @@ final class ProviderHealthTests: HomeTestCase {
             await fake.fail(400, #"{"type":"error","error":{"type":"invalid_request_error","message":"m"}}"#)
             var result = try await browser.object(.post, "/api/admin/providers/\(id)/test", ["model": "small"])
             XCTAssertEqual(result["worked"] as? Bool, false)
-            XCTAssertTrue((result["message"] as? String ?? "").contains("spending limit"))
+            XCTAssertTrue((result["message"] as? String ?? "").contains("turned down the request"))
             var trial = try await self.trial(browser, "small")
             XCTAssertEqual(trial, 0)
             await fake.fail(nil)
@@ -323,5 +323,35 @@ final class ProviderHealthTests: HomeTestCase {
             XCTAssertFalse(browser.received.contains(secret))
             XCTAssertFalse(browser.received.contains(words))
         }
+    }
+
+    /// A model on this Mac has no account, credit or internet connection that could be wrong.
+    func testAModelOnThisMacIsExplainedInItsOwnWay() async throws {
+        try await withHome { owner, _, fake, provider in
+            func note(_ text: String) async throws -> String {
+                let chat = try await owner.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": text])
+                let reply = try await owner.finishedReply(in: try XCTUnwrap(chat["id"] as? String))
+                return reply["note"] as? String ?? ""
+            }
+            // llama.cpp answers this way while it loads.
+            await fake.fail(503, #"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#)
+            var said = try await note("Hi")
+            XCTAssertTrue(said.contains("may still be loading"), said)
+            await fake.fail(404)
+            said = try await note("Hi")
+            XCTAssertTrue(said.contains("doesn’t have this model"), said)
+            await fake.fail(400)
+            said = try await note("Hi")
+            XCTAssertTrue(said.contains("no model is loaded"), said)
+            let tested = try await owner.object(.post, "/api/admin/providers/\(provider)/test", ["model": "small"])
+            XCTAssertTrue((tested["message"] as? String ?? "").contains("no model is loaded"), "\(tested)")
+            await fake.fail(nil)
+            // Nothing runs at this port.
+            let problem = try await owner.call(.post, "/api/admin/providers", ["name": "Ollama", "kind": "compatible", "address": "http://127.0.0.1:9/v1", "key": ""], expect: 400)
+            XCTAssertTrue(((problem as? [String: Any])?["error"] as? String ?? "").contains("“Ollama” isn’t answering on this Mac"), "\(String(describing: problem))")
+        }
+        // A service elsewhere keeps its words.
+        let away = ProviderClient(provider: Provider(id: UUID(), name: "Away", kind: .compatible, address: try XCTUnwrap(URL(string: "https://example.com/v1")), key: ""))
+        XCTAssertEqual(away.words(for: .connection), ProviderFailure.connection.localizedDescription)
     }
 }

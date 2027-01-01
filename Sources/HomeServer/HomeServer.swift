@@ -475,10 +475,10 @@ public final class HomeServer: Sendable {
             throw HomeError.invalid("The provider didn’t accept this key. Check that you copied all of it.")
         } catch ProviderFailure.model {
             throw HomeError.invalid("The provider has no model list at this address. Check the web address.")
-        } catch ProviderFailure.interrupted {
+        } catch ProviderFailure.interrupted where !ProviderRules.isThisMac(provider.address) {
             throw HomeError.invalid("The provider didn’t finish answering. Try again in a moment.")
         } catch let failure as ProviderFailure {
-            throw HomeError.invalid(failure.localizedDescription)
+            throw HomeError.invalid(failure == .interrupted ? client.words(for: .unavailable) : client.words(for: failure))
         }
     }
 

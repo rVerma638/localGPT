@@ -113,7 +113,7 @@ setting("Signing out keeps a device, an admin can remove a lost one, and closing
   for (const device of [phoneOfKim, laptopOfSam]) {
     await look(device);
     await device.heading("Home isn’t open to this device").waitFor();
-    assert.ok(!/secret|Kim|Sam|What would you like/.test((await everything(device)).replace(/^[\w-]{40,}$/gm, "")));
+    assert.ok(!/secret|Kim|Sam|What would you like/.test(await everything(device)));
   }
   await phoneOfKim.button("Try again").press("Enter");
   await phoneOfKim.text("Home still isn’t open to this device.").waitFor();

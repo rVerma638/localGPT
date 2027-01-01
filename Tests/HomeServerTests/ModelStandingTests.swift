@@ -32,7 +32,7 @@ final class ModelStandingTests: HomeTestCase {
             try await self.test("maker/answers-8b", browser, id)
             await fake.fail(404, #"{"status":404,"title":"Not Found","detail":"Function 'made-up': Not found for account 'made-up'"}"#)
             let missing = try await self.test("maker/retired-8b", browser, id)
-            XCTAssertTrue(missing.contains("Choose another model"))
+            XCTAssertTrue(missing.contains("another model"))
             await fake.fail(400, #"{"error":{"code":"unsupported_parameter"}}"#)
             let odd = try await self.test("maker/odd-8b", browser, id)
             XCTAssertTrue(odd.contains("Choose another model"))

@@ -3314,6 +3314,10 @@ const presets = [
   { label: "Anthropic", kind: "anthropic", keys: "https://platform.claude.com/settings/keys" },
   { label: "Google Gemini", kind: "compatible", address: "https://generativelanguage.googleapis.com/v1beta/openai", keys: "https://aistudio.google.com/apikey" },
   { label: "NVIDIA", kind: "compatible", address: "https://integrate.api.nvidia.com/v1", keys: "https://build.nvidia.com/settings/api-keys" },
+  // Their usual addresses. They need no key.
+  { label: "Ollama on this Mac", kind: "compatible", address: "http://127.0.0.1:11434/v1", here: "Ollama" },
+  { label: "LM Studio on this Mac", kind: "compatible", address: "http://127.0.0.1:1234/v1", here: "LM Studio" },
+  { label: "llama.cpp on this Mac", kind: "compatible", address: "http://127.0.0.1:9931/v1", here: "llama.cpp’s server" },
   { label: "Another provider", kind: "compatible", address: "", other: true },
 ];
 
@@ -3373,12 +3377,15 @@ function addSection(added, open) {
     name.lastChild.value = preset.other ? "" : preset.label;
     address.hidden = preset.kind !== "compatible";
     // A known provider needs nothing but a key.
-    more.open = Boolean(preset.other);
+    more.open = Boolean(preset.other || preset.here);
     help.replaceChildren(...preset.keys ? ["Get a key from ", h("a", { href: preset.keys, target: "_blank", rel: "noopener noreferrer" }, preset.label + "’s website"), ", then paste it here."]
-      : ["Works with any service that offers an OpenAI-compatible address, including a model running on this Mac."]);
+      : preset.here ? [`Start ${preset.here} on this Mac first, with a model in it. Questions stay on this Mac, and no key is needed.`]
+      : ["Works with any service that offers an OpenAI-compatible address, including a model on another computer in your private network, at its https address."]);
     address.lastChild.required = preset.kind === "compatible";
     address.lastChild.value = preset.address ?? "";
-    key.lastChild.required = !preset.other;
+    key.lastChild.required = !preset.other && !preset.here;
+    key.hidden = Boolean(preset.here);
+    if (preset.here) key.lastChild.value = "";
   };
   const more = h("details", {}, h("summary", {}, "Name and address"), h("div", { className: "fields" }, name, address));
   const help = h("p", { className: "quiet" });
@@ -3408,9 +3415,15 @@ const providerProblems = {
   connection: ["Can’t be reached", "Check this Mac’s internet connection and the provider’s address."],
 };
 
+/// The same for a model on this Mac, which alone has an address without https.
+const localProblems = {
+  unavailable: ["Not ready", "It may still be loading the model. Try again in a minute."],
+  connection: ["Not running", "Open the app that runs the model on this Mac and check that its server is on."],
+};
+
 /// How the provider did when it was last used, and what to do about a problem.
-function healthLines({ health, keyProven, keyEnding }) {
-  const [word, advice] = providerProblems[health.problem] ?? [health.connected ? "Connected" : "Not used yet"];
+function healthLines({ health, keyProven, keyEnding, address }) {
+  const [word, advice] = (/^http:/.test(address) ? localProblems[health.problem] : null) ?? providerProblems[health.problem] ?? [health.connected ? "Connected" : "Not used yet"];
   return [h("p", {}, h("span", { className: "badge " + (health.problem ? "bad" : health.connected ? "good" : "") }, word), " ",
       h("span", { className: "quiet" }, [health.problem && "Since " + moment(health.failed), health.connected && "Last connected " + moment(health.connected)].filter(Boolean).join(" · "))),
     advice && h("p", {}, advice),

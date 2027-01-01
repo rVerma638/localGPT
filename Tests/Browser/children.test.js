@@ -152,6 +152,9 @@ workflow("A child sees the time that is left, and asks for more", async (home) =
   await child.text("You have 2 questions left today.").waitFor();
   await child.ask("Why is the sky blue?");
   await child.text("You have 1 question left today.").waitFor();
+  // That can show while the answer still arrives, and Home takes no other question before it's there.
+  await child.text("Hello from the stand-in.").waitFor();
+  await child.button("Send").waitFor();
   // The last question of the day can still be stopped, and then the box goes away.
   await child.send("Tell me more [hold]");
   await child.text("That’s all for today.").waitFor();

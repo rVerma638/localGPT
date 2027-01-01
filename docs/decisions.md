@@ -603,6 +603,16 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
+## ADR 062 · Models on this Mac and at home
+
+**1 January 2027 · [#172](https://github.com/rVerma638/localGPT/issues/172), on a branch.** Only a made-up server has been used.
+
+- **Ollama, LM Studio and llama.cpp are on the list,** each with its usual address on this Mac (ports [11434](https://docs.ollama.com/openai), [1234](https://lmstudio.ai/docs/developer/openai-compat) and [9931](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)). They need no key. An older llama.cpp may answer elsewhere, so the address can be changed.
+- **No plain HTTP to another computer,** also not inside the home. Questions, passages from files and the chat so far would cross the Wi-Fi where every device on it could read them. Home says so when someone enters such an address.
+- **A model on another computer needs an https address.** In a [Tailscale network](household-access.md), Tailscale Serve gives that computer one. Home asks for no key at an address under `ts.net`, because such servers have none. Anywhere else a key stays necessary.
+- **Problems have their own words.** A model on this Mac isn't running, is still loading or isn't downloaded. Internet, credit and the provider's website have nothing to do with it.
+- **No price is assumed.** Costs leave these models out and say so. An admin who wants them counted enters 0 as the price.
+
 ## ADR 058 · Adding services by MCP or directly
 
 **1 January 2027 · [#152](https://github.com/rVerma638/localGPT/issues/152), on a branch stacked on #150.** The server part. The page is [#153](https://github.com/rVerma638/localGPT/issues/153). Only made-up services on the test machine have been used.

@@ -193,6 +193,19 @@ struct ProviderClient: Sendable {
         ChatInstructions.setting(model: model.id, provider: provider.name, onThisMac: ProviderRules.isThisMac(provider.address))
     }
 
+    /// What went wrong, for someone at home. A model on this Mac has other causes than a service on the internet.
+    func words(for failure: ProviderFailure) -> String {
+        guard ProviderRules.isThisMac(provider.address) else { return failure.localizedDescription }
+        switch failure {
+        case .connection: return "“\(provider.name)” isn’t answering on this Mac. Open the app that runs the model there and check that its server is on."
+        case .unavailable: return "“\(provider.name)” on this Mac isn’t ready. It may still be loading the model. Try again in a minute. Nothing was retried."
+        case .model: return "“\(provider.name)” on this Mac doesn’t have this model. Download or load it there, or start a new chat with another model."
+        case .rejected: return "“\(provider.name)” on this Mac turned down the request. The chat may be too long for this model, or no model is loaded there."
+        case .interrupted: return "The model on this Mac stopped before the reply was complete. The Mac may be short of memory. Nothing was retried, so you can send your question again."
+        default: return failure.localizedDescription
+        }
+    }
+
     /// `output` is the longest reply the provider may write, in tokens.
     func replyRequest(model: ProviderModel, messages: [Message], instructions: String, output: Int) throws -> URLRequest {
         let turns = messages.map { ["role": $0.role, "content": $0.text] }
@@ -365,7 +378,7 @@ enum ProviderRules {
 
     static func key(_ text: String, address: URL) throws -> String {
         let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty && isThisMac(address) { return key }
+        if key.isEmpty && needsNoKey(address) { return key }
         guard (8...4096).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw HomeError.invalid("Paste the whole API key, with no spaces.")
         }
@@ -385,7 +398,19 @@ enum ProviderRules {
         ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
     }
 
-    /// Keys only travel over HTTPS. Plain HTTP is allowed for a model running on this Mac.
+    /// A model on this Mac, or on another computer of the household's private network. Only that network reaches it there,
+    /// and the usual servers have no key.
+    static func needsNoKey(_ url: URL) -> Bool { isThisMac(url) || url.scheme == "https" && url.host?.lowercased().hasSuffix(".ts.net") == true }
+
+    /// An address that only exists inside a home. Nothing is allowed for it, it only gets a better explanation.
+    private static func isHomeNetwork(_ host: String) -> Bool {
+        let host = host.lowercased(), parts = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+        if host.hasSuffix(".local") || host.hasSuffix(".ts.net") { return true }
+        guard parts.count == 4, host.split(separator: ".").count == 4 else { return false }
+        return parts[0] == 10 || parts[0] == 192 && parts[1] == 168 || parts[0] == 172 && (16...31).contains(parts[1]) || parts[0] == 100 && (64...127).contains(parts[1])
+    }
+
+    /// Keys and questions only travel over HTTPS. Plain HTTP is allowed for a model running on this Mac.
     static func address(_ text: String?, kind: Provider.Kind) throws -> URL {
         let standard = ["openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com/v1"]
         var text = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -394,6 +419,9 @@ enum ProviderRules {
         guard let parts = URLComponents(string: text), let url = parts.url, parts.host?.isEmpty == false,
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
               parts.scheme == "https" || (parts.scheme == "http" && isThisMac(url)) else {
+            if let parts = URLComponents(string: text), parts.scheme == "http", isHomeNetwork(parts.host ?? "") {
+                throw HomeError.invalid("Questions to this computer would cross your network unencrypted, so Home doesn’t use this address. Run the model on this Mac, or give that computer an https address in your private network.")
+            }
             throw HomeError.invalid("Enter the provider’s web address, starting with https://.")
         }
         return url

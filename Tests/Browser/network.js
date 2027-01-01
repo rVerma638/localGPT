@@ -83,7 +83,9 @@ const look = (person) => person.page.evaluate(() => { dispatchEvent(new Event("f
 const make = (person) => person.button("Make a link for a new device");
 /// Everything this page shows or keeps.
 const everything = (person) => person.page.evaluate(() => [document.title, document.body.innerText, ...[...document.querySelectorAll("input, textarea")].map((node) => node.value),
-  ...Object.entries(sessionStorage).flat(), ...Object.entries(localStorage).flat()].join("\n"));
+  ...Object.entries(sessionStorage).flat(), ...Object.entries(localStorage).flat()].join("\n"))
+  // The device's own secret is random, so now and then it has someone's name in it.
+  .then((text) => text.replace(/^[\w-]{40,}$/gm, ""));
 
 /// A workflow with other devices allowed, and a network to them.
 function setting(name, body, options) {
