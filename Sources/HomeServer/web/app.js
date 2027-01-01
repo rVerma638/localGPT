@@ -1703,7 +1703,9 @@ function listener(turn, input, changed, seat) {
     hush();
     // Some browsers read aloud later only if a press started it once.
     speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+    // The same goes for measuring how loud someone is, and waiting for it could take forever.
     const sound = new AudioContext();
+    sound.resume().catch(() => {});
     let left = false;
     hush = () => { left = true; };
     talk.disabled = true;
@@ -1781,8 +1783,6 @@ function converse(seat, sound) {
         if (!starting()) { for (const track of found.getTracks()) track.stop(); return; }
         stream = found;
         sound.createMediaStreamSource(stream).connect(meter);
-        await sound.resume();
-        if (!starting()) return;
       }
       for (const track of stream.getTracks()) track.enabled = true;
       const stop = record(stream);

@@ -10,9 +10,12 @@ async function furnish(home, { microphone = "hum" } = {}) {
 async function stand(person, microphone = "hum") {
   await person.page.addInitScript((microphone) => {
     window.tracks = [];
+    // Made by the press itself, because WebKit keeps a context that is made later silent.
+    let context = null;
+    addEventListener("click", () => { context ??= new AudioContext(); context.resume(); }, true);
     navigator.mediaDevices.getUserMedia = async () => {
       if (microphone === "refused") throw new DOMException("no", "NotAllowedError");
-      const context = new AudioContext(), hum = context.createOscillator(), level = context.createGain(), out = context.createMediaStreamDestination();
+      const hum = context.createOscillator(), level = context.createGain(), out = context.createMediaStreamDestination();
       // Someone who speaks for a moment, is quiet, and speaks again later.
       level.gain.value = 0;
       for (let turn = 0; microphone === "hum" && turn < 20; turn++) {
@@ -21,7 +24,7 @@ async function stand(person, microphone = "hum") {
       }
       hum.connect(level).connect(out);
       hum.start();
-      await context.resume();
+      window.sound = context;
       window.tracks.push(...out.stream.getTracks());
       return out.stream;
     };
@@ -39,13 +42,19 @@ async function stand(person, microphone = "hum") {
   await person.reload();
   await person.message.waitFor();
 }
+/// Waits until the microphone is on. What the page shows instead goes into the error, because a picture can't be read in a log.
+async function listening(person, time) {
+  try { await person.text("Listening…").waitFor({ timeout: time }); } catch {
+    assert.fail("It never listened: " + JSON.stringify(await person.page.evaluate(() => [document.querySelector(".compose")?.innerText, window.sound?.state, typeof MediaRecorder])));
+  }
+}
 const free = (person) => person.page.evaluate(() => window.tracks.every((track) => track.readyState === "ended"));
 
 workflow("Speech becomes text to check before it is sent", async (home) => {
   const owner = await furnish(home);
   await owner.message.fill("Hello.");
   await owner.button("Dictate").click();
-  await owner.text("Listening…").waitFor();
+  await listening(owner);
   assert.equal(await free(owner), false);
   await owner.page.waitForTimeout(1300);
   await owner.picture("voice-listening");
@@ -64,7 +73,7 @@ workflow("Cancelling, or leaving the page, turns the microphone off and keeps no
   for (const leave of [() => owner.button("Cancel").click(), () => owner.goTo("Your account")]) {
     await owner.goTo("New chat");
     await owner.button("Dictate").click();
-    await owner.text("Listening…").waitFor();
+    await listening(owner);
     await leave();
     await eventually("the microphone is off", () => free(owner));
   }
@@ -72,7 +81,7 @@ workflow("Cancelling, or leaving the page, turns the microphone off and keeps no
   assert.equal(await owner.message.inputValue(), "");
   assert.equal(await owner.button("Dictate").isEnabled(), true);
   await owner.button("Dictate").click();
-  await owner.text("Listening…").waitFor();
+  await listening(owner);
   await owner.button("Sign out Sam").click();
   await owner.signInPage.waitFor();
   assert.equal(await free(owner), true);
@@ -82,7 +91,7 @@ workflow("Cancelling, or leaving the page, turns the microphone off and keeps no
 workflow("Silence and a refused microphone are explained", async (home) => {
   const owner = await furnish(home, { microphone: "silent" });
   await owner.button("Dictate").click();
-  await owner.text("Listening…").waitFor();
+  await listening(owner);
   await owner.page.waitForTimeout(1300);
   await owner.button("Done").click();
   await owner.text("didn’t hear any words").waitFor();
@@ -104,14 +113,14 @@ workflow("An admin gets speech ready once for everyone", async (home) => {
   await owner.button("Get it ready").click();
   await owner.text("Ready. Press Dictate").waitFor();
   await kim.button("Dictate").click();
-  await kim.text("Listening…").waitFor();
+  await listening(kim);
 }, { env: { HOME_TEST_SPEECH: "setup:" + WORDS } });
 
 workflow("A child can speak, and the child’s rules still decide", async (home) => {
   const owner = await home.furnish(), child = await home.child(owner);
   await stand(child);
   await child.button("Dictate").click();
-  await child.text("Listening…").waitFor();
+  await listening(child);
   await child.page.waitForTimeout(1300);
   await child.button("Done").click();
   await eventually("the words are there", async () => await child.message.inputValue() === "Tell me about [drugs]");
@@ -149,7 +158,7 @@ workflow("An answer is read aloud by this device’s own voice", async (home) =>
 workflow("Someone talks with Home without typing", async (home) => {
   const owner = await furnish(home), asked = () => home.provider.requests.length;
   await owner.button("Talk").click();
-  await owner.text("Listening…").waitFor();
+  await listening(owner);
   await owner.picture("voice-talk");
   // Nobody presses anything from here on.
   await eventually("the answer was read", async () => (await owner.page.evaluate(() => window.said)).length === 1, 20_000);
@@ -160,7 +169,7 @@ workflow("Someone talks with Home without typing", async (home) => {
 
   await owner.page.evaluate(() => { window.slow = true; });
   await owner.button("Stop and speak").click({ timeout: 20_000 });
-  await owner.text("Listening…").waitFor();
+  await listening(owner);
   await owner.button("End").click();
   assert.equal(await free(owner), true, "the microphone is off");
   assert.equal(await owner.message.isVisible(), true);
@@ -172,7 +181,7 @@ workflow("Someone talks with Home without typing", async (home) => {
 workflow("A conversation ends with its page, and says what went wrong", async (home) => {
   const owner = await furnish(home);
   await owner.button("Talk").click();
-  await owner.text("Listening…").waitFor();
+  await listening(owner);
   await owner.goTo("Your account");
   assert.equal(await free(owner), true);
   await owner.goTo("New chat");
@@ -202,7 +211,7 @@ workflow("Talking fits a small phone", async (home) => {
   await owner.picture("voice-phone");
   assert.equal(await owner.button("Dictate").isVisible(), false, "a phone’s keyboard has it");
   await owner.button("Talk").click();
-  await owner.text("Listening…").waitFor();
+  await listening(owner);
   await owner.picture("voice-phone-talk");
   assert.ok(await owner.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   for (const name of ["I’m done", "End"]) {

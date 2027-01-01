@@ -49,6 +49,7 @@ jobs:
           retention-days: 7
       # GitHub's Macs may have no speech recognition. Then the script says so and passes.
       - name: Say something to localGPT Home
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
         run: bash scripts/test-speech.sh
       - run: bash scripts/build-app.sh
       - run: bash scripts/test-background.sh
