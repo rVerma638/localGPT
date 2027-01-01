@@ -377,3 +377,6 @@ legend { font-weight: 600; font-size: 14px; padding: 0; }
   nav, header, .notice, .spoken, .skip, .paper button, .paper .quiet, .section > :not(div), .column > :not(:has(.paper)) { display: none !important; }
   .paper { background: none; padding: 0; }
 }
+.gate .steps { margin: 8px 0 12px; padding-left: 22px; text-align: left; }
+.gate .steps li { margin-bottom: 6px; }
+.gate .recovery { margin-top: 14px; }

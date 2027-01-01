@@ -289,10 +289,19 @@ function plainPage(title, ...content) {
   top.focus();
 }
 
+/// How to get a new link, for someone holding the device. Only a person signed in on the Mac can make one.
+const newLinkSteps = () => [h("ol", { className: "steps" },
+  h("li", {}, "On the Mac where Home runs, sign in as yourself and open Your account."),
+  h("li", {}, "Choose Make a link for a new device."),
+  h("li", {}, "Open that link on this device, or paste it here. A link works once, and only for a short time.")),
+h("p", { className: "quiet" }, "If you can’t get to the Mac, ask the person who runs this home.")];
+
 /// Home doesn't know this device yet, or someone removed it. What was kept here for Home is worth nothing then.
+/// A link's code is read once and taken out of the address at once, so it stays in neither the history nor a reload.
 function addDevice() {
   const removed = localStorage.getItem("device") !== null, code = codeInLink("device");
   localStorage.removeItem("device");
+  if (code) history.replaceState(null, "", "/");
   if (!code) {
     const problem = rowProblem(), link = field("Link from the Mac", { name: "link", autocomplete: "off", autocapitalize: "off", spellcheck: false });
     // An app on a home screen has no address bar, and a link opens in the browser instead.
@@ -305,21 +314,31 @@ function addDevice() {
       history.replaceState(null, "", "/#device=" + pasted);
       addDevice();
     } }, link, problem, h("button", { type: "submit", className: "main" }, "Continue"));
-    plainPage(removed ? "This device was removed" : "Add this device first", h("p", {}, (removed ? "It can’t open this home any more. To add it again, sign" : "Sign") + " in on the Mac where Home runs, open Your account and make a link for a new device. Then open the link here, or paste it."),
-      form, homeScreenTip());
+    plainPage(removed ? "This device was removed" : "Add this device first",
+      h("p", {}, removed ? "It can’t open this home any more, and nothing of yours is kept on it. To add it again, you need a new link." : "Home needs a link from the Mac to add this device."),
+      newLinkSteps(), form, homeScreenTip());
     return;
   }
+  const recovery = h("div", { className: "recovery", hidden: true },
+    h("p", {}, h("strong", {}, "Was the link used already, or is it old? "), "Then this one won’t work again. Make a new one:"), newLinkSteps(),
+    h("button", { type: "button", onclick: () => addDevice() }, "Paste a new link"));
   gate("Add this device", "Home asks for this once. After that, you sign in here as you do on the Mac.", [
     field("Name for this device", { name: "device", maxLength: 60, autocomplete: "off" }),
     field("Your name", { name: "name", autocomplete: "username", maxLength: 60 }),
     field("Password", { name: "password", type: "password", autocomplete: "current-password" }),
   ], "Add device", async (form) => {
-    const { secret, ...signedIn } = await api("POST", "/devices", { code, ...form });
+    recovery.hidden = true;
+    const { secret, ...signedIn } = await api("POST", "/devices", { code, ...form }).catch((error) => {
+      // The server doesn't say which of the code, name or password was wrong, so each way on is offered.
+      if (error.status === 403) recovery.hidden = false;
+      throw error;
+    });
     localStorage.setItem("device", secret);
     session.start(signedIn);
     history.replaceState(null, "", "/");
     await openHome();
   });
+  root.querySelector(".gate form").append(recovery);
   const tip = homeScreenTip();
   if (tip) root.querySelector(".gate > div").append(tip);
 }
