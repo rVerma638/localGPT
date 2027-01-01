@@ -179,11 +179,20 @@ workflow("An account that can't be reached says so and can be reconnected, and a
 });
 
 workflow("Without connections on the server the menu doesn't offer them", async (home) => {
-  const owner = await home.person("Sam");
+  // A server without #150 answers 404, whatever the test server in this build has.
+  const asked = new Map();
+  const absent = (person) => person.page.route(/\/api\/connections$/, (route) => {
+    asked.set(person.name, (asked.get(person.name) ?? 0) + 1);
+    return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "Not found." }) });
+  });
+  const owner = await home.person("Sam"), kim = await home.person("Kim");
+  await absent(owner);
+  await absent(kim);
   await owner.createHome();
-  const kim = await home.member(owner);
+  await kim.join(await owner.invite("Kim"));
   for (const person of [owner, kim]) {
     await person.page.getByRole("button", { name: "Your account", exact: true }).waitFor();
+    await eventually(`${person.name}'s page asked`, () => asked.get(person.name) > 0);
     assert.equal(await person.button("Connections").isVisible(), false, person.name);
   }
 });
