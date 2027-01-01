@@ -2153,7 +2153,9 @@ function cite(holder, { citations, state }) {
 const kindName = { pdf: "PDF", text: "Text", note: "Text", fact: "Fact" };
 const sizeName = (bytes) => bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
 const count = (number, word) => `${number.toLocaleString()} ${word}${number === 1 ? "" : "s"}`;
-const describe = (entry) => entry.kind === "fact" ? "Fact"
+/// A photo is kept like a PDF of one page, and only its name tells.
+const isPicture = ({ kind, title }) => kind === "pdf" && /\.(jpe?g|png|hei[cf]|tiff?|webp)$/i.test(title);
+const describe = (entry) => entry.kind === "fact" ? "Fact" : isPicture(entry) ? "Photo · " + sizeName(entry.bytes)
   : [kindName[entry.kind], count(entry.length, entry.kind === "pdf" ? "page" : "line"), sizeName(entry.bytes)].join(" · ");
 
 // Photos
@@ -2224,7 +2226,7 @@ function addMenu(parts) {
   return { panel, button };
 }
 
-const fileTypes = ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,text/*,application/pdf";
+const fileTypes = ".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.log,.html,.htm,.rtf,text/*,application/pdf";
 /// Adds one file on the home Mac. `same` throws if someone else signed in meanwhile: what is left must not go to them.
 async function addFile(path, file, same) {
   same();
@@ -2513,7 +2515,7 @@ async function openReader(id, ordinal = 0, fingerprint) {
     tools.append(h("span", { className: "quiet" }, describe(entry)), save);
     body.replaceChildren(...[
       fingerprint && entry.fingerprint !== fingerprint && h("p", { className: "bad", role: "note" }, "This was corrected after the reply. The text below is the corrected version."),
-      entry.unreadPages > 0 && h("p", { className: "quiet" }, `${count(entry.unreadPages, "page")} had no readable text, such as a scan, and can’t be searched.`),
+      entry.unreadPages > 0 && h("p", { className: "quiet" }, `${count(entry.unreadPages, "page")} had no text that could be read, and can’t be searched.`),
       problem, passages[0]?.page && pagePicture(id, passages[0].page), earlier, text, later].filter(Boolean));
   } catch (error) {
     title.textContent ||= "Can’t open this";
@@ -3193,7 +3195,7 @@ function factSection(canShare, take, project) {
 function uploadSection(canShare, take, project) {
   const results = h("ul", { className: "results" });
   const share = shareChoice(canShare);
-  const input = h("input", { type: "file", multiple: true, accept: fileTypes, onchange: async () => {
+  const input = h("input", { type: "file", multiple: true, accept: fileTypes + ",image/*", onchange: async () => {
     const files = [...input.files], shared = Boolean(share && share.querySelector("input").checked);
     input.disabled = true;
     results.replaceChildren();
@@ -3211,7 +3213,7 @@ function uploadSection(canShare, take, project) {
     input.value = "";
     input.disabled = false;
   } });
-  return h("section", { className: "section" }, h("h2", {}, "Add files"), h("p", { className: "quiet" }, "PDF and plain text, up to 50 MB each. Scanned pages can’t be read yet. Files stay encrypted on the home Mac."),
+  return h("section", { className: "section" }, h("h2", {}, "Add files"), h("p", { className: "quiet" }, "PDF, text and photos of something written, up to 50 MB each. The home Mac reads the words in photos and scans, so check what matters. Files stay encrypted on the home Mac."),
     share, h("label", {}, "Choose files", input), h("div", { role: "status" }, results));
 }
 

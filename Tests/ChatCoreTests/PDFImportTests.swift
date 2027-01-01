@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import PDFKit
 import XCTest
 @testable import ChatCore
@@ -61,5 +62,71 @@ final class PDFImportTests: XCTestCase {
         XCTAssertThrowsError(try FileImport.load(link))
         XCTAssertThrowsError(try FileImport.load(folder))
         XCTAssertThrowsError(try FileImport.load(folder.appendingPathComponent("missing.txt")))
+    }
+
+    /// A white picture with large black words, like a photo of a letter.
+    private func photo(_ words: String, type: String = "public.jpeg", turned: Int = 1) throws -> Data {
+        let size = turned == 6 ? CGSize(width: 1000, height: 1400) : CGSize(width: 1400, height: 1000)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1400, height: 1000, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 1400, height: 1000))
+        if turned == 6 {
+            // The camera was held upright, so the saved picture lies on its side and says how to turn it.
+            context.translateBy(x: 1400, y: 0)
+            context.rotate(by: .pi / 2)
+        }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: 56)])
+            .draw(in: CGRect(origin: .zero, size: size).insetBy(dx: 80, dy: 80))
+        NSGraphicsContext.current = nil
+        let data = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(data, type as CFString, 1, nil))
+        CGImageDestinationAddImage(target, try XCTUnwrap(context.makeImage()), [kCGImagePropertyOrientation: turned] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        return data as Data
+    }
+
+    /// A PDF whose pages are pictures, as a scanner makes it.
+    private func scan(_ pages: [String]) throws -> Data {
+        let pdf = PDFDocument()
+        for (index, words) in pages.enumerated() {
+            pdf.insert(try XCTUnwrap(PDFPage(image: XCTUnwrap(NSImage(data: photo(words))))), at: index)
+        }
+        return try XCTUnwrap(pdf.dataRepresentation())
+    }
+
+    func testReadsScannedPages() throws {
+        let bytes = try scan(["The boiler engineer comes on Friday", "", "The garden gate is painted green"])
+        let letter = try document(bytes)
+        XCTAssertEqual(letter.length, 3)
+        XCTAssertEqual(letter.unreadPages, 1)
+        XCTAssertEqual(letter.passages.map(\.place.start), [1, 3])
+        XCTAssertTrue(letter.passages[0].text.contains("boiler engineer"), letter.passages[0].text)
+        XCTAssertTrue(letter.passages[1].text.contains("garden gate"), letter.passages[1].text)
+        // Out of time: what wasn't read is counted, never silently left out.
+        XCTAssertThrowsError(try FileImport.pdf(title: "x.pdf", bytes: bytes, scanLimit: .zero)) { XCTAssertEqual($0 as? FileImport.Failure, .scanned) }
+    }
+
+    func testReadsPhotosOfSomethingWritten() throws {
+        for (type, turned) in [("public.jpeg", 1), ("public.png", 1), ("public.jpeg", 6), ("public.heic", 1)] {
+            let bytes = try photo("The boiler engineer comes on Friday", type: type, turned: turned)
+            guard case .document(let letter) = try FileImport.content(title: "Letter", bytes: bytes) else { return XCTFail(type) }
+            XCTAssertEqual(letter.format, .pdf)
+            XCTAssertEqual(letter.length, 1)
+            XCTAssertEqual(letter.original, bytes)
+            XCTAssertTrue(letter.passages.first?.text.contains("boiler engineer") == true, "\(type) \(turned): \(letter.passages.map(\.text))")
+            let picture = try XCTUnwrap(FileImport.picture(ofPage: 1, in: bytes).flatMap(NSBitmapImageRep.init(data:)))
+            XCTAssertEqual(picture.pixelsHigh > picture.pixelsWide, turned == 6)
+            XCTAssertNil(FileImport.picture(ofPage: 2, in: bytes))
+        }
+        XCTAssertThrowsError(try FileImport.content(title: "x.jpg", bytes: photo(""))) { XCTAssertEqual($0 as? FileImport.Failure, .picture) }
+    }
+
+    func testReadsRTF() throws {
+        let bytes = Data("{\\rtf1\\ansi{\\fonttbl\\f0 Helvetica;}\\f0 The boiler code is \\b 4417\\b0 .}".utf8)
+        let note = try document(bytes)
+        XCTAssertEqual(note.format, .text)
+        XCTAssertEqual(note.passages.map(\.text), ["The boiler code is 4417."])
     }
 }

@@ -41,6 +41,19 @@ final class DigestTests: HomeTestCase {
         XCTAssertEqual(try restarted.runs(of: person).count, 2)
     }
 
+    func testASavedWebPageGivesItsWords() throws {
+        let store = try HomeStore(folder: folder, key: key)
+        let person = try store.createOwner(name: "Sam", password: try PasswordHash("correct horse battery")).id
+        let page = Data("<html><style>p {}</style><p>- [x] order cables</p>\n\n<p>- [ ] renew &amp; print permit</p></html>".utf8)
+        guard case .document(let document) = try FileImport.content(title: "Week.html", bytes: page) else { return XCTFail() }
+        let library = try store.library(of: person), file = try library.add(document)
+        try store.addDigest("Week", files: [file], for: person)
+        try store.runNow(try XCTUnwrap(store.digests(of: person).first).id, for: person)
+        XCTAssertEqual(try store.runs(of: person).first?.citations.map(\.line), [2], "the open item, as its line in the words")
+        let entry = try XCTUnwrap(library.entries().first)
+        XCTAssertEqual(FileImport.text(of: entry, in: page), "- [x] order cables\n- [ ] renew & print permit\n")
+    }
+
     func testTwoServersCannotBothSaveARun() throws {
         let (store, person, _, digest) = try start()
         try store.addSchedule(daily(13), for: digest, of: person, now: noon)

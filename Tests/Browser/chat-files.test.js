@@ -24,7 +24,7 @@ workflow("A file is added to one chat, named before Send, and goes only with the
   // A file that can't be read doesn't hold up the one after it.
   await adding(owner).setInputFiles([{ name: "Lamp.zip", mimeType: "application/zip", buffer: Buffer.from([0x89, 0x50, 0, 0xff]) }, boiler]);
   await owner.text("Added Boiler.txt. Nothing was sent.").waitFor();
-  await owner.text("Lamp.zip: This file is not UTF-8 text or a PDF.").waitFor();
+  await owner.text("Lamp.zip: This file is not text, a PDF or a photo.").waitFor();
   await goes(owner, "Boiler.txt");
   await owner.text("Nothing is sent until you press Send.").waitFor();
   // The same file under another name is the one that is here.

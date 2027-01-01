@@ -12,6 +12,16 @@
 
 **Not checked yet:** what real models make of it.
 
+## ADR 063 · Reading scans, photos and older text
+
+**1 January 2027 · On a branch.** The owner asked for everyday files at home: PDF, JPEG and text. Word and Excel are left out for now.
+
+- **Words in pictures are read on the Mac,** with Apple's Vision. Nothing leaves it. This covers PDF pages without text and photos added as files. The result can hold mistakes, so a citation shows the page or photo beside the words.
+- **A photo is kept like a PDF of one page.** The original stays as it was, including any place the camera saved in it, and there is no new kind of file or database version. An earlier version of Home can search such a photo, but can't show it. A photo without words is refused, because nothing in it could be searched.
+- **One file gets 40 seconds for its scanned pages.** Browsers give up on an upload that takes much longer. Pages left after that are counted as unread, like pages where nothing was found. Revisit with reading in the background if long scans are common.
+- **A page that has any text isn't read as a picture,** also when that text is only a stamp from the scanning app.
+- **Text in other forms.** UTF-16 and older Western European Windows text are converted. Another alphabet in an old encoding is refused, because guessing would turn it into nonsense. Saved web pages and RTF give their words without the code. Nothing in a web page is run or loaded. The original is kept, and citations count the lines of the text taken from it.
+
 ## ADR 046 · The children's words and choices in one text file
 
 **27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts start off (ADR 051).
@@ -664,7 +674,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 - **Limits:** four photos a question, 1.5 MB each after they are made smaller, 1 GB for each person.
 - **Other devices can add photos,** because a phone is where most are. Other files are still added on the Mac.
 - **Children can't,** because their questions are checked by the words, which say nothing about a photo. If an account becomes a child's, photos in its earlier chats aren't sent any more.
-- **Not covered:** Word, Excel and PowerPoint files, scanned PDFs, and photos in Files and facts.
+- **Not covered:** Word, Excel and PowerPoint files. Scanned PDFs and photos in Files and facts came with ADR 063.
 
 `POST /api/messages` takes `photos`, a list of JPEGs in base64. `GET /api/chats/:id` lists their IDs as `photos` in a question, and `GET /api/photos/:id` answers with one. The chat file moves to version 7, one way.
 
