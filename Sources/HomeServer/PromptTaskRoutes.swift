@@ -209,7 +209,7 @@ extension HomeServer {
         let account = try store.db.locked { try store.active(person) }
         let (provider, model) = try proven(task.choice)
         let zone = TimeZone(identifier: task.timing.zoneID) ?? .current
-        let instructions = ChatInstructions.forSend(text: try store.instructions(), at: clock(), in: zone)
+        let instructions = ChatInstructions.forSend(text: try store.instructions(), at: clock(), in: zone, setting: ProviderClient(provider: provider).setting(of: model))
         let bill = ReplyBill(reserve: { bytes, output in
             // Right before sending, on the actor that also stops a person's replies.
             try store.checkStillWanted(task, for: person, again: again)

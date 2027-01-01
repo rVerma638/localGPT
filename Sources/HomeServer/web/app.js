@@ -3133,7 +3133,7 @@ function instructionsSection({ text, standard }) {
       saved.textContent = "Saved. New messages will use this.";
     });
   } }, h("label", {}, "Instructions for every chat", input),
-  h("p", { className: "quiet" }, "Sent to the provider with each message, along with the date and time. Don’t put anything private here."),
+  h("p", { className: "quiet" }, "Sent to the provider with each message, along with the date and time, and the names of the model and provider, so the AI can say where it runs. Don’t put anything private here."),
   problem, h("div", { className: "row" }, save,
     h("button", { type: "button", onclick: () => { input.value = standard; saved.textContent = "Not saved yet."; } }, "Use the standard text"), saved)));
 }
