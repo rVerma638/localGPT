@@ -17,7 +17,7 @@ jobs:
         os: [macos-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     # The Intel Mac needs about 40 minutes, and longer on a slow day.
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
