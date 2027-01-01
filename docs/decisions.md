@@ -2,6 +2,16 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 054 · What a model is told about itself
+
+**1 January 2027.** A model said that it ran on the home's Mac, because it was told only about localGPT and "this Mac's" time.
+
+- **Home adds one paragraph to each question:** the app runs on the home's Mac, which model this is, and that it runs at the provider with the name the admin gave it, or is reached at an address on the same Mac. It says nothing about "the cloud", because an address elsewhere can also be a computer of the household.
+- **It is made from the provider's settings, not written by hand,** so it stays right when a chat uses another model. Everything else in **Instructions for every chat** stays the admin's to change. The standard text there now calls localGPT a private app for one household.
+- **The provider learns** the name that the admin gave it. It already knew the model.
+
+**Not checked yet:** what real models make of it.
+
 ## ADR 046 · The children's words and choices in one text file
 
 **27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts start off (ADR 051).
