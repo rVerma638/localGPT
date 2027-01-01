@@ -222,6 +222,11 @@ workflow("Connections work by keyboard on a 320-pixel screen", async (home) => {
   await kim.join(await owner.invite("Kim"));
   // Narrowed after joining, because Sign out is behind the menu at this width.
   await kim.page.setViewportSize({ width: 320, height: 640 });
+  // The menu asks once when the home opens, and again at the next look if that question went unanswered.
+  await eventually("the menu offers Connections", () => kim.page.evaluate(() => {
+    if (document.querySelector("#connections").hidden) dispatchEvent(new Event("focus"));
+    return !document.querySelector("#connections").hidden;
+  }));
   await kim.goTo("Connections");
   const connect = card(kim, "Calendar").getByRole("button", { name: "Connect", exact: true });
   await connect.focus();
