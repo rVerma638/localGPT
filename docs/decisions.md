@@ -182,7 +182,7 @@ home.v1.db moves to version 14, one way.
 
 ## ADR 038 · Handing schedules over
 
-**26 December 2026 · [#52](https://github.com/rVerma638/localGPT/issues/52), on a branch.** Adds to ADR 037. Like the import, it can't be started yet except by tests with invented data.
+**26 December 2026 · [#52](https://github.com/rVerma638/localGPT/issues/52), on a branch.** Adds to ADR 037. Stage can't do this (ADR 060).
 
 - **One owner of a schedule at any time.** An imported schedule belongs to localGPT.app until the owner asks Home to take it over. Then the app is stopped first, and Home starts after that.
 - **The app's own rules do the stopping.** Whoever holds the file `control` decides, nothing is published once `stopped` exists, and a stopped schedule never starts again. Home writes that one empty file, and nothing else, in the app's folder.
@@ -195,7 +195,7 @@ home.v1.db moves to version 14, one way.
 
 ## ADR 037 · Importing localGPT.app's data
 
-**26 December 2026 · [#48](https://github.com/rVerma638/localGPT/issues/48), on a branch.** Completes the first part of ADR 022. No one can start it yet: neither app names a source, so only tests with invented data reach it. The real app still needs a way to get the owner's permission.
+**26 December 2026 · [#48](https://github.com/rVerma638/localGPT/issues/48), on a branch.** Completes the first part of ADR 022. The owner starts it on the Backup page (ADR 060).
 
 - **Into the owner's own account,** by the owner alone. Nobody else sees what comes in.
 - **Chosen by the owner.** Chats, files, facts and digests can be picked one by one, and all come by default. The files of a chosen chat or digest come along.
@@ -442,9 +442,27 @@ A provider's list shows neither that a key works nor that a model can chat. Home
 
 Status and choices are stored as settings, so the database version stays the same. A build from before this ignores them and shows a model that doesn't work here as not tried.
 
+## ADR 060 · Asking this Mac for localGPT.app's data
+
+**1 January 2027 · Step 7, on a branch.** Completes ADR 022, 037 and 038, which no app could start. Now localGPT Home can, and so can Stage. Tested with invented data only.
+
+- **Home knows the folder, not the key.** The data is where localGPT.app keeps it in the same Mac account, `Application Support/localGPT`. Its key is in the login keychain and belongs to localGPT.app. No request can name either.
+- **The Mac is asked only when the owner wants to look.** Starting Home or opening the Backup page reads nothing but whether the files exist. Previewing or choosing asks macOS for the key, and macOS asks whoever sits at the Mac for the password of the account. So it takes both Home's owner and the Mac's user. Only the page on this Mac can ask, never another device.
+- **A question of its own.** Typing a password can take minutes, longer than a browser waits for an answer. `POST /api/migration/open` starts the question and returns at once, and the page looks at `GET /api/migration` until it is settled. There is never a second question while one is open.
+- **For half an hour.** Home keeps the key in memory until 30 minutes after the last use, for that owner only, and never saves it. "Always Allow" in macOS's window spares the question next time, but only until Home is updated, because each build is signed anew.
+- **Stage can try the import, not the handoff.** It copies into its own data and leaves localGPT.app as it is, so the real Home can bring over the same things later. Taking over a schedule would end one that the household uses, so Stage refuses that.
+- **Checked on GitHub's Macs** by `scripts/test-desktop-import.sh`: the built app, the real folder names and a keychain with made-up keys. The window in which macOS asks has to be checked by a person.
+
+| Address | Who | Answer |
+|---|---|---|
+| `GET /api/migration` | owner | `{available, step, problem?}`. `step` is `closed`, `asking` or `open`, and `problem` is `refused`, `unavailable` or `missing` |
+| `POST /api/migration/open` | owner | the same |
+
+The other addresses under `/api/migration` answer 409 until `step` is `open`. No database version changes.
+
 ## ADR 022 · Reading localGPT.app's data
 
-**26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. Nothing uses it yet: no page, address or app start calls it.
+**26 December 2026 · First part of step 7 ([#42](https://github.com/rVerma638/localGPT/issues/42)), on a branch.** `DesktopReader` lists what could move to Home. ADR 060 says how Home gets to the folder and the key.
 
 - **The caller names the folder and the key.** The reader never looks for the real folder, never asks the Keychain and never reads provider keys, which people enter again in Home.
 - **The original isn't touched.** Opening a database can write to it, so the library is opened from an encrypted copy in another folder, which is removed afterwards. The folder is compared before and after reading, and a change in between stops the reading.
@@ -463,7 +481,7 @@ Status and choices are stored as settings, so the database version stays the sam
 | Provider keys, unfinished replies | All | Not moved. A waiting reply is reported, so the app can save it first. |
 
 - **What is missing is counted, not named.** Messages about gone files or unreadable results hold only numbers, so they can be shown and logged.
-- **Preview (#45).** The owner can see counts, duplicates, what can't move, where it would go and ways back, on the Backup page. It reads both sides and changes neither. The answer holds only counts and fixed words. No request can name a folder or a key: they come from whoever starts the server, and neither app passes them yet, so only the tests show it. Something is a duplicate when the same person already has the same text, or when it is in localGPT.app twice.
+- **Preview (#45).** The owner can see counts, duplicates, what can't move, where it would go and ways back, on the Backup page. It reads both sides and changes neither. The answer holds only counts and fixed words. No request can name a folder or a key: they come from whoever starts the server. Something is a duplicate when the same person already has the same text, or when it is in localGPT.app twice.
 - **Not covered.** The import (#48) and handing over schedules (#52).
 
 ## ADR 020 · Everyday chat in Home

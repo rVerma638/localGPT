@@ -179,7 +179,7 @@ final class DeviceAccessTests: HomeTestCase {
             "GET /api/diagnostics",
             // These would write files on the Mac or read another app's data there.
             "GET /api/backup/plan", "PUT /api/backup/plan", "DELETE /api/backup/plan", "POST /api/backup/plan/run",
-            "GET /api/migration", "POST /api/migration/contents", "POST /api/migration/preview", "POST /api/migration/import",
+            "GET /api/migration", "POST /api/migration/open", "POST /api/migration/contents", "POST /api/migration/preview", "POST /api/migration/import",
             "POST /api/migration/schedules/:id",
             // These came after the list was made. The page for other devices (#44) decides which of them it needs.
             "GET /api/rules", "GET /api/admin/people/:id/rules", "PATCH /api/admin/people/:id/rules",

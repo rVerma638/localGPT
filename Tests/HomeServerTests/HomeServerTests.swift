@@ -226,6 +226,16 @@ class HomeTestCase: XCTestCase {
         try await browser.call(.post, "/api/setup", ["code": server.setupCode, "name": "Sam", "password": "correct horse battery"])
     }
 
+    /// Lets the owner at `browser` read made-up localGPT.app data, as someone at the Mac would.
+    func openDesktop(_ browser: Browser) async throws {
+        var step = try await browser.object(.post, "/api/migration/open", [:])["step"] as? String
+        for _ in 0..<500 where step == "asking" {
+            try await Task.sleep(for: .milliseconds(10))
+            step = try await browser.object(.get, "/api/migration")["step"] as? String
+        }
+        XCTAssertEqual(step, "open")
+    }
+
     func turnOff(_ feature: HomeFeature, _ server: HomeServer) throws {
         try server.store.turn([feature: false], by: try XCTUnwrap(try server.store.people().first { $0.role == .owner }).id)
     }

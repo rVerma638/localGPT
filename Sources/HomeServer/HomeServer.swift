@@ -34,20 +34,20 @@ public final class HomeServer: Sendable {
     let build: String
     let edition: HomeEdition
     private let port: Int
-    let desktop: DesktopSource?
+    let desktop: DesktopAccess?
     /// Held for as long as this object lives.
     private let lock: FolderLock?
 
     /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort,
-                            desktop: DesktopSource? = nil, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
+                            desktop: DesktopAccess? = nil, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
         try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, features: [], edition: edition)
     }
 
     /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
     /// `features` are on from the start, unless someone turned them off. In the app only an admin turns them on.
-    package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, features: Set<HomeFeature>,
+    package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopAccess?, features: Set<HomeFeature>,
                              edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
@@ -56,7 +56,7 @@ public final class HomeServer: Sendable {
         return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition)
     }
 
-    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
+    init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopAccess? = nil,
          features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition()) throws {
         self.lock = lock
         self.desktop = desktop
@@ -143,6 +143,7 @@ public final class HomeServer: Sendable {
         addProviders(to: router)
         addBackup(to: router)
         addBackupPlan(to: router)
+        addDesktopAccess(to: router)
         addMigration(to: router)
         addMigrationImport(to: router)
         addScheduleHandoff(to: router)

@@ -2,12 +2,10 @@ import ChatCore
 import Foundation
 import Hummingbird
 
-/// Where localGPT.app's data is. Neither app sets this yet, so only tests with invented data can see the preview.
-public struct DesktopSource: Sendable {
+/// localGPT.app's data, once it may be read. `DesktopAccess` hands it out.
+struct DesktopSource: Sendable {
     let folder: URL
     let key: Data
-
-    public init(folder: URL, key: Data) { (self.folder, self.key) = (folder, key) }
 }
 
 /// What moving localGPT.app's data into Home would do. It holds only counts and fixed words, never a title, text, ID,
@@ -78,24 +76,14 @@ extension HomeStore {
 }
 
 extension HomeServer {
-    /// No request can name a folder or a key. They come only from whoever starts the server.
     func addMigration(to router: Router<BasicRequestContext>) {
-        router.get("/api/migration") { request, _ in
-            _ = try self.owner(request)
-            return try Self.json(["available": self.desktop != nil])
-        }
         router.post("/api/migration/preview") { request, _ in
-            let owner = try self.owner(request)
-            guard let desktop = self.desktop else { throw HomeError.missing("There is nothing to move from localGPT.app here.") }
-            do {
+            try Self.json(try self.withDesktop(request) { desktop, owner in
                 let preview = try self.store.preview(desktop, for: owner)
                 // Reading can take a while, and the role may have changed meanwhile.
                 guard try self.owner(request).id == owner.id else { throw HomeError.notYours }
-                return try Self.json(preview)
-            } catch let error as DesktopReadError {
-                // Its words are safe to show, and hold nothing from the data.
-                throw HomeError.invalid(error.localizedDescription)
-            }
+                return preview
+            })
         }
     }
 }

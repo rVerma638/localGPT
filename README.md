@@ -118,6 +118,7 @@ The first time, an admin has to press one of them on the Mac where Home runs and
 - **Backup.** The owner makes a backup code, prints it, and downloads a backup file. Keep them apart, and off this Mac. Backups are made only when you ask.
 - **Files and facts.** Add PDF and text files or short facts, for yourself or, as an admin, for everyone. In a chat choose **Ask files**, or add a file to that chat only. Their names are above Send, and you can change them between questions. Replies cite passages you can open.
 - **Digests.** Pick up to four text files, and Home lists their open checklist items or first lines, with links to each line. Run one by hand, or once, daily or weekly. The browser can be closed, but Home must be on. A run missed by over an hour is skipped. Nothing is sent to a provider.
+- **Bring over localGPT.app.** On the same Mac account, the owner opens Backup and, under **Move from localGPT.app**, previews and chooses chats, files, facts, digests and schedules. macOS asks for the password of the account, because the data is locked with localGPT.app's key. Choose **Allow**. localGPT.app keeps everything, and doing it again adds nothing twice. Provider keys don't come along. Stage can do this too, as a trial, but never takes over a schedule.
 - **Move to another Mac.** Turn Home off on the old Mac. On the new one, open localGPT Home, choose **Open in Browser**, then **Restore a backup instead**. Everyone signs in again with the password they had, and starts their schedules again.
 
 ### Features that start off

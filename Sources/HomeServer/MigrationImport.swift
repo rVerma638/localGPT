@@ -322,22 +322,17 @@ private extension DesktopContents.Chat.Service {
 }
 
 extension HomeServer {
-    /// Neither answer is given to anyone but the owner, and neither app offers it yet, because none names a source.
+    /// Neither answer is given to anyone but the owner.
     func addMigrationImport(to router: Router<BasicRequestContext>) {
-        @Sendable func reading<T>(_ request: Request, _ body: (DesktopSource, Account) throws -> T) throws -> T {
-            let owner = try self.owner(request)
-            guard let desktop else { throw HomeError.missing("There is nothing to move from localGPT.app here.") }
-            do { return try body(desktop, owner) } catch let error as DesktopReadError { throw HomeError.invalid(error.localizedDescription) }
-        }
         router.post("/api/migration/contents") { request, _ in
-            let contents = try reading(request) { desktop, _ in try self.store.migrationContents(desktop) }
+            let contents = try self.withDesktop(request) { desktop, _ in try self.store.migrationContents(desktop) }
             _ = try self.owner(request)
             return try Self.json(contents)
         }
         router.post("/api/migration/import") { request, _ in
             _ = try self.owner(request)
             let choice = try await Self.body(MigrationChoice.self, request)
-            return try Self.json(try reading(request) { desktop, owner in
+            return try Self.json(try self.withDesktop(request) { desktop, owner in
                 try self.store.migrate(desktop, choice, for: owner) {
                     guard try self.owner(request).id == owner.id else { throw HomeError.notYours }
                 }

@@ -1,6 +1,7 @@
 import AppKit
 import ChatCore
 import HomeServer
+import Security
 import SwiftUI
 
 /// The same signed program is the app and, when macOS starts it with an argument, the background service.
@@ -79,6 +80,17 @@ enum HomeFiles {
         let key = HomeServer.newKey()
         try keychain.add(key, for: "main")
         return key
+    }
+
+    /// The way to localGPT.app's data of this Mac account. Nothing is read, and macOS isn't asked for the key, before the
+    /// owner wants to look at it in the browser.
+    static func desktop() -> DesktopAccess? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        return DesktopAccess(folder: base.appendingPathComponent("localGPT", isDirectory: true)) {
+            do { return try LoginKeychain().read("history") } catch VaultError.keychain(errSecUserCanceled), VaultError.keychain(errSecAuthFailed) {
+                throw DesktopAccess.Refusal.refused
+            } catch { throw DesktopAccess.Refusal.unavailable }
+        }
     }
 
     /// Changes with every build, so a service left over from an earlier one can be noticed and restarted.
@@ -162,7 +174,7 @@ final class HomeControl: ObservableObject {
         // Also after a failed attempt to turn the service off, or it would keep the data to itself.
         try await BackgroundService.turnOff()
         let server = try await HomeServer.open(folder: try HomeFiles.folder(), key: key, build: HomeFiles.build,
-                                               port: HomeFiles.edition.port, edition: HomeFiles.edition)
+                                               port: HomeFiles.edition.port, desktop: HomeFiles.desktop(), edition: HomeFiles.edition)
         self.server = server
         try await server.run { await self.ready() }
     }

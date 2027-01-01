@@ -4,7 +4,7 @@ import HomeServer
 // The home server for browser tests. It is not part of either app. It never uses the Keychain, and it opens
 // only a folder inside the temporary directory, so it can't reach a real home.
 // Usage: HomeTestServer <existing folder> <port> [desktop] [tasks]
-// With "desktop" it also makes invented localGPT.app data in the folder, for the preview of a move.
+// With "desktop" it also makes invented localGPT.app data in the folder, for moving it here.
 // With "tasks" scheduled questions are on from the start, and with HOME_TEST_CHILDREN=1 child accounts. In the app both
 // start off, and an admin turns them on in Features.
 // HOME_TEST_SPEECH is what it hears in any recording that isn't silent. "setup:" before the words makes an admin get speech
@@ -30,11 +30,22 @@ guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder
     refuse("The folder must exist inside \(temporary.path).")
 }
 
-var desktop: DesktopSource?
+var desktop: DesktopAccess?
 if extras.contains("desktop") {
     let sample = folder.appendingPathComponent("desktop-app")
     if !FileManager.default.fileExists(atPath: sample.path) { try DesktopSample.write(to: sample) }
-    desktop = DesktopSource(folder: sample, key: DesktopSample.key)
+    // Stands for macOS and the person who answers its question. The file says what they do, and without it they agree.
+    let answer = folder.appendingPathComponent("desktop-answer")
+    desktop = DesktopAccess(folder: sample) {
+        while true {
+            switch try? String(contentsOf: answer, encoding: .utf8) {
+            case "wait": usleep(50_000)
+            case "refuse": throw DesktopAccess.Refusal.refused
+            case "missing": return nil
+            default: return DesktopSample.key
+            }
+        }
+    }
 }
 
 var features: Set<HomeFeature> = []

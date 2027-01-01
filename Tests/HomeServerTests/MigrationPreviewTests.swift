@@ -25,10 +25,11 @@ final class MigrationPreviewTests: HomeTestCase {
     }
 
     private func withDesktop(key: Data = DesktopSample.key, _ body: @escaping (Browser, HomeServer) async throws -> Void) async throws {
-        let server = try HomeServer(folder: folder, key: self.key, desktop: DesktopSource(folder: app, key: key))
+        let server = try HomeServer(folder: folder, key: self.key, desktop: DesktopAccess(folder: app) { key })
         try await server.application().test(.router) { client in
             let browser = Browser(client)
             try await self.setUp(browser, server)
+            try await self.openDesktop(browser)
             try await body(browser, server)
         }
     }
@@ -120,7 +121,6 @@ final class MigrationPreviewTests: HomeTestCase {
         }
     }
 
-    /// As both apps start the server today.
     func testWithoutASourceThereIsNoPreview() async throws {
         try await withHome { owner, _, _, _ in
             let state = try await owner.object(.get, "/api/migration")

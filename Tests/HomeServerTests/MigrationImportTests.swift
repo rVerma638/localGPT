@@ -88,10 +88,11 @@ final class MigrationImportTests: HomeTestCase {
     }
 
     private func withDesktop(_ body: @escaping (Browser, HomeServer, Account) async throws -> Void) async throws {
-        let server = try HomeServer(folder: folder, key: key, desktop: DesktopSource(folder: app, key: DesktopSample.key))
+        let server = try HomeServer(folder: folder, key: key, desktop: DesktopAccess(folder: app) { DesktopSample.key })
         try await server.application().test(.router) { client in
             let browser = Browser(client)
             try await self.setUp(browser, server)
+            try await self.openDesktop(browser)
             try await body(browser, server, try XCTUnwrap(try server.store.account(named: "Sam")?.account))
         }
     }
