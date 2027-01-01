@@ -188,6 +188,11 @@ struct ProviderClient: Sendable {
         }
     }
 
+    /// What the model is told about where it runs. An address elsewhere can also be a computer of the household.
+    func setting(of model: ProviderModel) -> String {
+        ChatInstructions.setting(model: model.id, provider: provider.name, onThisMac: ProviderRules.isThisMac(provider.address))
+    }
+
     /// `output` is the longest reply the provider may write, in tokens.
     func replyRequest(model: ProviderModel, messages: [Message], instructions: String, output: Int) throws -> URLRequest {
         let turns = messages.map { ["role": $0.role, "content": $0.text] }

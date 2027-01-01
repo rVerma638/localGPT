@@ -685,7 +685,7 @@ public final class HomeServer: Sendable {
             }
             let instructions = ChatInstructions.forSend(text: ([ChatInstructions.joined(
                 home: try self.store.instructions(),
-                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }, services.isEmpty ? nil : ToolDesk.instructions].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone)
+                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }, services.isEmpty ? nil : ToolDesk.instructions].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone, setting: ProviderClient(provider: chosen).setting(of: choice))
             do {
                 let chat = try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
@@ -877,7 +877,10 @@ struct Door: RouterMiddleware {
                     try await DeviceAccess.$isUnknown.withValue(caller == nil) { try await next(request, context) }
                 }
             } else {
-                response = try await next(request, context)
+                var head = request.head
+                // Whoever has a lost device could work out its session, which must not open anything on the Mac.
+                if HomeServer.session(request)?.hasPrefix(DeviceAccess.mark) == true { head.headerFields[.authorization] = nil }
+                response = try await next(Request(head: head, body: request.body), context)
             }
         } catch let error as HomeError {
             response = try HomeServer.json(Problem(error: error.localizedDescription), status: .init(code: error.status))

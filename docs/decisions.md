@@ -2,6 +2,16 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 054 · What a model is told about itself
+
+**1 January 2027.** A model said that it ran on the home's Mac, because it was told only about localGPT and "this Mac's" time.
+
+- **Home adds one paragraph to each question:** the app runs on the home's Mac, which model this is, and that it runs at the provider with the name the admin gave it, or is reached at an address on the same Mac. It says nothing about "the cloud", because an address elsewhere can also be a computer of the household.
+- **It is made from the provider's settings, not written by hand,** so it stays right when a chat uses another model. Everything else in **Instructions for every chat** stays the admin's to change. The standard text there now calls localGPT a private app for one household.
+- **The provider learns** the name that the admin gave it. It already knew the model.
+
+**Not checked yet:** what real models make of it.
+
 ## ADR 046 · The children's words and choices in one text file
 
 **27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts start off (ADR 051).
@@ -559,6 +569,12 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. The checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) are still to do.
 
+**Follow-up, 1 January 2027 · [#144](https://github.com/rVerma638/localGPT/issues/144), on a branch.** Sessions and devices are in two files, so Home could stop between the two halves of a change. Three gaps are closed:
+
+- **Turning access off and on again** could bring a device's session back. A session from another device now works only while it is listed with that device.
+- **Someone whose access was turned off, or who had become a child,** could get an old device back together with their access. What was left over is now removed first.
+- **Whoever had a lost device** could work out the session that Home saves for it, and use it on the Mac itself until it ended. The Mac no longer takes such a session. Devices that were enrolled before this have to sign in once more.
+
 ## ADR 031 · Private access from other devices
 
 **26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
@@ -587,7 +603,7 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not checked yet:** how well a real model sorts a child's questions, and any real private network or device. Do both before relying on them.
 
-## ADR 060 · Tools of outside services in a chat
+## ADR 061 · Tools of outside services in a chat
 
 **1 January 2027 · [#167](https://github.com/rVerma638/localGPT/issues/167), on a branch stacked on #154.** The server part. The page is [#168](https://github.com/rVerma638/localGPT/issues/168). Only made-up services and made-up AI providers have been used, and the apps still allow no address to connect to ([#169](https://github.com/rVerma638/localGPT/issues/169)).
 
@@ -638,7 +654,7 @@ connections.v1.db moves to version 3.
 - **The owner picks each tool,** and only from those that the service says only read and that need no further details. Nothing is picked beforehand. Home never asks for any other. The service's word is no proof, so the owner has to trust it, and a tool can change what it does later.
 - **An added service can't be changed,** only removed, because people agreed to what it says. It starts off. Removing it ends everyone's links and removes their tokens.
 - **A token goes to the saved address and nowhere else.** Redirects aren't followed. An answer has 10 seconds and 256 KB. There are no retries.
-- **What a service says is only text.** Home shortens it and removes line breaks, control characters and characters that turn the direction of text. It fetches nothing that an answer links to. An MCP server that asks for a model or for input is refused. No answer goes to a chat or a model, except as ADR 060 says.
+- **What a service says is only text.** Home shortens it and removes line breaks, control characters and characters that turn the direction of text. It fetches nothing that an answer links to. An MCP server that asks for a model or for input is refused. No answer goes to a chat or a model, except as ADR 061 says.
 - **The owner sees how many people a service has,** so turning it off is no surprise, and never who. In a small family that can be guessed.
 
 | Address, for the owner | Body or answer |

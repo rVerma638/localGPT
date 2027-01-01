@@ -124,6 +124,8 @@ final class ChildTests: HomeTestCase {
             try await kim.join(try await owner.invite("Kim"))
             let id = try await self.id("Kim", owner)
             let chat = try await kim.object(.post, "/api/messages", ["provider": provider, "model": "small", "text": "please wait"])
+            // A change before it is sent refuses it instead.
+            for _ in 0..<250 where await fake.requests.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
             try await alex.call(.patch, "/api/admin/people/\(id)", ["role": "child"], expect: 403)
             try await owner.call(.patch, "/api/admin/people/\(id)", ["role": "child"])
             let reply = try await kim.finishedReply(in: try XCTUnwrap(chat["id"] as? String))
