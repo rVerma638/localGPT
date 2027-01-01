@@ -49,9 +49,10 @@ extension HomeServer {
             try self.connections.unlink(try Self.connector(context), for: try self.reader(request).id)
             return try await self.connectionsView(request)
         }
-        router.get("/api/connections/:id/playlists") { request, context in
+        router.get("/api/connections/:id/tools/:tool") { request, context in
             let person = try self.reader(request)
-            let reading = try await self.connections.playlists(try Self.connector(context), for: person.id)
+            guard let tool = context.parameters.get("tool") else { throw Connections.unknown }
+            let reading = try await self.connections.read(tool, from: try Self.connector(context), for: person.id)
             try self.same(person, request)
             return try Self.json(reading)
         }
@@ -66,5 +67,58 @@ extension HomeServer {
             if try self.connections.turn(id, on: form.enabled) { try self.store.record(form.enabled ? .connectionOn : .connectionOff, by: owner, name) }
             return try await self.connectionsView(request)
         }
+
+        struct Check: Decodable {
+            let kind: String
+            let address: String
+        }
+        struct New: Decodable {
+            let name: String
+            let kind: String
+            let address: String
+            let tools: [String]
+        }
+        router.get("/api/admin/connections") { request, _ in
+            _ = try self.owner(request)
+            return try self.definitionsView()
+        }
+        router.post("/api/admin/connections/check") { request, _ in
+            _ = try self.owner(request)
+            let form = try await Self.body(Check.self, request)
+            _ = try self.owner(request)
+            let tools = try await self.connections.tools(form.kind, form.address)
+            _ = try self.owner(request)
+            return try Self.json(["tools": tools])
+        }
+        router.post("/api/admin/connections") { request, _ in
+            _ = try self.owner(request)
+            let form = try await Self.body(New.self, request)
+            _ = try self.owner(request)
+            let name = try ProviderRules.name(form.name)
+            try await self.connections.add(name: name, kind: form.kind, address: form.address, tools: form.tools) { _ = try self.owner(request) }
+            try self.store.record(.connectionAdded, by: try self.owner(request), name)
+            return try self.definitionsView()
+        }
+        router.delete("/api/admin/connections/:id") { request, context in
+            let owner = try self.owner(request)
+            try self.store.record(.connectionRemoved, by: owner, try self.connections.remove(try Self.connector(context)))
+            return try self.definitionsView()
+        }
+    }
+
+    private struct DefinitionView: Encodable {
+        let definition: Connections.Definition
+        /// How many people turning it off or removing it affects.
+        let people: Int
+    }
+
+    private struct DefinitionsView: Encodable {
+        let connections: [DefinitionView]
+        let kinds: [String]
+    }
+
+    private func definitionsView() throws -> Response {
+        try Self.json(DefinitionsView(connections: try connections.definitions().map { DefinitionView(definition: $0, people: try connections.people(on: $0.id)) },
+                                      kinds: connections.kindNames))
     }
 }

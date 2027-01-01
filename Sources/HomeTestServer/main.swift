@@ -43,7 +43,9 @@ if ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1" { features.i
 let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port, desktop: desktop,
                                        features: features,
                                        edition: HomeEdition(bundle: ProcessInfo.processInfo.environment["HOME_TEST_STAGE"] == "1" ? HomeEdition.stageBundle : nil, version: "1.2.3"),
-                                       secrets: MadeUpSecrets())
+                                       secrets: MadeUpSecrets(),
+                                       // Only a service that a test runs on this Mac.
+                                       destinations: ConnectorDestinations { $0.host == "127.0.0.1" })
 let entrance = try server.entrance().absoluteString
 try await server.run {
     print("ready " + entrance)
