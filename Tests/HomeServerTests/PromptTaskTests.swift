@@ -67,9 +67,10 @@ final class PromptTaskTests: HomeTestCase {
         }
     }
 
-    func testEveryBuildShipsWithItOff() async throws {
+    func testNothingRunsWhileItIsOff() async throws {
         try await withTask { _, _, server, fake, provider, id in
-            // The same home, opened the way the app does.
+            try self.turnOff(.questions, server)
+            // Opened again, the way the app does.
             let shipped = try HomeServer(folder: self.folder, key: self.key)
             XCTAssertFalse(shipped.runsPromptTasks)
             try await shipped.runDueTasks(now: self.at(1))
@@ -87,6 +88,85 @@ final class PromptTaskTests: HomeTestCase {
                 try await kim.call(.patch, "/api/tasks/\(task)", ["active": true], expect: 409)
                 try await kim.call(.delete, "/api/tasks/\(task)")
             }
+        }
+    }
+
+    // MARK: Turned off while a question is being sent
+
+    /// Turns the feature off through a connection of its own, as soon as `ready` says so. For use in the clock, which is read at every step.
+    private func turningOff(_ server: HomeServer, at date: Date, when ready: @escaping @Sendable (HomeStore) throws -> Bool) throws -> @Sendable () -> Date {
+        let other = try HomeStore(folder: folder, key: key), owner = try XCTUnwrap(try server.store.people().first { $0.role == .owner }).id
+        return {
+            if (try? ready(other)) == true { try? other.turn([.questions: false], by: owner) }
+            return date
+        }
+    }
+
+    func testARunThatIsBeingPreparedIsNotSentAfterTheyAreTurnedOff() async throws {
+        try await withTask { owner, kim, server, fake, _, id in
+            try await server.runDueTasks(clock: try self.turningOff(server, at: self.at(1)) { try !$0.taskRuns(of: id).isEmpty })
+            XCTAssertFalse(server.runsPromptTasks)
+            var sent = await self.asked(fake)
+            XCTAssertEqual(sent, 0)
+            // Its slot is free and the task as it was, so it can still run in this hour.
+            XCTAssertEqual(try server.store.taskRuns(of: id), [])
+            XCTAssertEqual(try server.store.tasks(of: id).map(\.state), [.active])
+            try await owner.call(.put, "/api/admin/features", ["questions": true])
+            try await server.runDueTasks(now: self.at(1.1))
+            let chat = try XCTUnwrap(try XCTUnwrap(try server.store.taskRuns(of: id).first).chat)
+            _ = try await kim.finishedReply(in: chat.uuidString)
+            sent = await self.asked(fake)
+            XCTAssertEqual(sent, 1)
+        }
+    }
+
+    func testARunWhoseChatIsBeingSavedIsNotSentAfterTheyAreTurnedOff() async throws {
+        try await withTask { _, kim, server, fake, _, id in
+            let task = try XCTUnwrap(try server.store.tasks(of: id).first?.id), date = self.at(1)
+            // The booking is the last thing that is checked before the chat is saved.
+            try await server.runDueTasks(clock: try self.turningOff(server, at: date) { store in
+                try store.db.locked { try store.used(byTask: task, of: id, now: date).messages } == 1
+            })
+            let chat = try XCTUnwrap(try XCTUnwrap(try server.store.taskRuns(of: id).first).chat), reply = try await kim.finishedReply(in: chat.uuidString)
+            XCTAssertFalse(server.runsPromptTasks)
+            XCTAssertEqual(reply["state"] as? String, "failed")
+            XCTAssertTrue((reply["note"] as? String)?.contains("turned off") == true, "\(reply)")
+            let sent = await self.asked(fake)
+            XCTAssertEqual(sent, 0)
+            XCTAssertEqual(try server.store.db.locked { try server.store.used(byTask: task, of: id, now: date).messages }, 0)
+        }
+    }
+
+    func testARetryIsNotSentAfterTheyAreTurnedOff() async throws {
+        try await withTask { _, kim, server, fake, _, id in
+            let task = try XCTUnwrap(try server.store.tasks(of: id).first?.id)
+            try await kim.call(.delete, "/api/tasks/\(task)/approval")
+            try await server.runDueTasks(now: self.at(1))
+            try await kim.approveTasks()
+            let old = try XCTUnwrap(try server.store.taskRuns(of: id).first)
+            do {
+                try await server.runAgain(old, for: id, clock: try self.turningOff(server, at: Date()) { try $0.taskRuns(of: id).count == 2 })
+                XCTFail("It was sent.")
+            } catch { XCTAssertEqual(error as? HomeError, .questionsOff) }
+            XCTAssertEqual(try server.store.taskRuns(of: id).map(\.id), [old.id], "it can be asked for again")
+            let sent = await self.asked(fake)
+            XCTAssertEqual(sent, 0)
+        }
+    }
+
+    /// What has already left is not taken back.
+    func testAnAnswerOnItsWayStillArrivesAfterTheyAreTurnedOff() async throws {
+        try await withTask { owner, kim, server, fake, provider, id in
+            let task = try XCTUnwrap(try server.store.tasks(of: id).first?.id)
+            try await kim.call(.delete, "/api/tasks/\(task)")
+            try await kim.call(.post, "/api/tasks", self.form(provider, ["prompt": "please wait"]))
+            try await kim.approveTasks()
+            try await server.runDueTasks(now: self.at(1))
+            for _ in 0..<250 where await self.asked(fake) < 1 { try await Task.sleep(for: .milliseconds(20)) }
+            try await owner.call(.put, "/api/admin/features", ["questions": false])
+            await fake.release()
+            let chat = try XCTUnwrap(try XCTUnwrap(try server.store.taskRuns(of: id).first).chat), reply = try await kim.finishedReply(in: chat.uuidString)
+            XCTAssertEqual(reply["state"] as? String, "done")
         }
     }
 
@@ -163,7 +243,7 @@ final class PromptTaskTests: HomeTestCase {
             XCTAssertNotNil(run)
             XCTAssertNil(try server.store.claim(due[0].task, for: id, due: due[0].due, now: self.at(1)), "only one may send")
             // Home stops here and starts again.
-            let next = try HomeServer(folder: self.folder, key: self.key, runsPromptTasks: true)
+            let next = try HomeServer(folder: self.folder, key: self.key, features: [.questions])
             try next.store.endInterruptedTaskRuns()
             try await next.runDueTasks(now: self.at(1.1))
             let runs = try next.store.taskRuns(of: id)
@@ -177,7 +257,7 @@ final class PromptTaskTests: HomeTestCase {
 
     func testTwoServersSendOneRun() async throws {
         try await withTask { _, _, server, fake, _, id in
-            let other = try HomeServer(folder: self.folder, key: self.key, runsPromptTasks: true)
+            let other = try HomeServer(folder: self.folder, key: self.key, features: [.questions])
             await withTaskGroup(of: Void.self) { group in
                 for number in 0..<8 { group.addTask { try? await (number % 2 == 0 ? server : other).runDueTasks(now: self.at(1)) } }
             }

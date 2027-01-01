@@ -122,9 +122,9 @@ workflow("The owner lets other devices in, and turns them away again, only after
   await owner.goTo("Usage and activity");
   await owner.text("Sam turned off access from other devices").waitFor();
   await owner.text("Sam let other devices in through Tailscale").waitFor();
-}, { devices: true });
+});
 
-workflow("Only the owner sees access from other devices, and a home without it says nothing about it", async (home) => {
+workflow("Only the owner can let other devices in", async (home) => {
   const owner = await home.furnish();
   const kim = await home.member(owner);
   await owner.button("Make admin", owner.personRow("Kim")).click();
@@ -134,14 +134,4 @@ workflow("Only the owner sees access from other devices, and a home without it s
   assert.equal(await kim.page.getByText("Access from other devices").count(), 0);
   assert.equal((await kim.api("GET", "/admin/access")).status, 403);
   assert.equal((await kim.api("PUT", "/admin/access", { on: true, network: "tailscale", address: first })).status, 403);
-
-  // As both real apps start it.
-  await home.server.kill();
-  home.server.env = {};
-  await home.server.start();
-  await owner.reload();
-  await owner.goTo("Your account");
-  await owner.heading("This month").waitFor();
-  assert.equal(await owner.page.getByText("Access from other devices").count(), 0);
-  assert.equal((await owner.api("PUT", "/admin/access", { on: true, network: "tailscale", address: first })).status, 404);
-}, { devices: true });
+});

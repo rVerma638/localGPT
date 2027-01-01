@@ -149,6 +149,8 @@ final class ChildTimeTests: ChildCase {
     func testAPauseStopsRepliesAndHoldsEverythingUntilItIsTakenBack() async throws {
         try await withChild { home in
             let chat = try await home.ask("please wait"), id = try XCTUnwrap(chat["id"] as? String)
+            // A pause before it is sent refuses it instead.
+            for _ in 0..<250 where await home.sent() < 1 { try await Task.sleep(for: .milliseconds(20)) }
             try await home.rules(["paused": true])
             let reply = try await home.robin.finishedReply(in: id)
             XCTAssertEqual(reply["state"] as? String, "stopped")

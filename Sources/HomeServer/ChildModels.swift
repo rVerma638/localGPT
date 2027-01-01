@@ -140,6 +140,7 @@ extension HomeStore {
     func checkChild(_ person: UUID, _ choice: ModelChoice, scheduled: Bool = false, booked: Bool = false, now: Date) throws {
         let account = try active(person)
         guard account.role == .child else { return }
+        guard try savedIsOn(.children) else { throw HomeError.childrenOff }
         guard !scheduled else { throw HomeError.childChat }
         guard try childMayUse(choice, person) else { throw HomeError.childModel }
         try checkTime(of: person, try savedRules(of: person), booked: booked, now: now)

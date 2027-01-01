@@ -251,6 +251,7 @@ final class TaskApprovalTests: HomeTestCase {
     func testNobodyCanApproveWhileTasksAreOff() async throws {
         try await withTask { _, kim, server, fake, id, _ in
             let task = try await self.first(kim), place = "/api/tasks/\(try XCTUnwrap(task["id"] as? String))/approval"
+            try self.turnOff(.questions, server)
             let shipped = try HomeServer(folder: self.folder, key: self.key)
             try await shipped.application().test(.router) { client in
                 let page = Browser(client)
