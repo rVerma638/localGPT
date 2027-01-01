@@ -3701,8 +3701,14 @@ const scopeNames = { "playlists.read": "See your playlists" };
 const openConnections = () => openPage("connections", "Connections", async () => {
   const mine = opening, list = h("div", {});
   let view = await api("GET", "/connections"), connecting = null;
+  // The services the owner added, and how many people each has. A server without them leaves this out.
+  const readAdded = () => api("GET", "/admin/connections").then((found) => Array.isArray(found?.connections) && Array.isArray(found.kinds) ? found : null);
+  let added = view.canManage ? await readAdded().catch(() => null) : null;
   const path = (item, rest = "") => "/connections/" + encodeURIComponent(item.id) + rest;
   const take = (next) => { view = next; connecting = null; draw(); };
+  /// After an owner's change to the added services, both lists are read again.
+  const takeAdded = async (next) => { added = next; take(await api("GET", "/connections")); };
+  const setup = addService(mine, () => added, takeAdded);
   const card = (item) => {
     const problem = rowProblem();
     const status = !item.enabled ? "Not available" : !item.linked ? "Not connected" : item.online ? "Connected" : "Can’t be reached";
@@ -3735,31 +3741,104 @@ const openConnections = () => openPage("connections", "Connections", async () =>
         h("div", { className: "row" }, !item.online && connect("Reconnect"),
           sureButton("Disconnect", "Disconnect your account?", problem, async () => take(await api("DELETE", path(item, "/link"))), `${item.name} disconnected.`))]
       : [h("p", { className: "quiet" }, "Not connected. Nothing is read until you connect your own account."), h("div", { className: "row" }, connect("Connect"))];
+    // For a service the owner added: what it is, and how many people connected, never who.
+    const ours = added?.connections.find(({ definition }) => definition.id === item.id), people = ours?.people;
+    const many = people > 0 ? ` for ${howMany(people, "person", "people")}` : "";
     const home = view.canManage && h("div", { className: "home" }, h("h3", {}, "For this home"),
       h("p", { className: "quiet" }, item.enabled ? "Available. Each person decides for themselves whether to connect." : "Not available. Turning it on lets each person choose to connect their own account. It connects nobody."),
+      ours && h("p", { className: "quiet" }, `Added by you: ${kindLabels[ours.definition.kind] ?? ours.definition.kind} at `, h("span", { className: "address" }, ours.definition.address), "."),
+      people !== undefined && h("p", {}, people ? `${howMany(people, "person has", "people have")} connected an account. Turning it off or removing it stops Home using theirs.` : "Nobody has connected an account yet."),
       h("div", { className: "row" }, item.enabled
-        ? sureButton("Turn off for everyone", "Turn off for everyone?", problem, async () => take(await api("PUT", "/admin/connections/" + encodeURIComponent(item.id), { enabled: false })), `${item.name} is off for this home.`)
-        : h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("PUT", "/admin/connections/" + encodeURIComponent(item.id), { enabled: true })), `${item.name} is available in this home.`) }, "Make available")));
+        ? sureButton("Turn off for everyone", `Turn off${many || " for everyone"}?`, problem, async () => take(await api("PUT", "/admin/connections/" + encodeURIComponent(item.id), { enabled: false })), `${item.name} is off for this home.`)
+        : h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("PUT", "/admin/connections/" + encodeURIComponent(item.id), { enabled: true })), `${item.name} is available in this home.`) }, "Make available"),
+        ours && sureButton("Remove from this home", `Remove it${many}?`, problem, async () => takeAdded(await api("DELETE", "/admin/connections/" + encodeURIComponent(item.id))), `${item.name} was removed. Everyone’s connection to it ended.`)));
     return h("section", { className: "section connection", "data-row": "connection-" + item.id },
       h("div", { className: "head" }, h("h2", {}, item.name), h("span", { className: "quiet" }, status)),
       item.purpose && h("p", {}, item.purpose),
       connecting !== item.id && [h("p", { className: "quiet" }, item.enabled && item.linked ? "It can:" : "It would ask to:"), scopes],
       h("div", { className: "yours" }, h("h3", {}, "Yours"), yours), problem, home);
   };
-  const draw = () => list.replaceChildren(...(view.connections.length ? view.connections.map(card) : [h("p", { className: "quiet" }, "There are no connections in this home yet.")]));
+  const draw = () => {
+    list.replaceChildren(...(view.connections.length ? view.connections.map(card) : [h("p", { className: "quiet" }, "There are no connections in this home yet.")]));
+    // Someone who stops being the owner loses the form, and what was typed in it.
+    if (!view.canManage || !added) setup.reset();
+    setup.panel.hidden = !view.canManage || !added;
+  };
   draw();
   refreshPage = async (turn) => {
-    const busy = () => mine !== turn || turn !== opening || connecting || list.querySelector("[data-asking], :disabled");
+    const busy = () => mine !== turn || turn !== opening || connecting || list.querySelector("[data-asking], :disabled") || setup.busy();
     if (busy()) return;
     let next;
     try { next = await api("GET", "/connections"); } catch (error) {
       if ([403, 404].includes(error.status) && mine === opening) loseConnections();
       return;
     }
-    if (!busy() && JSON.stringify(next) !== JSON.stringify(view)) take(next);
+    const before = added, nextAdded = next.canManage && added ? await readAdded().catch(() => added) : added;
+    if (busy() || (JSON.stringify(next) === JSON.stringify(view) && JSON.stringify(nextAdded) === JSON.stringify(before))) return;
+    added = nextAdded;
+    take(next);
   };
-  return [h("p", { className: "quiet" }, "Connect your own accounts so Home can use them for you. Each connection is yours alone, and you can disconnect at any time."), list];
+  return [h("p", { className: "quiet" }, "Connect your own accounts so Home can use them for you. Each connection is yours alone, and you can disconnect at any time."), list, setup.panel];
 });
+
+const kindLabels = { mcp: "MCP server", direct: "direct JSON service" };
+const howMany = (number, one, many) => `${number.toLocaleString()} ${number === 1 ? one : many}`;
+
+/// The owner's form for adding a service. Home first asks the service what it offers, with nobody's account, and the owner
+/// then chooses each thing it may be asked for, from those it says only read. Nothing is chosen beforehand. What a service
+/// says about itself is shown as text, and Home can't prove it. An added service starts off and can't be changed later.
+function addService(mine, added, take) {
+  const problem = rowProblem(), offered = h("div", { className: "offered" });
+  const name = field("Name people will see", { name: "name", maxLength: 60, autocomplete: "off" });
+  const kind = h("label", {}, "Kind", h("select", { name: "kind", onchange: () => forget() }));
+  const address = field("Web address", { name: "address", type: "url", maxLength: 500, autocomplete: "off", autocapitalize: "off", spellcheck: false, placeholder: "https://", oninput: () => forget() });
+  const check = h("button", { type: "button", onclick: (event) => {
+    const [pick, where] = [kind.lastChild.value, address.lastChild.value.trim()];
+    if (!where) { address.lastChild.reportValidity(); return; }
+    run(event.currentTarget, problem, async () => {
+      const { tools } = await api("POST", "/admin/connections/check", { kind: pick, address: where });
+      if (mine !== opening) return;
+      show(tools, pick, where);
+    });
+  } }, "Check what it offers");
+  const add = h("button", { type: "submit", className: "main", hidden: true }, "Add service");
+  let checked = null;
+  /// A change to the kind or the address means the service has to be asked again.
+  function forget() { checked = null; offered.replaceChildren(); add.hidden = true; }
+  function show(tools, pick, where) {
+    checked = { kind: pick, address: where };
+    const usable = tools.filter((tool) => tool.canAdd);
+    offered.replaceChildren(h("fieldset", {}, h("legend", {}, tools.length ? "Choose what Home may ask it for" : "It offers nothing that Home can use"),
+      tools.map((tool) => h("label", { className: "tool" + (tool.canAdd ? "" : " unusable") },
+        h("input", { type: "checkbox", name: "tool", value: tool.name, disabled: !tool.canAdd }),
+        h("span", {}, h("strong", {}, tool.name), tool.about && h("span", { className: "quiet" }, " · " + tool.about),
+          !tool.canAdd && h("small", {}, "Home can’t use this one. The service doesn’t say that it only reads, or it needs more details."))))),
+    usable.length > 0 && h("p", { className: "quiet" }, "The service says what each one does, and Home can’t check it. Only add a service you trust."));
+    add.hidden = !usable.length;
+    (offered.querySelector("input:not(:disabled)") ?? check).focus();
+  }
+  const form = h("form", { onsubmit: (event) => {
+    event.preventDefault();
+    const tools = [...offered.querySelectorAll("input[name=tool]:checked")].map((box) => box.value);
+    if (!checked) return;
+    if (!tools.length) { problem.textContent = "Choose at least one thing that this service may be asked for."; problem.hidden = false; return; }
+    run(add, problem, async () => {
+      const next = await api("POST", "/admin/connections", { name: name.lastChild.value, ...checked, tools });
+      reset();
+      await take(next);
+    }, "Added. It starts off, so nobody can connect it until you make it available.");
+  } }, name, kind, address, h("div", { className: "row" }, check), offered, problem, h("div", { className: "row" }, add));
+  function reset() {
+    form.reset();
+    forget();
+    problem.hidden = true;
+    kind.lastChild.replaceChildren(...(added()?.kinds ?? []).map((value) => h("option", { value }, kindLabels[value] ? kindLabels[value][0].toUpperCase() + kindLabels[value].slice(1) : value)));
+  }
+  const panel = h("section", { className: "section add-service" }, h("h2", {}, "Add a service"),
+    h("p", { className: "quiet" }, "For the owner. Home can only reach the addresses this Mac allows, and asks what a service offers without anyone’s account. An added service starts off, and can’t be changed later, only removed."), form);
+  reset();
+  return { panel, reset, busy: () => Boolean(checked || name.lastChild.value || address.lastChild.value || panel.querySelector(":disabled:not([name=tool])")) };
+}
 
 /// The words and choices for every child, as one text. What someone typed and didn't save waits here until they sign out.
 const openGuide = () => openPage("people", "How Home talks with children", async () => {

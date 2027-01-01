@@ -275,6 +275,12 @@ main { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .connection .scopes { margin: 4px 0 8px; padding-left: 22px; }
 .connection .scopes li, .connection h2, .connection strong { overflow-wrap: anywhere; }
 .connection .consent { margin-block: 8px; }
+.connection .address, .add-service .tool span { overflow-wrap: anywhere; }
+.add-service form > * + * { margin-top: 12px; }
+.add-service .tool { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; font-weight: 400; }
+.add-service .tool > input { margin: 2px 0 0; }
+.add-service .tool small { display: block; color: var(--quiet); }
+.add-service .unusable strong { color: var(--quiet); }
 div.panel { display: grid; gap: 14px; }
 div.panel > * { margin: 0; }
 .recovery { font: 600 20px/1.6 ui-monospace, Menlo, monospace; letter-spacing: .04em; }

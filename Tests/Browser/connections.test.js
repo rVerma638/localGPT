@@ -35,6 +35,8 @@ class FakeConnections {
       if (this.absent) return answer(route, 404, { error: "Not found." });
       const [, admin, id, link] = pathname.match(/^\/api\/(admin\/)?connections(?:\/([^/]+))?(\/link)?$/) ?? [];
       const found = this.definitions.find((item) => item.id === decodeURIComponent(id ?? ""));
+      // The owner's list of added services belongs to #153's server part, which this stand-in doesn't have.
+      if (admin && (!id || id === "check")) return answer(route, 404, { error: "Not found." });
       if (request.method() === "GET" && !id) return answer(route, 200, view());
       if (!found) return answer(route, 404, { error: "Not found." });
       if (admin && request.method() === "PUT") {
@@ -178,15 +180,31 @@ workflow("An account that can't be reached says so and can be reconnected, and a
   await card(owner, "Calendar").waitFor();
 });
 
-workflow("Without connections on the server the menu doesn't offer them", async (home) => {
+workflow("The test server's own connection shows for adults, and a child gets no menu entry", async (home) => {
   const owner = await home.person("Sam");
   await owner.createHome();
   const kim = await home.member(owner);
   for (const person of [owner, kim]) {
-    await person.page.getByRole("button", { name: "Your account", exact: true }).waitFor();
-    assert.equal(await person.button("Connections").isVisible(), false, person.name);
+    await person.goTo("Connections");
+    await card(person, "Example playlists").getByText("See your playlists").waitFor();
   }
+  await card(owner, "Example playlists").getByRole("button", { name: "Make available" }).click();
+  const connect = card(kim, "Example playlists").getByRole("button", { name: "Connect", exact: true });
+  await eventually("Kim's page offers it", async () => {
+    if (!await connect.isVisible()) await kim.page.evaluate(() => dispatchEvent(new Event("focus")));
+    return connect.isVisible();
+  });
+  await connect.click();
+  await kim.button("Allow and connect").click();
+  await card(kim, "Example playlists").getByText(/^Example account /).waitFor();
+  assert.ok(!/Example account/.test(await owner.page.locator("body").innerText()), "the owner doesn't see Kim's account");
 });
+
+workflow("A child gets no Connections in the menu", async (home) => {
+  const owner = await home.furnish(), child = await home.child(owner);
+  await child.button("Sign out Robin").waitFor();
+  assert.equal(await child.page.evaluate(() => document.querySelector("#connections")?.hidden ?? true), true);
+}, { children: true });
 
 workflow("Losing access or signing out leaves nothing of a person's connections on the page", async (home) => {
   const fake = new FakeConnections([CALENDAR]);
