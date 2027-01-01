@@ -18,6 +18,8 @@ final class ChildTests: HomeTestCase {
         "POST /api/password", "DELETE /api/sessions/others", "GET /api/usage", "GET /api/rules", "POST /api/rules/more-time", "GET /api/models",
         "GET /api/chats", "GET /api/chats/:id", "PATCH /api/chats/:id", "DELETE /api/chats/:id", "POST /api/chats/search",
         "POST /api/chats/:id/stop", "GET /api/chats/:id/reply", "PUT /api/folders",
+        // Only fills the message box. What is sent goes through the rules.
+        "GET /api/voice", "POST /api/voice/text",
         // Always empty for a child, who has no digests or scheduled questions.
         "GET /api/notices", "POST /api/notices/opened"
     ]
