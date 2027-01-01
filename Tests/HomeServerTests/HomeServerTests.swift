@@ -40,6 +40,25 @@ actor FakeProvider {
         return finding
     }
 
+    /// What was asked about searching, and what reached the search service.
+    private(set) var plans: [String] = []
+    private(set) var searches: [(words: String, body: String, key: String)] = []
+    private(set) var plan = "NONE"
+    private(set) var found: (status: Int, body: String) = (200, #"{"results":[]}"#)
+    func search(_ words: String?, _ found: String = #"{"results":[]}"#, status: Int = 200) {
+        plan = words.map { "SEARCH: " + $0 } ?? "NONE"
+        self.found = (status, found)
+    }
+    func plan(_ body: String) -> String {
+        plans.append(body)
+        return plan
+    }
+    func searched(_ body: String, _ key: String) -> (status: Int, body: String) {
+        let form = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
+        searches.append(((form?["query"] ?? form?["q"]) as? String ?? "", body, key))
+        return found
+    }
+
     /// Lets replies that were asked to wait finish.
     func release() {
         open = true
@@ -59,6 +78,12 @@ actor FakeProvider {
             }
             return Response(status: .ok, body: .init(byteBuffer: ByteBuffer(bytes: try JSONEncoder().encode(["data": await self.catalog.map { ["id": $0] }]))))
         }
+        router.post("/v1/search") { request, _ in
+            var request = request
+            let key = request.headers[.authorization] ?? request.headers[.init("X-Subscription-Token")!] ?? ""
+            let (status, answer) = await self.searched(String(buffer: try await request.collectBody(upTo: 100_000)), key)
+            return Response(status: .init(code: status), body: .init(byteBuffer: ByteBuffer(string: answer)))
+        }
         router.get("/moved/models") { _, _ in Response.redirect(to: "/v1/models") }
         router.post("/v1/chat/completions") { request, _ in
             var request = request
@@ -68,6 +93,13 @@ actor FakeProvider {
                 if body.contains("slow check") { await self.wait() }
                 guard let finding else { return Response(status: .serviceUnavailable) }
                 let pieces = [["choices": [["delta": ["content": finding], "finish_reason": "stop"]]], ["choices": [], "usage": ["prompt_tokens": 40, "completion_tokens": 9]]] as [[String: Any]]
+                let lines = try pieces.map { "data: " + String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) + "\n\n" }
+                return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init(byteBuffer: ByteBuffer(string: lines.joined() + "data: [DONE]\n\n")))
+            }
+            if body.contains("You decide whether Home searches the web") {
+                let plan = await self.plan(body)
+                if body.contains("slow plan") { await self.wait() }
+                let pieces = [["choices": [["delta": ["content": plan], "finish_reason": "stop"]]], ["choices": [], "usage": ["prompt_tokens": 30, "completion_tokens": 5]]] as [[String: Any]]
                 let lines = try pieces.map { "data: " + String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) + "\n\n" }
                 return Response(status: .ok, headers: [.contentType: "text/event-stream"], body: .init(byteBuffer: ByteBuffer(string: lines.joined() + "data: [DONE]\n\n")))
             }
@@ -233,9 +265,11 @@ class HomeTestCase: XCTestCase {
     /// Runs with an owner signed in, one provider added and its "small" model turned on.
     func withHome(tasks: Bool = false, children: Bool = false, _ body: @escaping (Browser, HomeServer, FakeProvider, String) async throws -> Void) async throws {
         let fake = FakeProvider()
-        let server = try HomeServer(folder: folder, key: key, features: Set((tasks ? [.questions] : []) + (children ? [.children] : [])))
         try await Application(router: fake.router()).test(.live) { provider in
             let address = "http://localhost:\(try XCTUnwrap(provider.port))/v1"
+            // No test can reach a real search service.
+            let server = try HomeServer(folder: self.folder, key: self.key, features: Set((tasks ? [.questions] : []) + (children ? [.children] : [])),
+                                        search: URL(string: address + "/search"))
             try await server.application().test(.router) { client in
                 let browser = Browser(client)
                 try await self.setUp(browser, server)

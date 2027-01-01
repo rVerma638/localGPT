@@ -285,7 +285,8 @@ progress { width: 100%; height: 8px; accent-color: var(--tint); margin-bottom: 1
 
 /* Files and facts */
 button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--tint); text-align: left; text-decoration: underline; overflow-wrap: anywhere; }
-button.marker { min-height: 0; padding: 0 6px; margin: 0 2px; border-radius: 6px; font-size: 12px; line-height: 1.6; color: var(--tint); }
+a.marker { text-decoration: none; background: var(--side); }
+button.marker, a.marker { min-height: 0; padding: 0 6px; margin: 0 2px; border-radius: 6px; font-size: 12px; line-height: 1.6; color: var(--tint); }
 .sources { list-style: none; font-size: 14px; }
 .message .sources { padding: 0; margin: 0 0 8px; }
 .files, .results { list-style: none; margin: 12px 0 0; padding: 0; }

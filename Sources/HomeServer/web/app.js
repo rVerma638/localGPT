@@ -1309,12 +1309,13 @@ async function openChat(id, message, project = state.project, demo) {
     column.append(holder);
     toEnd();
     limits?.look();
-    let text = "", ending = null, due = false;
+    let text = "", ending = null, due = false, web;
     const draw = () => {
       due = false;
       if (ending || turn !== opening) return;
       const stay = atEnd();
       if (text) holder.replaceChildren(...markdown(text));
+      else if (web) holder.querySelector(".waiting")?.replaceChildren(web.pages ? "Reading what it found…" : `Searching the web for “${web.words}”…`);
       if (stay) toEnd();
     };
     try {
@@ -1330,7 +1331,7 @@ async function openChat(id, message, project = state.project, demo) {
           buffer = events.pop();
           for (const event of events) {
             const update = JSON.parse(event.slice(6));
-            if (update.state) ending = update; else text += update.text;
+            if (update.state) ending = update; else if (update.web) web = update.web; else text += update.text;
           }
           if (!due) { due = true; requestAnimationFrame(draw); }
         }
@@ -1346,6 +1347,7 @@ async function openChat(id, message, project = state.project, demo) {
           ? { state: "failed", note: "The connection dropped. The reply may still be arriving.", unknown: true }
           : { state: last.state, note: last.note, usage: last.usage };
         text = last.text || text;
+        web = last.web;
       } catch (error) { ending = { state: "failed", note: error.message, unknown: true }; }
     }
     // Turning off someone's access stops their reply.
@@ -1356,7 +1358,7 @@ async function openChat(id, message, project = state.project, demo) {
     if (saved?.files.length) citations = await api("GET", "/chats/" + chat).then((latest) => latest.messages.at(-1).citations, () => undefined);
     if (turn !== opening) return;
     const stay = atEnd();
-    holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations, usage: ending.usage }));
+    holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations, usage: ending.usage, web }));
     say(["done", "held"].includes(ending.state) ? "The reply is finished." : ending.note);
     if (ending.unknown) showReload();
     else if (!["done", "held"].includes(ending.state)) {
@@ -1458,6 +1460,7 @@ function bubble(message) {
   const fromHome = message.state === "held" && h("div", { className: "note" }, "Home wrote this, not the AI.");
   const holder = h("div", { className: "message", "data-id": message.id }, message.text ? markdown(message.text) : [], waiting);
   if (message.citations && message.text) holder.append(...cite(holder, message));
+  if (message.web && !waiting) holder.append(...citePages(holder, message.web));
   if (note) holder.append(note);
   if (fromHome) holder.append(fromHome);
   if (message.usage) holder.append(h("div", { className: "note used", title: "Tokens are the pieces of words that providers count and charge for." },
@@ -1581,7 +1584,7 @@ function childRules({ rules, time }, problem, take) {
     words && h("p", {}, words), problem, h("div", { className: "row" }, moreTime(time, problem, take)),
     h("ul", { className: "lines" },
       h("li", {}, rules.deletesChats ? "You can delete your chats." : "You can’t delete chats. You can archive them, which takes them out of the list."),
-      h("li", {}, rules.internet ? "Some AIs may look things up on the internet for you." : "The AI can’t look things up on the internet.")))];
+      h("li", {}, rules.internet ? "The AI may look things up on the internet for you." : "The AI can’t look things up on the internet.")))];
 }
 
 // Saving a chat as a file. Each part is chosen by name, so nothing else the server sends can end up in the file.
@@ -1614,13 +1617,15 @@ const exports = {
       const sources = citedSources(message);
       return [message.role === "user" ? "## Question" : "## Reply", closeCode(message.text),
         unfinished[message.state] && `> ${message.note || unfinished[message.state]}`,
+        message.web?.pages?.length && `Web pages, searched for “${plainMarkdown(message.web.words)}”:\n\n` + message.web.pages.map(({ title, url }, index) => `- [W${index + 1}] ${plainMarkdown(title)}, <${url.replace(/[<>\s]/g, encodeURIComponent)}>`).join("\n"),
         sources.length && "Sources:\n\n" + sources.map(({ marker, title, place }) => `- [${marker}] ${plainMarkdown(title)}, ${place}`).join("\n")];
     })].filter(Boolean).join("\n\n") + "\n" },
   json: { type: "application/json", write: (chat, messages) => JSON.stringify({
     format: "localgpt-home-chat", version: 1, exported: new Date().toISOString(), title: chat.title, model: chat.model, provider: chat.providerName,
     messages: messages.map((message) => {
       const sources = citedSources(message);
-      return { role: message.role, text: message.text, state: message.state, note: message.note || undefined, sources: sources.length ? sources : undefined };
+      return { role: message.role, text: message.text, state: message.state, note: message.note || undefined, sources: sources.length ? sources : undefined,
+        web: message.web ? { words: message.web.words, pages: message.web.pages?.map(({ title, url }) => ({ title, url })) } : undefined };
     }),
   }, null, 2) + "\n" },
 };
@@ -1672,6 +1677,38 @@ function cite(holder, { citations, state }) {
   else if (!used.size && state === "done") after.push(h("p", { className: "bad", role: "note" }, "This reply doesn’t say which passage it came from. Check it before you rely on it."));
   return after;
 }
+
+/// Turns markers such as [W1] into links to the pages Home found, and lists them. Only the server's own list makes a link.
+function citePages(holder, { words, service, pages }) {
+  if (!pages) return [h("p", { className: "quiet" }, `Home tried to search the web for “${words}”, but the search didn’t work.`)];
+  const used = new Set(), texts = [], walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  for (const node of texts) {
+    if (node.parentElement.closest("a, code")) continue;
+    const parts = [];
+    let end = 0;
+    for (const match of node.data.matchAll(/\[\s*W\d{1,3}(?:\s*[,;]\s*W\d{1,3})*\s*\]/g)) {
+      parts.push(node.data.slice(end, match.index), ...[...match[0].matchAll(/\d+/g)].map(([digits]) => {
+        const number = Number(digits), page = pages[number - 1];
+        if (!page) return ` [W${number}?]`;
+        used.add(number);
+        const link = webLink(page.url, "W" + number);
+        link.className = "marker";
+        link.setAttribute("aria-label", `Page ${number}: ${page.title}`);
+        return link;
+      }));
+      end = match.index + match[0].length;
+    }
+    if (end) node.replaceWith(...parts, node.data.slice(end));
+  }
+  const site = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
+  const shown = pages.map((page, index) => ({ ...page, number: index + 1 })).filter(({ number }) => !used.size || used.has(number));
+  return [h("p", { className: "quiet" }, pages.length ? `Home searched the web for “${words}” with ${searchNames[service] ?? service}.` + (used.size ? "" : " The reply doesn’t say which page it used.")
+      : `Home searched the web for “${words}” and found nothing.`),
+    shown.length > 0 && h("ul", { className: "sources", "aria-label": "Web pages" }, shown.map(({ title, url, number }) => h("li", {}, webLink(url, `W${number} · ${title}`), h("span", { className: "quiet" }, " " + site(url)))))].filter(Boolean);
+}
+
+const searchNames = { tavily: "Tavily", brave: "Brave" };
 
 const kindName = { pdf: "PDF", text: "Text", note: "Text", fact: "Fact" };
 const sizeName = (bytes) => bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
@@ -3238,19 +3275,57 @@ const features = [
     before: "These are sent while nobody is watching, and the provider may charge for them. Each question has a monthly limit, and nothing is sent until its person approves it.",
     after: "Turning this off sends no more of them. An answer that is already on its way still arrives. The questions and their results are kept.",
     ask: "Send no more questions?" },
+  { id: "web", title: "Web search", one: true,
+    about: "Home looks things up on the web when a question needs current information, such as news or weather, and shows the pages it used.",
+    before: "The AI first decides whether to search, which takes one more short request for each question. Only its search words go to the search service, and it is told to leave out names and private things. Questions about files are never searched for, and neither are scheduled ones. A child’s are only once you allow the internet in that child’s rules.",
+    after: "Turning this off stops searching with the next question. The key and earlier answers are kept.",
+    ask: "Stop searching the web?" },
 ];
+
+/// Services Home can search with. What they say about the words they get was read on 1 January 2027.
+const searchServices = {
+  tavily: { keys: "https://app.tavily.com", link: "https://www.tavily.com/privacy",
+    about: "1,000 free searches a month, and no card needed. Tavily may keep the search words and use them to improve its service. Its terms don’t allow information about children under 13." },
+  brave: { keys: "https://api-dashboard.search.brave.com", link: "https://api-dashboard.search.brave.com/documentation/resources/help-feedback",
+    about: "About 1,000 free searches a month, and a card is needed. Brave keeps the search words for 90 days and doesn’t train AI with them." },
+};
+
+/// The service to search with, and its key. `changed` gets the server's answer.
+function searchKey(view, changed) {
+  const problem = rowProblem(), named = view.services.find(({ id }) => id === view.service)?.name;
+  const service = h("select", { name: "service" }, view.services.map(({ id, name }) => h("option", { value: id, selected: id === view.service }, name)));
+  const key = field("API key", { name: "key", type: "password", autocomplete: "off", required: true });
+  const about = h("p", { className: "quiet" });
+  const describeService = () => {
+    const { keys, link, about: words } = searchServices[service.value];
+    about.replaceChildren(words + " ", webLink(link, "Its privacy terms"), ". ", webLink(keys, "Get a key"), ", then paste it here.");
+  };
+  service.addEventListener("change", describeService);
+  describeService();
+  const save = h("button", { type: "submit", className: "main", "data-busy": "Trying the key…" }, "Save key");
+  const form = h("form", { className: "panel", hidden: Boolean(named), onsubmit: (event) => {
+    event.preventDefault();
+    run(save, problem, async () => changed(await api("PUT", "/admin/web", { service: service.value, key: key.lastChild.value })), "The key works and is saved.");
+  } }, h("label", {}, "Search service", service), about, key, h("p", { className: "quiet" }, "Home tries the key with one search for “weather”."), h("div", { className: "row" }, save));
+  const replace = h("button", { type: "button", onclick: () => { form.hidden = false; replace.hidden = true; service.focus(); } }, "Change service or key");
+  return [named && h("p", {}, `Searches with ${named}.`), view.problem && h("p", { className: "bad" }, view.problem),
+    named && h("div", { className: "row" }, replace, sureButton("Remove key", "Remove it and stop searching?", problem, async () => changed(await api("DELETE", "/admin/web")), "The key is removed.")),
+    form, problem].filter(Boolean);
+}
 
 const openFeatures = () => openPage("features", "Features", async () => {
   const mine = opening, list = h("div", {});
-  let on = await api("GET", "/features");
-  const part = ({ id, title, about, before, after, ask }) => {
+  let [on, web] = await Promise.all([api("GET", "/features"), api("GET", "/admin/web")]);
+  const part = ({ id, title, about, before, after, ask, one }) => {
+    const is = one ? "is" : "are";
     const problem = rowProblem();
     const set = (value) => async () => { on = await api("PUT", "/admin/features", { [id]: value }); draw(); lookAfterChildren(); };
     return h("section", { className: "section", "data-row": id },
       h("div", { className: "head" }, h("h2", {}, title), h("span", { className: "quiet" }, on[id] ? "On" : "Off")),
       h("p", {}, about), h("p", { className: "quiet" }, on[id] ? after : before), problem,
-      h("div", { className: "row" }, on[id] ? sureButton("Turn off", ask, problem, set(false), `${title} are off.`)
-        : askTwice("Turn on", "Turn on for this home?", (button) => run(button, problem, set(true), `${title} are on.`), "")));
+      h("div", { className: "row" }, on[id] ? sureButton("Turn off", ask, problem, set(false), `${title} ${is} off.`)
+        : (id !== "web" || web.service) && askTwice("Turn on", "Turn on for this home?", (button) => run(button, problem, set(true), `${title} ${is} on.`), "")),
+      id === "web" && searchKey(web, async (next) => { web = next; on = await api("GET", "/features"); draw(); }));
   };
   const devices = () => h("section", { className: "section", "data-row": "devices" },
     h("div", { className: "head" }, h("h2", {}, "Access from other devices"), h("span", { className: "quiet" }, on.devices ? "On" : "Off")),
@@ -3262,6 +3337,8 @@ const openFeatures = () => openPage("features", "Features", async () => {
   refreshPage = async (turn) => {
     const busy = () => mine !== turn || turn !== opening || list.querySelector("[data-asking], :disabled");
     if (busy()) return;
+    // A key that someone is typing stays.
+    if (list.querySelector("form:not([hidden])")) return;
     const before = on, next = await api("GET", "/features");
     if (!busy() && on === before && JSON.stringify(next) !== JSON.stringify(on)) { on = next; draw(); }
   };
@@ -3777,7 +3854,7 @@ function childSettings(name, view, save, takeProvider) {
       ageForm(), h("form", { onsubmit: (event) => { event.preventDefault(); run(presetSave, presetProblem, async () => { if (!preset.value) throw new Error("Choose an age first."); await save({ preset: preset.value }, "#rule-age summary"); }, "The rules for this age are in place."); } },
         h("label", {}, "Start again with the rules for an age", preset), h("p", { className: "quiet" }, "This replaces the hours, limits, topics and words. Models, alerts and the rest stay." + (rules.preset ? ` The last ones used were for ages ${presetName(rules.preset)}.` : "")), presetProblem, h("div", { className: "row" }, presetSave))),
     h("details", { id: "rule-more", className: "rule" }, h("summary", {}, "Internet and deleting chats", h("small", {}, [rules.internet ? "internet on" : "internet off", rules.deletesChats ? "can delete chats" : "can’t delete chats"].join(" · "))),
-      choice("internet", "Allow AIs that look things up on the internet", "Home gives no AI a search of its own. Some AIs search by themselves, and only their names show it."),
+      choice("internet", "Allow looking things up on the internet", "If web search is on in Features, search words from this child’s questions go to the search service. Tavily’s terms don’t allow information about children under 13. This also allows AIs that search by themselves, and only their names show it."),
       choice("deletesChats", `${name} can delete chats`, "A deleted chat is gone for you as well.")))];
 
   function ageForm() {
@@ -3962,7 +4039,7 @@ function usageSection(person, take) {
     problem, person.canLimit && form);
 }
 
-const featureNames = { children: "children’s accounts", questions: "scheduled questions" };
+const featureNames = { children: "children’s accounts", questions: "scheduled questions", web: "web search" };
 const roleWords = { admin: "an admin", member: "a member", child: "a child" };
 const sentences = {
   setUp: () => "set up this home", signedIn: () => "signed in", joined: () => "joined",
@@ -3978,6 +4055,7 @@ const sentences = {
   keyReplaced: (name) => `replaced the key for ${name}`, modelOn: (model, provider) => `turned on ${friendly(model)} from ${provider}`,
   rateChanged: (model, provider) => `changed the price of ${friendly(model)} from ${provider}`,
   rateRemoved: (model, provider) => `removed the price of ${friendly(model)} from ${provider}`,
+  searchKeySaved: (name) => `saved a key for searching the web with ${name}`, searchKeyRemoved: (name) => `removed the key for searching the web with ${name}`,
   featureOn: (name) => `turned on ${featureNames[name]}`, featureOff: (name) => `turned off ${featureNames[name]}`,
   devicesOn: (network) => `let other devices in through ${network}`, devicesOff: () => "turned off access from other devices",
   deviceAdded: (device) => `added the device “${device}”`, deviceRemoved: (device) => `removed the device “${device}”`,

@@ -45,8 +45,8 @@ struct ChildRules: Codable, Equatable {
     var deletesChats = false
     /// The only models the child can ask, each picked by a parent. Their provider needs a parent's yes as well.
     var models: [ModelChoice] = []
-    /// Whether models that search the web by themselves may be used. Home gives no model a web search of its own, and
-    /// one that it gets later has to ask this first.
+    /// Whether Home searches the web for the child's questions, where the home has that on, and whether models that
+    /// search by themselves may be used.
     var internet = false
     var hours = ChildHours.every(.init(from: 7 * 60, to: 20 * 60))
     var daily = ChildDaily(messages: 30, minutes: 60)

@@ -16,6 +16,9 @@ public final class HomeServer: Sendable {
     let signIns = SignInGuard()
     let imports = ImportDesk()
     let modelTests = ModelTestDesk()
+    let searchHealth = SearchHealth()
+    /// A stand-in for the search service, for tests only.
+    let searchAddress: URL?
     let backups = BackupDesk()
     let pulse = SchedulerPulse()
     let started = Date()
@@ -47,16 +50,17 @@ public final class HomeServer: Sendable {
     /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
     /// `features` are on from the start, unless someone turned them off. In the app only an admin turns them on.
     package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, features: Set<HomeFeature>,
-                             edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
+                             edition: HomeEdition = HomeEdition(), search: URL? = nil) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition, search: search)
     }
 
     init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
-         features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition()) throws {
+         features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition(), search: URL? = nil) throws {
+        searchAddress = search
         self.lock = lock
         self.desktop = desktop
         self.folder = folder
@@ -132,6 +136,7 @@ public final class HomeServer: Sendable {
         addAccounts(to: router)
         addPeople(to: router)
         addFeatures(to: router)
+        addWebSearch(to: router)
         addDevices(to: router)
         addChildren(to: router)
         addChildQuestions(to: router)
@@ -658,9 +663,12 @@ public final class HomeServer: Sendable {
                                                    bill: self.bill(request, account, provider: chosen, model: choice.id, checking: true))
                 }
             }
+            // An answer about files uses only those, and their words shouldn't lead to a search.
+            let web = try files.isEmpty ? self.webLookup(for: text, from: account, earlier: try chat.map { try chats.messages(in: $0.id) } ?? [], provider: chosen, model: choice, in: zone,
+                                                         bill: self.bill(request, account, provider: chosen, model: choice.id, project: project, checking: true)) : nil
             let instructions = ChatInstructions.forSend(text: ([ChatInstructions.joined(
                 home: try self.store.instructions(),
-                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone, setting: ProviderClient(provider: chosen).setting(of: choice))
+                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone, setting: ProviderClient(provider: chosen).setting(of: choice, searches: web != nil))
             do {
                 let chat = try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
@@ -668,7 +676,7 @@ public final class HomeServer: Sendable {
                     // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
                     afterwards: { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } },
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
-                    bill: self.bill(request, account, provider: chosen, model: choice.id, project: project), check: check,
+                    bill: self.bill(request, account, provider: chosen, model: choice.id, project: project), check: check, web: web,
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) })
                 await self.noteStart(of: chat.id, request)
                 return try Self.json(chat)
@@ -704,10 +712,12 @@ public final class HomeServer: Sendable {
         var state: ChatMessage.State?
         var note: String?
         var usage: TokenUsage?
+        var web: WebFindings?
 
         init(_ event: ReplyEvent) {
             switch event {
             case .text(let text): self.text = text
+            case .web(let web): self.web = web
             case .finished(let state, let note, let usage): (self.state, self.note, self.usage) = (state, note, usage)
             }
         }

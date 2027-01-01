@@ -170,7 +170,7 @@ final class DeviceAccessTests: HomeTestCase {
         let onlyOnTheMac = all.subtracting(DeviceAccess.reachable)
         XCTAssertEqual(onlyOnTheMac, [
             "GET /api/presence/:challenge", "POST /api/setup", "POST /api/join", "POST /api/join/check", "POST /api/restore",
-            "PUT /api/admin/features", "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
+            "PUT /api/admin/features", "GET /api/admin/web", "PUT /api/admin/web", "DELETE /api/admin/web", "POST /api/recovery/use", "GET /api/recovery", "POST /api/recovery", "GET /api/backup", "POST /api/backup", "POST /api/backup/code",
             "POST /api/admin/providers", "PATCH /api/admin/providers/:id", "DELETE /api/admin/providers/:id",
             "GET /api/admin/access", "PUT /api/admin/access", "POST /api/devices/code",
             // The health report is for someone at the Mac.

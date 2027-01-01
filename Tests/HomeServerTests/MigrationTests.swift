@@ -248,7 +248,11 @@ enum PastVersions {
         CREATE TABLE opened(kind TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(kind, value));
         INSERT INTO opened VALUES ('since', 1767268800);
         PRAGMA user_version = 6;
-        """, rows: "INSERT INTO opened VALUES ('digest', 1);", obstacle: ("CREATE TABLE opened(x)", "DROP TABLE opened"))
+        """, rows: "INSERT INTO opened VALUES ('digest', 1);", obstacle: ("CREATE TABLE opened(x)", "DROP TABLE opened")),
+        Step(sql: """
+        ALTER TABLE message ADD COLUMN web TEXT NOT NULL DEFAULT '';
+        PRAGMA user_version = 7;
+        """, obstacle: ("ALTER TABLE message ADD COLUMN web TEXT", "ALTER TABLE message DROP COLUMN web"))
     ]
 }
 

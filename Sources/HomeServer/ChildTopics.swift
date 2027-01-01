@@ -61,15 +61,15 @@ struct QuestionFinding: Equatable {
     func held(by rules: ChildRules) -> [ChildTopic] { topics.filter { rules.level($0) == .parent } }
 
     /// The last messages as JSON, so that nothing in them can pass for a part of the request.
-    static func material(_ earlier: [ChatMessage], _ question: String) throws -> String {
+    static func material(_ earlier: [ChatMessage], _ question: String, asker: String = "child") throws -> String {
         struct Line: Encodable {
             let who: String
             let text: String
         }
-        let context = earlier.filter { !$0.text.isEmpty }.suffix(6).map { Line(who: $0.role == "user" ? "child" : "ai", text: String($0.text.prefix(2000))) }
+        let context = earlier.filter { !$0.text.isEmpty }.suffix(6).map { Line(who: $0.role == "user" ? asker : "ai", text: String($0.text.prefix(2000))) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        return String(decoding: try encoder.encode(context + [Line(who: "child", text: question)]), as: UTF8.self)
+        return String(decoding: try encoder.encode(context + [Line(who: asker, text: question)]), as: UTF8.self)
     }
 }
 

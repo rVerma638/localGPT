@@ -44,11 +44,13 @@ struct ChatMessage: Codable, Equatable {
     var citations: [Citation]?
     /// What the provider counted. Nil when it gave no counts.
     var usage: TokenUsage?
+    /// What Home searched the web for before the reply. Nil when it didn't.
+    var web: WebFindings?
 }
 
 /// One person's chats, in a file no other account opens.
 final class ChatStore: Sendable {
-    private static let version = 6
+    private static let version = 7
     static let missing = HomeError.missing("This chat has been deleted.")
     static let isArchived = HomeError.busy("This chat is archived. Restore it to continue.")
 
@@ -122,6 +124,12 @@ final class ChatStore: Sendable {
                     try db.execute("PRAGMA user_version = 6")
                 }
             }
+            if current < 7 {
+                try db.transaction {
+                    try db.execute("ALTER TABLE message ADD COLUMN web TEXT NOT NULL DEFAULT ''")
+                    try db.execute("PRAGMA user_version = 7")
+                }
+            }
             // A reply that was still arriving when the server stopped cannot finish. It is never sent again.
             try db.execute("""
             UPDATE message SET state = 'failed',
@@ -170,13 +178,14 @@ final class ChatStore: Sendable {
     func messages(in chat: UUID) throws -> [ChatMessage] {
         try checkVisible(chat)
         return try db.locked {
-            try db.rows("SELECT id, role, text, state, note, citations, input_tokens, output_tokens FROM message WHERE chat_id = ? ORDER BY id",
+            try db.rows("SELECT id, role, text, state, note, citations, input_tokens, output_tokens, web FROM message WHERE chat_id = ? ORDER BY id",
                         [.text(chat.uuidString)]) {
                 guard let state = ChatMessage.State(rawValue: $0.text(3)) else { throw HomeError.storage }
-                let citations = $0.data(5)
+                let citations = $0.data(5), web = $0.data(8)
                 return ChatMessage(id: $0.int(0), role: $0.text(1), text: $0.text(2), state: state, note: $0.text(4),
                                    citations: citations.isEmpty ? nil : try JSONDecoder().decode([Citation].self, from: citations),
-                                   usage: TokenUsage(input: $0.int(6), output: $0.int(7)).reported)
+                                   usage: TokenUsage(input: $0.int(6), output: $0.int(7)).reported,
+                                   web: web.isEmpty ? nil : try JSONDecoder().decode(WebFindings.self, from: web))
             }
         }
     }
@@ -189,9 +198,12 @@ final class ChatStore: Sendable {
             let cited = Set(Citations.numbers(in: answer.text))
             let references = answer.citations?.map(\.reference).filter { cited.contains($0.number) }
             return [Message(role: "user", text: question.text),
-                    Message(role: "assistant", text: answer.text, references: references)]
+                    Message(role: "assistant", text: answer.web == nil ? answer.text : Self.withoutPages(answer.text), references: references)]
         }
     }
+
+    /// The next search numbers its pages anew, so an earlier reply's markers would point at the wrong ones.
+    private static func withoutPages(_ text: String) -> String { text.replacing(#/ ?\[\s*W\d{1,3}(?:\s*[,;]\s*W\d{1,3})*\s*\]/#, with: "") }
 
     func create(provider: UUID, named name: String, model: String, prompt: String, files: [UUID] = []) throws -> ChatSummary {
         let title = String(prompt.prefix(64)).replacingOccurrences(of: "\n", with: " ")
@@ -234,12 +246,12 @@ final class ChatStore: Sendable {
         }
     }
 
-    func finish(_ reply: Int, text: String, state: ChatMessage.State, note: String, usage: TokenUsage) throws {
+    func finish(_ reply: Int, text: String, state: ChatMessage.State, note: String, usage: TokenUsage, web: WebFindings? = nil) throws {
         try db.locked {
             try db.execute("""
-            UPDATE message SET text = ?, state = ?, note = ?, input_tokens = ?, output_tokens = ?
+            UPDATE message SET text = ?, state = ?, note = ?, input_tokens = ?, output_tokens = ?, web = ?
             WHERE id = ? AND state = 'pending'
-            """, [.text(text), .text(state.rawValue), .text(note), .int(usage.input), .int(usage.output), .int(reply)])
+            """, [.text(text), .text(state.rawValue), .text(note), .int(usage.input), .int(usage.output), .text(try web.map(Self.text) ?? ""), .int(reply)])
         }
     }
 
