@@ -154,11 +154,12 @@ final class ScheduleHandoffTests: HomeTestCase {
     func testThePageSeesWhatWaitsAndOnlyTheOwnerSettlesIt() async throws {
         let worker = try sample()
         worker.start()
-        let server = try HomeServer(folder: folder, key: key, desktop: source)
+        let server = try HomeServer(folder: folder, key: key, desktop: DesktopAccess(folder: app) { DesktopSample.key })
         try await server.application().test(.router) { client in
             let owner = Browser(client), alex = Browser(client)
             try await self.setUp(owner, server)
             try await alex.join(try await owner.invite("Alex", role: "admin"))
+            try await self.openDesktop(owner)
             try await owner.call(.post, "/api/migration/import", [:])
             func schedule() async throws -> [String: Any] {
                 let view = try await owner.object(.get, "/api/digests")

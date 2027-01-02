@@ -187,3 +187,79 @@ workflow("A schedule stays paused until the owner takes it over, and an unclear 
   await owner.button("Stop", page.getByRole("listitem").filter({ hasText: "Next: " })).waitFor();
   assert.equal(home.provider.requests.length, 0);
 }, { desktop: true });
+
+/// What the person at the Mac does when macOS asks: "wait", "refuse", "missing", or agree when there is nothing.
+function answer(home, what) {
+  const file = path.join(home.server.folder, "desktop-answer");
+  if (what) fs.writeFileSync(file, what); else fs.rmSync(file, { force: true });
+}
+
+workflow("This Mac asks for permission before anything of localGPT.app is read", async (home) => {
+  const owner = await home.furnish();
+  const { page } = owner;
+  const before = contents(home);
+  const question = page.getByText("This Mac is asking for your permission.");
+  answer(home, "wait");
+  await owner.goTo("Backup");
+  await owner.text("This Mac asks for your permission first.").waitFor();
+  assert.equal((await owner.api("GET", "/migration")).body.step, "closed", "opening the page asks for nothing");
+
+  // By keyboard, on a small phone's width. Someone gives up, and a later yes doesn't bring the preview back.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await owner.button("Preview the move").press("Enter");
+  await question.waitFor();
+  assert.ok(await fits(page));
+  assert.equal(await page.getByText("Reading localGPT.app’s data…").count(), 0, "nothing is read yet");
+  assert.equal((await owner.api("POST", "/migration/preview", {})).status, 409);
+  await owner.picture("desktop-permission");
+  await owner.button("Cancel").press("Enter");
+  await question.waitFor({ state: "hidden" });
+  assert.equal(await focused(page), "Preview the move");
+
+  await owner.button("Choose what to bring over").click();
+  await question.waitFor();
+  answer(home, "refuse");
+  await owner.alert.filter({ hasText: "This Mac didn’t give Home permission" }).waitFor();
+  assert.equal(await question.isVisible(), false);
+  assert.equal(await page.getByRole("table").count(), 0);
+  answer(home, "missing");
+  await owner.button("Choose what to bring over").click();
+  await owner.alert.filter({ hasText: "has no key for localGPT.app’s data" }).waitFor();
+
+  answer(home, null);
+  await owner.button("Choose what to bring over").click();
+  await owner.heading("2. Choose what to bring over").waitFor();
+  assert.equal(await focused(page), "Bring over from localGPT.app");
+  // Once it has agreed, the Mac isn't asked again for a while.
+  answer(home, "refuse");
+  await owner.button("Bring over…").click();
+  await owner.button("Bring these over").click();
+  await owner.heading("Brought over").waitFor();
+
+  // Home was started again, so it asks again, also for a schedule.
+  await home.server.kill();
+  await home.server.start();
+  await owner.goTo("Digests");
+  await owner.button("Take over…").click();
+  await owner.button("Stop it there, run it here").click();
+  await owner.alert.filter({ hasText: "This Mac didn’t give Home permission" }).waitFor();
+  assert.deepEqual(contents(home), before, "localGPT.app is as it was");
+}, { desktop: true });
+
+workflow("Stage brings things over to try them, and leaves the schedules of localGPT.app alone", async (home) => {
+  const owner = await home.furnish();
+  const before = contents(home);
+  await owner.goTo("Backup");
+  await owner.text("What you bring over here stays in Stage.").waitFor();
+  await owner.button("Choose what to bring over").click();
+  await owner.text("Stage never runs them.").waitFor();
+  await owner.button("Bring over…").click();
+  await owner.button("Bring these over").click();
+  await owner.text("localGPT Home can take them over.").waitFor();
+  await owner.button("Go to Digests").click();
+  await owner.text("localGPT.app may still run it").waitFor();
+  assert.equal(await owner.button("Take over…").count(), 0);
+  const [{ id }] = (await owner.api("GET", "/digests")).body.schedules;
+  assert.equal((await owner.api("POST", "/migration/schedules/" + id, {})).status, 409);
+  assert.deepEqual(contents(home), before);
+}, { desktop: true, env: { HOME_TEST_STAGE: "1" } });

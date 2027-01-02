@@ -49,7 +49,8 @@ const session = {
 };
 
 /// The server marks the page of Stage, the second app for trying new versions.
-const homeName = document.body.classList.contains("stage") ? "localGPT Home Stage" : "localGPT Home";
+const inStage = document.body.classList.contains("stage");
+const homeName = inStage ? "localGPT Home Stage" : "localGPT Home";
 
 // Kept outside the page that is redrawn, because a screen reader only follows a region that was already there.
 const notice = h("div", { className: "notice", role: "status" });
@@ -2754,7 +2755,7 @@ function scheduleRow(schedule, take) {
   const problem = rowProblem();
   const set = (active) => (event) => run(event.currentTarget, problem, async () => take(await api("PATCH", "/schedules/" + schedule.id, { active })), active ? "Schedule started." : "Schedule stopped.");
   const theirs = schedule.awaitsHandoff, asking = h("div", {});
-  const over = theirs && state.account.role === "owner" && h("button", { type: "button", onclick: () => {
+  const over = theirs && !inStage && state.account.role === "owner" && h("button", { type: "button", onclick: () => {
     asking.replaceChildren(takeOverPanel(schedule, take, () => { asking.replaceChildren(); over.focus(); }));
     asking.querySelector("h3").focus();
   } }, "Take over…");
@@ -2767,8 +2768,9 @@ function scheduleRow(schedule, take) {
 
 /// The app's schedule ends for good, so this says so and asks for a yes of its own.
 function takeOverPanel(schedule, take, close) {
-  const problem = rowProblem();
+  const problem = rowProblem(), permission = macPermission();
   const yes = h("button", { type: "button", className: "main", onclick: () => run(yes, problem, async () => {
+    if (!await permission.ask()) return;
     const next = await api("POST", "/migration/schedules/" + schedule.id, {}), mine = next.schedules.find(({ id }) => id === schedule.id);
     take(next);
     tell(mine?.next ? `Home runs it now. Next: ${moment(mine.next, mine.timing.zone)}.` : "localGPT.app doesn’t run it any more. No run is left in Home either.");
@@ -2778,7 +2780,7 @@ function takeOverPanel(schedule, take, close) {
     h("ul", { className: "lines" }, h("li", {}, "localGPT.app stops this schedule for good. It can’t be started again there."),
       h("li", {}, "Home goes on after the last run there, so no time runs twice. Home must be on then."),
       h("li", {}, "If Home can’t tell whether localGPT.app still runs it, nothing changes, and it stays paused here.")),
-    problem, h("div", { className: "row" }, yes, h("button", { type: "button", onclick: close }, "Cancel")));
+    problem, permission.node, h("div", { className: "row" }, yes, h("button", { type: "button", onclick: close }, "Cancel")));
 }
 
 function digestRow(digest, files, take) {
@@ -4552,12 +4554,41 @@ function automaticBackups(plan, hasCode) {
 
 const partNames = { chats: "Chats", files: "Files", facts: "Facts", digests: "Digests", schedules: "Schedules", results: "Digest results" };
 
+/// macOS keeps the key to localGPT.app's data, and hands it to Home only after someone at this Mac agreed. `ask` is done
+/// when Home has it, gives false when nobody waits for it any more, and says why when there is no key.
+function macPermission() {
+  const node = h("p", { className: "panel", role: "status", hidden: true });
+  const reasons = {
+    refused: "This Mac didn’t give Home permission, so nothing was read. Try again, and choose Allow in the window that appears.",
+    missing: "This Mac account has no key for localGPT.app’s data, so it can’t be read. Use the Mac account that localGPT.app was used in.",
+  };
+  return { node, async ask(wanted = () => node.isConnected) {
+    let now = await api("POST", "/migration/open", {});
+    try {
+      // Without a question from macOS the answer comes at once.
+      for (let wait = 200; now.step === "asking"; wait = 700) {
+        await new Promise((done) => setTimeout(done, wait));
+        if (!wanted()) return false;
+        now = await api("GET", "/migration");
+        if (now.step === "asking" && node.hidden) {
+          node.hidden = false;
+          node.textContent = `This Mac is asking for your permission. In its window about “localGPT.chat.v1”, which is the key to localGPT.app’s data, enter the password of this Mac account and choose Allow. ${homeName} can then read that data, and waits here.`;
+          node.scrollIntoView({ block: "nearest" });
+        }
+      }
+    } finally { node.hidden = true; }
+    if (!wanted()) return false;
+    if (now.step === "open") return true;
+    throw new Error(reasons[now.problem] ?? `macOS couldn’t ask for permission, so nothing was read. Unlock this Mac, check that ${homeName} is open, then try again.`);
+  } };
+}
+
 /// Shows what a move from localGPT.app would do. It only reads, on both sides.
 function moveSection() {
-  const problem = rowProblem();
+  const problem = rowProblem(), permission = macPermission();
   const result = h("div", {});
   let turn = 0;
-  const close = () => { turn++; result.replaceChildren(); show.hidden = false; cancel.hidden = true; show.focus(); };
+  const close = () => { turn++; permission.node.hidden = true; result.replaceChildren(); show.hidden = false; cancel.hidden = true; show.focus(); };
   // The server only reads, so nothing has to be undone.
   const cancel = h("button", { type: "button", hidden: true, onclick: close }, "Cancel");
   const show = h("button", { type: "button", onclick: async () => {
@@ -4566,8 +4597,9 @@ function moveSection() {
     show.hidden = true;
     cancel.hidden = false;
     cancel.focus();
-    result.replaceChildren(h("p", { className: "quiet", role: "status" }, "Reading localGPT.app’s data…"));
     try {
+      if (!await permission.ask(() => mine === turn && result.isConnected)) return;
+      result.replaceChildren(h("p", { className: "quiet", role: "status" }, "Reading localGPT.app’s data…"));
       const preview = await api("POST", "/migration/preview", {});
       if (mine !== turn || !result.isConnected) return;
       cancel.hidden = true;
@@ -4582,9 +4614,11 @@ function moveSection() {
       problem.hidden = false;
     }
   } }, "Preview the move");
+  const choose = h("button", { type: "button", onclick: () => run(choose, problem, async () => { if (await permission.ask()) await openImport(); }) }, "Choose what to bring over");
   return h("section", { className: "section" }, h("h2", {}, "Move from localGPT.app"),
-    h("p", { className: "quiet" }, "See what would come to Home from localGPT.app on this Mac. Looking changes nothing here or there, and sends nothing to a provider."),
-    problem, h("div", { className: "row" }, show, cancel, h("button", { type: "button", onclick: () => openImport() }, "Choose what to bring over")), result);
+    h("p", { className: "quiet" }, "See what would come to Home from localGPT.app on this Mac. Looking changes nothing here or there, and sends nothing to a provider. This Mac asks for your permission first."),
+    inStage && h("p", { className: "quiet" }, "What you bring over here stays in Stage. localGPT Home can bring over the same things later."),
+    problem, permission.node, h("div", { className: "row" }, show, cancel, choose), result);
 }
 
 function movePreview({ parts, unmatched, hasInstructions, problems }, close) {
@@ -4635,7 +4669,7 @@ const openImport = () => openPage("backup", "Bring over from localGPT.app", asyn
     const box = h("input", { type: "checkbox", checked });
     return { box, node: h("div", { className: "group" }, h("label", { className: "check" }, box, label), h("div", { className: "quiet" }, about)) };
   };
-  const schedules = extra("Schedules of the chosen digests, with their results", true, "Schedules arrive paused, so nothing runs in both apps. You can take each one over later, under Digests.");
+  const schedules = extra("Schedules of the chosen digests, with their results", true, "Schedules arrive paused, so nothing runs in both apps. " + (inStage ? "Stage never runs them." : "You can take each one over later, under Digests."));
   const instructions = extra("Shared instructions", false, ["They apply to everyone here and replace the ones this home has now:", h("blockquote", {}, contents.instructions)]);
 
   const next = h("button", { type: "submit", className: "main" }, "Bring over…");
@@ -4652,12 +4686,13 @@ const openImport = () => openPage("backup", "Bring over from localGPT.app", asyn
   problem, h("div", { className: "row" }, next));
 
   const ask = (choice) => {
-    const trouble = rowProblem(), some = kinds.filter((kind) => choice[kind].length);
+    const trouble = rowProblem(), permission = macPermission(), some = kinds.filter((kind) => choice[kind].length);
     const cancel = h("button", { type: "button", onclick: () => { question.replaceChildren(); next.focus(); } }, "Cancel");
     const yes = h("button", { type: "button", className: "main", "data-busy": "Bringing it over…", onclick: () => run(yes, trouble, async () => {
       const choices = form.querySelector("fieldset");
       choices.disabled = next.disabled = cancel.disabled = true;
       try {
+        if (!await permission.ask()) return;
         const result = await api("POST", "/migration/import", choice);
         const [digests, chats] = await Promise.all([api("GET", "/digests"), api("GET", "/chats")].map((answer) => answer.catch(() => null)));
         if (!state.account) return;
@@ -4685,7 +4720,7 @@ const openImport = () => openPage("backup", "Bring over from localGPT.app", asyn
         "What is here already stays as it is and isn’t added twice. Something you removed here comes back if it’s chosen.",
         "This can’t be undone in one step. " + (backup.last ? `Your last backup is from ${new Date(backup.last).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : "No backup has been downloaded yet."),
       ].filter(Boolean).map((line) => h("li", {}, line))),
-      trouble, h("div", { className: "row" }, yes, cancel));
+      trouble, permission.node, h("div", { className: "row" }, yes, cancel));
   };
 
   page.replaceChildren(h("section", { className: "section" }, h("h2", {}, "1. Backup first"),
@@ -4702,7 +4737,7 @@ function importResult({ parts, unmatched, instructions }, waiting) {
   const notes = [
     left && "There was no room for some digests, schedules or results. Home leaves out older ones first. They are still in localGPT.app.",
     unmatched > 0 && `${count(unmatched, "chat")} can be read but not continued, because Home has no provider for ${unmatched === 1 ? "it" : "them"}. After adding OpenAI or NVIDIA in Providers and models, bring the chats over again. Chats with the offline demo stay as they are.`,
-    waiting > 0 && `${count(waiting, "schedule")} ${waiting === 1 ? "is" : "are"} paused here, because localGPT.app may still run ${waiting === 1 ? "it" : "them"}. Under Digests you can take ${waiting === 1 ? "it" : "each one"} over.`,
+    waiting > 0 && `${count(waiting, "schedule")} ${waiting === 1 ? "is" : "are"} paused here, because localGPT.app may still run ${waiting === 1 ? "it" : "them"}. ` + (inStage ? "Stage never runs schedules from there. localGPT Home can take them over." : `Under Digests you can take ${waiting === 1 ? "it" : "each one"} over.`),
     instructions && "Everyone’s chats use the shared instructions from localGPT.app now.",
     "localGPT.app still has everything.",
   ].filter(Boolean);

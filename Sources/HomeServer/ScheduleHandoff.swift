@@ -43,12 +43,13 @@ extension HomeServer {
     func addScheduleHandoff(to router: Router<BasicRequestContext>) {
         router.post("/api/migration/schedules/:id") { request, context in
             let owner = try self.owner(request)
-            guard let desktop = self.desktop else { throw HomeError.missing("There is nothing to move from localGPT.app here.") }
-            do {
+            // It would end a schedule that the household uses, for a trial.
+            guard !self.edition.isStage else { throw HomeError.busy("Stage is only for trying things, so it leaves the schedules of localGPT.app alone. Take them over in localGPT Home.") }
+            try self.withDesktop(request) { desktop, owner in
                 try self.store.takeOver(try Self.id(context), from: desktop, for: owner.id) {
                     guard try self.owner(request).id == owner.id else { throw HomeError.notYours }
                 }
-            } catch let error as DesktopReadError { throw HomeError.invalid(error.localizedDescription) }
+            }
             return try self.overview(owner)
         }
     }
