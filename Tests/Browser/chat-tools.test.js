@@ -50,10 +50,13 @@ async function connect(person, id) {
   assert.equal((await person.api("POST", `/connections/${id}/link`, { consent: true })).status, 200);
 }
 
+/// The Connections entry in the + menu, not the page of the same name in the menu of pages.
+const plusConnections = (person) => person.page.getByRole("main").getByRole("button", { name: "Connections", exact: true });
+
 /// Opens + and Connections, and ticks the one named.
 async function pick(person, name) {
   await person.page.getByRole("button", { name: "Add photos, files and more" }).click();
-  await person.button("Connections").click();
+  await plusConnections(person).click();
   await person.page.getByRole("checkbox", { name: new RegExp("^" + name) }).check();
   await person.button(`Don’t use ${name} for this question`).waitFor();
 }
@@ -157,7 +160,7 @@ workflow("Only one's own connected services can be picked, and a child has no Co
   const kim = await home.member(owner);
   await kim.goTo("New chat");
   await kim.page.getByRole("button", { name: "Add photos, files and more" }).click();
-  await kim.button("Connections").click();
+  await plusConnections(kim).click();
   await kim.text("Connect one of your accounts in Connections first.").waitFor();
   assert.equal(await kim.page.getByRole("checkbox", { name: /^Family notes/ }).count(), 0, "the owner's connection isn't Kim's");
   // Sent anyway, it is refused.
@@ -170,6 +173,6 @@ workflow("Only one's own connected services can be picked, and a child has no Co
   const plus = child.page.getByRole("button", { name: "Add photos, files and more" });
   if (await plus.count()) {
     await plus.click();
-    assert.equal(await child.button("Connections").count(), 0);
+    assert.equal(await plusConnections(child).count(), 0);
   }
 }), { children: true });
