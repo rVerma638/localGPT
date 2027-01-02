@@ -4626,7 +4626,7 @@ function usageSection(person, take) {
     problem, person.canLimit && form);
 }
 
-const featureNames = { children: "children’s accounts", questions: "scheduled questions" };
+const featureNames = { children: "children’s accounts", questions: "scheduled questions", requests: "requests" };
 const roleWords = { admin: "an admin", member: "a member", child: "a child" };
 const sentences = {
   setUp: () => "set up this home", signedIn: () => "signed in", joined: () => "joined",

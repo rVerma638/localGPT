@@ -12,7 +12,7 @@ final class FeatureTests: HomeTestCase {
     func testEverythingStartsOffAndStaysAsAnAdminLeftIt() async throws {
         try await withHome { owner, server, _, _ in
             var now = try await self.features(owner)
-            XCTAssertEqual(now, ["children": false, "questions": false, "devices": false])
+            XCTAssertEqual(now, ["children": false, "questions": false, "requests": false, "devices": false])
             XCTAssertFalse(server.childAccounts || server.runsPromptTasks)
 
             let alex = Browser(owner.client), kim = Browser(owner.client)
@@ -23,7 +23,7 @@ final class FeatureTests: HomeTestCase {
             try await alex.call(.put, "/api/admin/features", ["children": true])
             try await alex.call(.put, "/api/admin/features", ["children": true])
             now = try await self.features(kim)
-            XCTAssertEqual(now, ["children": true, "questions": false, "devices": false])
+            XCTAssertEqual(now, ["children": true, "questions": false, "requests": false, "devices": false])
             let events = try server.store.events().filter { $0.kind == .featureOn }
             XCTAssertEqual(events.map(\.subject), ["children"])
             XCTAssertEqual(events.map(\.actor), ["Alex"])

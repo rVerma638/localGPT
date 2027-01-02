@@ -2,6 +2,17 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 065 · A request stays open until its reporter says it is done
+
+**2 January 2027 · [#175](https://github.com/rVerma638/localGPT/issues/175), off until an admin turns on Requests.** The first part of the household assistant (`docs/household-assistant.md`).
+
+- **In the reporter's own file,** beside their chats, so no other account can find it, the owner included. A child can't make one. It keeps the reporter, the person responsible (the reporter for now), a next step, a time to check, a closing condition, a private note and the history of what happened. A chat it came from is kept only as a link.
+- **Only the reporter closes it.** A result or a reported fix leaves it open; a fix waits for the reporter, and "still broken" reopens the same request. It can be cancelled, and removed only once closed.
+- **Every change names the version it saw.** An older one is refused, so two tabs, a stale confirmation or a replayed form change nothing. The page chooses a key for each new request, and sending it again gives back the same one.
+- **Nothing runs by itself,** after a restart or a restore. Follow-up (#178) will decide what may.
+- **The table sits outside the numbered changes** to the chats file while #173 adds one, and moves into that list with its first change.
+- **Shared examples** in `Tests/Browser/requests.json` (version 1) are replayed by `RequestTests`, for #176, #177 and #179 to build on.
+
 ## ADR 054 · What a model is told about itself
 
 **1 January 2027.** A model said that it ran on the home's Mac, because it was told only about localGPT and "this Mac's" time.

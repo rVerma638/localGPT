@@ -6,6 +6,8 @@ import Hummingbird
 package enum HomeFeature: String, CaseIterable, Sendable {
     /// Saved with the home, so the names never change.
     case children, questions
+    /// Things an adult asks Home to look after until they say it is done (#175).
+    case requests
 
     fileprivate var setting: String { "feature/" + rawValue }
 }
@@ -46,11 +48,12 @@ extension HomeServer {
     private struct FeaturesView: Encodable {
         let children: Bool
         let questions: Bool
+        let requests: Bool
         let devices: Bool
     }
 
     private func featuresView() throws -> Response {
-        try Self.json(FeaturesView(children: try store.isOn(.children), questions: try store.isOn(.questions), devices: try devices.settings().on))
+        try Self.json(FeaturesView(children: try store.isOn(.children), questions: try store.isOn(.questions), requests: try store.isOn(.requests), devices: try devices.settings().on))
     }
 
     func addFeatures(to router: Router<BasicRequestContext>) {
@@ -63,12 +66,14 @@ extension HomeServer {
         struct Change: Decodable {
             let children: Bool?
             let questions: Bool?
+            let requests: Bool?
         }
         router.put("/api/admin/features") { request, _ in
             let form = try await self.adminForm(Change.self, request)
             var changes: [HomeFeature: Bool] = [:]
             changes[.children] = form.children
             changes[.questions] = form.questions
+            changes[.requests] = form.requests
             try self.store.turn(changes, by: try self.admin(request).id)
             // From here on every new question of a child is refused, so none can start after these are stopped.
             if form.children == false {

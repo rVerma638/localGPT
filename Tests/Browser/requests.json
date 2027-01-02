@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "about": "Shared examples for household requests (#175), for the handoff (#176), the page (#177) and the specialist (#179). RequestTests replays them against the server. Everything here is made up. Times are fixed so the examples read the same in every test run; ids, created and updated times differ.",
+  "people": {
+    "reporter": "Kim",
+    "anotherAdult": "Alex",
+    "owner": "Sam",
+    "child": "Robin"
+  },
+  "turnOn": { "requests": true },
+  "new": {
+    "submission": "example-kitchen-tap-0001",
+    "title": "Kitchen tap dripping again",
+    "nextStep": "Look at the washer under the sink",
+    "checkAt": "2027-01-05T20:00:00Z",
+    "note": "In meetings until three"
+  },
+  "afterNew": {
+    "title": "Kitchen tap dripping again",
+    "requester": "Kim",
+    "responsible": "Kim",
+    "nextStep": "Look at the washer under the sink",
+    "checkAt": "2027-01-05T20:00:00Z",
+    "closing": "The person who reported it says it is fixed.",
+    "note": "In meetings until three",
+    "state": "open",
+    "version": 1,
+    "private": true,
+    "sharedWith": [],
+    "evidence": ["created"]
+  },
+  "duplicate": {
+    "about": "The same submission sent again, as after a lost answer, gives back the same request and makes no second one.",
+    "expect": "same request"
+  },
+  "duplicateChanged": {
+    "about": "The same submission with other words is refused.",
+    "body": { "submission": "example-kitchen-tap-0001", "title": "Bathroom tap dripping" },
+    "status": 409
+  },
+  "edit": { "version": 1, "nextStep": "Buy a new washer" },
+  "afterEdit": { "nextStep": "Buy a new washer", "version": 2, "evidence": ["created", "changed"] },
+  "staleEdit": {
+    "about": "A second tab still holding version 1 can't overwrite the change.",
+    "body": { "version": 1, "nextStep": "Call a plumber" },
+    "status": 409
+  },
+  "result": { "version": 2, "step": "result", "text": "The washer is worn." },
+  "afterResult": { "state": "open", "version": 3, "evidence": ["created", "changed", "result"] },
+  "fix": { "version": 3, "step": "fix", "text": "Replaced the washer." },
+  "afterFix": { "state": "awaitingConfirmation", "version": 4, "evidence": ["created", "changed", "result", "proposedFix"] },
+  "stillBroken": { "version": 4, "step": "stillBroken", "text": "Still dripping." },
+  "afterStillBroken": { "state": "open", "version": 5, "evidence": ["created", "changed", "result", "proposedFix", "stillBroken"] },
+  "staleConfirmation": {
+    "about": "A confirmation of the fix that was taken back is refused.",
+    "body": { "version": 4, "step": "confirm" },
+    "status": 409
+  },
+  "secondFix": { "version": 5, "step": "fix", "text": "Tightened the valve as well." },
+  "confirm": { "version": 6, "step": "confirm", "text": "The drip has stopped." },
+  "afterConfirm": { "state": "resolved", "version": 7, "evidence": ["created", "changed", "result", "proposedFix", "stillBroken", "proposedFix", "confirmed"] },
+  "afterRestart": { "state": "resolved", "version": 7 },
+  "cancelled": {
+    "new": { "submission": "example-porch-light-0001", "title": "Porch light flickers" },
+    "step": { "version": 1, "step": "cancel" },
+    "after": { "state": "cancelled", "version": 2, "evidence": ["created", "cancelled"] }
+  },
+  "visibility": {
+    "about": "What each person gets for the reporter's requests.",
+    "anotherAdult": { "list": [], "byID": 404 },
+    "owner": { "list": [], "byID": 404 },
+    "child": { "list": 403, "byID": 403 }
+  }
+}
