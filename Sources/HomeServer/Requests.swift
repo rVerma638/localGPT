@@ -314,21 +314,24 @@ extension HomeServer {
         let created: Date
         let updated: Date
         let evidence: [Entry]
-        /// Always true until #176: nobody else can see any of it.
-        let isPrivate = true
-        let sharedWith: [String] = []
+        /// True while nothing of it is shared with anyone.
+        let isPrivate: Bool
+        /// Names of the people who can see part of it now.
+        let sharedWith: [String]
+        /// Every share, withdrawn ones too, with exactly what it showed.
+        let shares: [SentShareView]
 
         enum CodingKeys: String, CodingKey {
-            case id, title, requester, responsible, nextStep, checkAt, closing, note, chat, state, version, created, updated, evidence, sharedWith
+            case id, title, requester, responsible, nextStep, checkAt, closing, note, chat, state, version, created, updated, evidence, sharedWith, shares
             case isPrivate = "private"
         }
 
-        init(_ request: HouseholdRequest, names: [UUID: String]) {
+        init(_ request: HouseholdRequest, names: [UUID: String], shares: [RequestShare] = [], responsible person: UUID? = nil, now: Date = Date()) {
             let name: (UUID) -> String = { names[$0] ?? "Someone who has left" }
             id = request.id
             title = request.title
             requester = name(request.requester)
-            responsible = name(request.responsible)
+            responsible = name(person ?? request.responsible)
             nextStep = request.nextStep
             checkAt = request.checkAt
             closing = request.closing
@@ -339,21 +342,36 @@ extension HomeServer {
             created = request.created
             updated = request.updated
             evidence = request.evidence.map { Entry(at: $0.at, kind: $0.kind, by: name($0.by), text: $0.text) }
+            let standing = shares.filter { $0.withdrawn == nil }
+            isPrivate = standing.isEmpty
+            sharedWith = Array(Set(standing.map { name($0.recipient) })).sorted()
+            self.shares = shares.map {
+                SentShareView(id: $0.id, recipient: name($0.recipient), lines: HomeServer.lines($0), handoff: $0.handoff, answer: $0.answer,
+                              answerBy: $0.answerBy, ranOut: $0.ranOut(now: now), withdrawn: $0.withdrawn != nil, created: $0.created)
+            }
         }
     }
 
     /// Adults only, and only while the household has turned requests on. Someone else's request reads as missing.
-    private func requester(_ request: Request) throws -> Account {
+    func requester(_ request: Request) throws -> Account {
         let account = try reader(request)
         guard try store.isOn(.requests) else { throw HomeError.missing("Requests aren’t on in this home. An admin can turn them on.") }
         return account
     }
 
-    private func names() throws -> [UUID: String] {
+    func names() throws -> [UUID: String] {
         Dictionary(try store.people().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
-    private func requestView(_ request: HouseholdRequest) throws -> Response { try Self.json(RequestView(request, names: try names())) }
+    /// With what was shared, and who has it now.
+    func requestView(_ request: HouseholdRequest, of account: Account) throws -> Response {
+        try Self.json(try view(request, of: account, names: try names()))
+    }
+
+    private func view(_ request: HouseholdRequest, of account: Account, names: [UUID: String]) throws -> RequestView {
+        let shares = try store.shares(of: request.id, by: account.id)
+        return RequestView(request, names: names, shares: shares, responsible: try store.responsible(for: request, among: shares))
+    }
 
     func addRequests(to router: Router<BasicRequestContext>) {
         struct New: Decodable {
@@ -380,10 +398,11 @@ extension HomeServer {
         }
         router.get("/api/requests") { request, _ in
             let account = try self.requester(request), names = try self.names()
-            return try Self.json(try self.store.chats(of: account).requests().map { RequestView($0, names: names) })
+            return try Self.json(try self.store.chats(of: account).requests().map { try self.view($0, of: account, names: names) })
         }
         router.get("/api/requests/:id") { request, context in
-            try self.requestView(try self.store.chats(of: try self.requester(request)).request(try Self.id(context)))
+            let account = try self.requester(request)
+            return try self.requestView(try self.store.chats(of: account).request(try Self.id(context)), of: account)
         }
         router.post("/api/requests") { request, _ in
             _ = try self.reader(request)
@@ -393,24 +412,26 @@ extension HomeServer {
             // Only one of their own chats, and only its link.
             if let chat = form.chat { _ = try chats.chat(chat) }
             let fields = RequestFields(title: form.title, nextStep: form.nextStep, checkAt: form.checkAt, closing: form.closing, note: form.note)
-            return try self.requestView(try chats.addRequest(fields, submission: form.submission, chat: form.chat, by: account.id))
+            return try self.requestView(try chats.addRequest(fields, submission: form.submission, chat: form.chat, by: account.id), of: account)
         }
         router.patch("/api/requests/:id") { request, context in
             _ = try self.reader(request)
             let form = try await Self.body(Change.self, request)
             let account = try self.requester(request)
             let fields = RequestFields(title: form.title, nextStep: form.nextStep, checkAt: form.checkAt, closing: form.closing, note: form.note)
-            return try self.requestView(try self.store.chats(of: account).changeRequest(try Self.id(context), fields, version: form.version, by: account.id))
+            return try self.requestView(try self.store.chats(of: account).changeRequest(try Self.id(context), fields, version: form.version, by: account.id), of: account)
         }
         router.post("/api/requests/:id/steps") { request, context in
             _ = try self.reader(request)
             let form = try await Self.body(Step.self, request)
             let account = try self.requester(request)
-            return try self.requestView(try self.store.chats(of: account).takeStep(form.step, on: try Self.id(context), version: form.version, text: form.text, by: account.id))
+            return try self.requestView(try self.store.chats(of: account).takeStep(form.step, on: try Self.id(context), version: form.version, text: form.text, by: account.id), of: account)
         }
         router.delete("/api/requests/:id") { request, context in
             let account = try self.requester(request), names = try self.names()
-            return try Self.json(try self.store.chats(of: account).removeRequest(try Self.id(context)).map { RequestView($0, names: names) })
+            let id = try Self.id(context), left = try self.store.chats(of: account).removeRequest(id)
+            try self.store.withdrawAll(of: id, by: account.id)
+            return try Self.json(try left.map { try self.view($0, of: account, names: names) })
         }
     }
 }

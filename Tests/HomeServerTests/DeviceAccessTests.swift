@@ -198,7 +198,9 @@ final class DeviceAccessTests: HomeTestCase {
             "POST /api/projects/:id/collections", "PATCH /api/projects/:id/collections/:collection", "DELETE /api/projects/:id/collections/:collection",
             "GET /api/tasks", "POST /api/tasks", "PATCH /api/tasks/:id", "DELETE /api/tasks/:id", "POST /api/tasks/preview",
             "POST /api/tasks/:id/approval", "DELETE /api/tasks/:id/approval", "POST /api/task-runs/:id/cancel", "POST /api/task-runs/:id/retry",
-            "GET /api/requests", "GET /api/requests/:id", "POST /api/requests", "PATCH /api/requests/:id", "POST /api/requests/:id/steps", "DELETE /api/requests/:id"
+            "GET /api/requests", "GET /api/requests/:id", "POST /api/requests", "PATCH /api/requests/:id", "POST /api/requests/:id/steps", "DELETE /api/requests/:id",
+            "GET /api/requests/people", "POST /api/requests/:id/share", "POST /api/requests/:id/shares", "DELETE /api/requests/:id/shares/:share",
+            "GET /api/shared", "POST /api/shared/:id/answer", "POST /api/shared/:id/fix"
         ])
         try await withAccess { owner, server, _, provider in
             let phone = try await self.device(owner, server), stranger = Remote(server)
