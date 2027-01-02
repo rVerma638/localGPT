@@ -161,4 +161,37 @@ final class LibraryTests: XCTestCase {
         XCTAssertThrowsError(try FileImport.content(title: "d", bytes: Data([65, 0]))) { XCTAssertEqual($0 as? FileImport.Failure, .text) }
         XCTAssertThrowsError(try FileImport.content(title: "e", bytes: Data(" \n".utf8))) { XCTAssertEqual($0 as? FileImport.Failure, .empty) }
     }
+
+    func testReadsTextInOtherForms() throws {
+        func text(_ bytes: Data, _ title: String) throws -> String {
+            guard case .document(let document) = try FileImport.content(title: title, bytes: bytes) else { throw FileImport.Failure.text }
+            XCTAssertEqual(document.original, bytes)
+            return document.passages.map(\.text).joined(separator: "|")
+        }
+        XCTAssertEqual(try text(Data([0xff, 0xfe]) + "Café 4417".data(using: .utf16LittleEndian)!, "a.txt"), "Café 4417")
+        XCTAssertEqual(try text(Data([0xfe, 0xff]) + "Café 4417".data(using: .utf16BigEndian)!, "a.txt"), "Café 4417")
+        XCTAssertEqual(try text("Café for 5 €".data(using: .windowsCP1252)!, "a.csv"), "Café for 5 €")
+        // Another alphabet, and bytes that are no text at all, are refused instead of turned into nonsense.
+        for bytes in ["Код от бойлера 4417".data(using: .windowsCP1251)!, Data([0xff, 0xd8, 0xff, 0xe0, 0x10]), Data([0x50, 0x4b, 3, 4, 0xff])] {
+            XCTAssertThrowsError(try FileImport.content(title: "a.txt", bytes: bytes)) { XCTAssertEqual($0 as? FileImport.Failure, .text) }
+        }
+    }
+
+    func testTakesTheWordsOutOfAWebPage() throws {
+        let page = """
+        <!DOCTYPE html><html><head><title>Boiler</title><style>p > b {color: red}</style><script>if (1 < 2) { secret() }</script></head>
+        <body><!-- <p>old</p> --><p title="a > b">The   boiler
+        &amp; code is <b>4417</b>&nbsp;&#8211; 5 < 6 &unknown;</p><ul><li>One<li>Two</ul><table><tr><td>Bins</td><td>Friday</td></tr></table>
+        <SCRIPT src="x"></SCRIPT>Caf&eacute;<br/>End
+        """
+        XCTAssertEqual(TextReader.page(page), "Boiler\nThe boiler & code is 4417 – 5 < 6 &unknown;\nOne\nTwo\nBins Friday\nCafé\nEnd\n")
+        // A page that stops in the middle of a tag, a comment or a script ends there.
+        for ending in ["<", "<p", "<p title='", "<!--", "<script>x", "&", "&#;", "</"] { XCTAssertTrue(TextReader.page("Words" + ending).hasPrefix("Words"), ending) }
+        guard case .document(let saved) = try FileImport.content(title: "Saved.html", bytes: Data(page.utf8)) else { return XCTFail() }
+        XCTAssertEqual(saved.original, Data(page.utf8))
+        XCTAssertThrowsError(try FileImport.content(title: "a.html", bytes: Data("<p></p>".utf8))) { XCTAssertEqual($0 as? FileImport.Failure, .empty) }
+        // Text that only mentions a tag stays as it is.
+        guard case .note(let note) = try FileImport.content(title: "a.md", bytes: Data("Use <b> here".utf8)) else { return XCTFail() }
+        XCTAssertEqual(note.text, "Use <b> here")
+    }
 }

@@ -42,3 +42,21 @@ workflow("A file and a corrected fact answer with their sources", async (home) =
   await owner.text("can’t be continued").waitFor();
   assert.equal(home.provider.requests.length, 1);
 });
+
+workflow("Saved web pages and older text files give their words, and a picture without words says why not", async (home) => {
+  const owner = await home.furnish(), { page } = owner;
+  await owner.goTo("Files and facts");
+  await page.getByLabel("Choose files").setInputFiles([
+    { name: "Boiler.html", mimeType: "text/html", buffer: Buffer.from("<html><style>p { color: red }</style><p>The boiler &amp; heron code is 4417.</p></html>") },
+    { name: "Cafe.txt", mimeType: "text/plain", buffer: Buffer.from("The café opens at nine.", "latin1") },
+    { name: "Blank.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") }]);
+  // Only a Mac can look for words in a picture.
+  await page.getByText(/^Blank\.png: (No text could be read in this picture|This file is not text, a PDF or a photo)\./).waitFor();
+  await owner.button("Cafe.txt").click();
+  await page.getByRole("dialog").getByText("The café opens at nine.").waitFor();
+  await page.keyboard.press("Escape");
+  await owner.button("Boiler.html").click();
+  await page.getByRole("dialog").getByText("The boiler & heron code is 4417.", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await owner.picture("files-other-forms");
+});
