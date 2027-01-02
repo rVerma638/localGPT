@@ -44,8 +44,11 @@ if ProcessInfo.processInfo.environment["HOME_TEST_CHILDREN"] == "1" { features.i
 // Synthetic and public. It protects nothing.
 let server = try await HomeServer.open(folder: folder, key: Data(repeating: 3, count: 32), build: "test", port: port, desktop: desktop,
                                        features: features,
-                                       // A stand-in on this machine, or an address where nothing answers. Never the real service.
                                        edition: HomeEdition(bundle: ProcessInfo.processInfo.environment["HOME_TEST_STAGE"] == "1" ? HomeEdition.stageBundle : nil, version: "1.2.3"),
+                                       secrets: MadeUpSecrets(),
+                                       // Only a service that a test runs on this Mac.
+                                       destinations: ConnectorDestinations { $0.host == "127.0.0.1" },
+                                       // A stand-in on this machine, or an address where nothing answers. Never the real service.
                                        search: URL(string: "http://127.0.0.1:" + (ProcessInfo.processInfo.environment["HOME_TEST_SEARCH_PORT"].flatMap(UInt16.init).map(String.init) ?? "9") + "/search"))
 let heard = ProcessInfo.processInfo.environment["HOME_TEST_SPEECH"]
 if heard != "mac" { await server.useSpeech(heard.map(MadeUpSpeech.init)) }

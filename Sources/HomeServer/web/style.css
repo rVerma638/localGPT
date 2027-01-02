@@ -164,6 +164,12 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .empty { min-height: 100%; display: grid; place-content: center; text-align: center; }
 .empty .try { margin-top: 12px; }
 .empty .try p { margin: 8px 0 0; }
+.first-run { text-align: left; max-width: 34em; margin: 4px auto 0; }
+.first-run h3 { margin: 0 0 8px; font-size: 16px; }
+.first-run ol { margin: 0 0 12px; padding-left: 22px; }
+.first-run li { margin-bottom: 12px; overflow-wrap: anywhere; }
+.first-run li > div { margin-top: 8px; }
+.first-run li .bad { margin: 8px 0 0; }
 /* Scrolls where a phone on its side has no room for all of it. */
 .compose { padding: 0 20px 18px; overflow-y: auto; }
 .compose .box { border: 1px solid var(--line); border-radius: 18px; padding: 8px; background: var(--bg); }

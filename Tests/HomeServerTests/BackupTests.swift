@@ -81,7 +81,7 @@ final class BackupTests: HomeTestCase {
             }
             // A failed attempt leaves the new Mac as it was.
             let files = try FileManager.default.contentsOfDirectory(atPath: self.elsewhere.path)
-            XCTAssertEqual(Set(files), ["home.v1.db", DeviceAccess.file])
+            XCTAssertEqual(Set(files), ["home.v1.db", DeviceAccess.file, Connections.file])
             XCTAssertFalse(try server.store.hasOwner())
 
             let done = try await self.restore(client, backup, code: code.lowercased(), setup: server.setupCode)

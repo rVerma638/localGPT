@@ -1457,12 +1457,13 @@ async function openChat(id, message, project = state.project, demo) {
     else if (state.models.length && best === undefined) problem.replaceChildren("None of the models that are turned on worked when last used. "
       + (managesHome() ? "Turn on another one in Providers and models, or choose one to try again." : `Ask ${isChild() ? "a parent" : "an admin"} to turn on another one, or choose one to try again.`));
     problem.hidden = !problem.textContent;
+    const steps = !state.models.length && !project && firstRun(noDemo);
     column.append(h("div", {}, h("h2", {}, state.models.length ? "What would you like to ask?" : "No models yet"),
-      isChild() ? childNote() : h("p", { className: "quiet" }, state.models.length ? (project ? "This chat can use the project’s files and instructions. Only you see it. " : "Your chats are saved on the home Mac. ") + "Messages go to the provider of the model you choose."
+      isChild() ? childNote() : steps || h("p", { className: "quiet" }, state.models.length ? (project ? "This chat can use the project’s files and instructions. Only you see it. " : "Your chats are saved on the home Mac. ") + "Messages go to the provider of the model you choose."
         : managesHome() ? "Add a provider and turn on a model to start chatting." : "Ask an admin to turn on a model."),
-      !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
+      !steps && !state.models.length && managesHome() && h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"),
       state.models.length > 0 && best === undefined && !state.gone && managesHome() && h("button", { type: "button", onclick: openAdmin }, "Providers and models"),
-      !project && !isChild() && h("div", { className: "try" }, h("button", { type: "button", className: "plain", onclick: (event) => run(event.currentTarget, noDemo, openDemo) }, "Try the offline demo"), noDemo)));
+      !steps && !project && !isChild() && h("div", { className: "try" }, h("button", { type: "button", className: "plain", onclick: (event) => run(event.currentTarget, noDemo, openDemo) }, "Try the offline demo"), noDemo)));
     column.classList.add("empty");
     show("New chat", project && "In the project " + projectName(project), null, scroll, compose);
   }
@@ -1478,6 +1479,28 @@ async function openChat(id, message, project = state.project, demo) {
   if (matchMedia("(hover: hover)").matches) input.focus();
   // A chat that can't be continued has no message box, and a phone would open its keyboard for one.
   if (document.activeElement === document.body) main.querySelector("h1").focus({ preventScroll: true });
+}
+
+/// The owner's first steps on a New chat page while no model is on, or `null` once they hid them in this tab or for
+/// anyone else. It chooses nothing and sends nothing: each step is a button the owner presses. Hiding it is kept with
+/// the tab's other things for this person, so it lasts through a reload and goes when they sign out.
+function firstRun(noDemo) {
+  if (state.account?.role !== "owner" || kept.get("first run hidden") === state.account.id) return null;
+  const hide = () => {
+    kept.set("first run hidden", state.account.id);
+    say("First steps hidden. Add a provider and Try the offline demo are still here.");
+    openChat(null);
+  };
+  const label = "first-run-title";
+  return h("section", { className: "first-run", "aria-labelledby": label },
+    h("h3", { id: label }, "Two ways to start"),
+    h("ol", {},
+      h("li", {}, h("strong", {}, "Add a provider. "), "Set one up in Providers and models, then turn on a model. Your questions go to that model’s provider, and some providers charge for them.",
+        h("div", {}, h("button", { type: "button", className: "main", onclick: openAdmin }, "Add a provider"))),
+      h("li", {}, h("strong", {}, "Or look around first. "), "The offline demo answers from a script. It needs no key, and nothing leaves this Mac.",
+        h("div", {}, h("button", { type: "button", onclick: (event) => run(event.currentTarget, noDemo, openDemo) }, "Try the offline demo"), noDemo))),
+    h("p", { className: "quiet" }, "Home turns on no model and sends nothing until you choose."),
+    h("button", { type: "button", className: "plain", onclick: hide }, "Hide these steps"));
 }
 
 /// Starts a new chat with the scripted replies. Only a button someone presses leads here, and it isn't remembered.
@@ -4588,6 +4611,8 @@ const sentences = {
   rateRemoved: (model, provider) => `removed the price of ${friendly(model)} from ${provider}`,
   searchKeySaved: (name) => `saved a key for searching the web with ${name}`, searchKeyRemoved: (name) => `removed the key for searching the web with ${name}`,
   featureOn: (name) => `turned on ${featureNames[name]}`, featureOff: (name) => `turned off ${featureNames[name]}`,
+  connectionOn: (name) => `turned on the connection “${name}”`, connectionOff: (name) => `turned off the connection “${name}”`,
+  connectionAdded: (name) => `added the connection “${name}”`, connectionRemoved: (name) => `removed the connection “${name}”`,
   devicesOn: (network) => `let other devices in through ${network}`, devicesOff: () => "turned off access from other devices",
   deviceAdded: (device) => `added the device “${device}”`, deviceRemoved: (device) => `removed the device “${device}”`,
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,

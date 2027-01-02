@@ -32,6 +32,7 @@ public final class HomeServer: Sendable {
     private let presenceKey: SymmetricKey
     /// Lets no other device in until the owner turns that on.
     let devices: DeviceAccess
+    let connections: Connections
     let folder: URL
     private let mainKey: Data
     let build: String
@@ -41,26 +42,30 @@ public final class HomeServer: Sendable {
     /// Held for as long as this object lives.
     private let lock: FolderLock?
 
-    /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
+    /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes. Without `secrets`, nobody can connect an account.
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort,
-                            desktop: DesktopSource? = nil, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
-        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, features: [], edition: edition)
+                            desktop: DesktopSource? = nil, edition: HomeEdition = HomeEdition(), secrets: (any ConnectionSecrets)? = nil) async throws -> HomeServer {
+        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, features: [], edition: edition, secrets: secrets)
     }
 
     /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
     /// `features` are on from the start, unless someone turned them off. In the app only an admin turns them on.
     package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, features: Set<HomeFeature>,
-                             edition: HomeEdition = HomeEdition(), search: URL? = nil) async throws -> HomeServer {
+                             edition: HomeEdition = HomeEdition(), secrets: (any ConnectionSecrets)? = nil,
+                             destinations: ConnectorDestinations = .none, search: URL? = nil) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition, search: search)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition,
+                              secrets: secrets, destinations: destinations, search: search)
     }
 
     init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
-         features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition(), search: URL? = nil) throws {
+         features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition(),
+         secrets: (any ConnectionSecrets)? = nil, connectors: [Connector] = [ExamplePlaylists.connector],
+         kinds: ConnectorKinds = .standard, destinations: ConnectorDestinations = .none, search: URL? = nil) throws {
         searchAddress = search
         self.lock = lock
         self.desktop = desktop
@@ -69,8 +74,14 @@ public final class HomeServer: Sendable {
         try store.start(with: features)
         current = CurrentStore(store)
         // Before anyone sets up or restores a home here, so neither inherits a device.
-        if try !store.hasOwner() { DeviceAccess.clear(in: folder) }
+        if try !store.hasOwner() {
+            DeviceAccess.clear(in: folder)
+            Connections.clear(in: folder, key: store.mainKey, secrets: secrets)
+        }
         devices = try DeviceAccess(folder: folder, key: store.mainKey)
+        connections = try Connections(folder: folder, key: store.mainKey, secrets: secrets, connectors: connectors, kinds: kinds,
+                                      destinations: destinations)
+        try connections.tidy { try store.canUseDevices($0) }
         mainKey = key
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
@@ -139,6 +150,7 @@ public final class HomeServer: Sendable {
         addFeatures(to: router)
         addWebSearch(to: router)
         addDevices(to: router)
+        addConnections(to: router)
         addChildren(to: router)
         addChildQuestions(to: router)
         addChildChats(to: router)
@@ -863,7 +875,10 @@ struct Door: RouterMiddleware {
                     try await DeviceAccess.$isUnknown.withValue(caller == nil) { try await next(request, context) }
                 }
             } else {
-                response = try await next(request, context)
+                var head = request.head
+                // Whoever has a lost device could work out its session, which must not open anything on the Mac.
+                if HomeServer.session(request)?.hasPrefix(DeviceAccess.mark) == true { head.headerFields[.authorization] = nil }
+                response = try await next(Request(head: head, body: request.body), context)
             }
         } catch let error as HomeError {
             response = try HomeServer.json(Problem(error: error.localizedDescription), status: .init(code: error.status))
