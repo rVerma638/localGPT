@@ -86,6 +86,57 @@ const uploads = (person) => {
   person.page.on("request", (request) => { if (request.url().includes("/voice/text")) sent.push(request); });
   return sent;
 };
+/// The same person on a phone of their own.
+async function onPhone(home, { name }, width, height = 640) {
+  const phone = await home.person(name, { viewport: { width, height }, hasTouch: true, isMobile: true });
+  await phone.signIn();
+  await phone.message.waitFor();
+  await stand(phone);
+  return phone;
+}
+/// What has the keyboard: the words on a button, or the name of a field.
+const place = (person) => person.page.evaluate(() => { const now = document.activeElement; return now.ariaLabel || (now === document.body ? "nothing" : now.textContent); });
+/// What a screen reader would read out by itself: each change in a status that was on the page before.
+const announced = (person) => person.page.evaluate(() => {
+  window.heard = [];
+  const known = new WeakSet(document.querySelectorAll("[role=status]"));
+  new MutationObserver((changes) => {
+    const touched = new Set(changes.map(({ target }) => (target.closest ? target : target.parentElement)?.closest("[role=status]")));
+    for (const status of touched) if (status?.checkVisibility() && known.has(status)) window.heard.push(status.textContent.trim());
+    for (const status of document.querySelectorAll("[role=status]")) known.add(status);
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
+});
+/// Puts long words on the buttons, in the way a browser translates a page: an element of its own takes the place of each text.
+const LONG = { Dictate: "Nachricht diktieren", Done: "Aufnahme fertigstellen", Cancel: "Aufnahme abbrechen", Talk: "Sprachunterhaltung beginnen",
+  "I’m done": "Ich bin fertig mit Sprechen", "Stop and speak": "Unterbrechen und weitersprechen", "Speak again": "Noch einmal sprechen",
+  End: "Unterhaltungsmodusbeendigungsschaltfläche", "Read aloud": "Antwort laut vorlesen", "Stop reading": "Vorlesen beenden" };
+const translate = (person) => person.page.evaluate((long) => {
+  const go = () => {
+    for (const button of document.querySelectorAll("button")) {
+      if (button.firstChild?.nodeType !== Node.TEXT_NODE || !long[button.textContent]) continue;
+      const words = document.createElement("font");
+      words.textContent = long[button.textContent];
+      button.replaceChildren(words);
+    }
+  };
+  go();
+  new MutationObserver(go).observe(document.body, { childList: true, subtree: true, characterData: true });
+}, LONG);
+/// The voice controls in view that are cut off, reach out of the message box, cover each other or are too small for a finger.
+const misfits = (person, least) => person.page.evaluate((least) => {
+  const box = document.querySelector(".compose .box"), edge = box.getBoundingClientRect(), wrong = [], seen = [];
+  for (const node of box.querySelectorAll(".words > *, .talking p, .talking button, .picker button")) {
+    if (!node.checkVisibility()) continue;
+    const now = node.getBoundingClientRect(), name = node.textContent || node.ariaLabel;
+    if (now.left < edge.left || now.right > edge.right || node.scrollWidth > node.clientWidth + 1) wrong.push(name + " is cut off");
+    if (node.tagName === "BUTTON" && now.height < least) wrong.push(name + " is low");
+    if (node.tagName === "TEXTAREA" && now.width < 98) wrong.push("the message box is narrow");
+    if (seen.some((other) => now.left < other.right && other.left < now.right && now.top < other.bottom && other.top < now.bottom)) wrong.push(name + " covers another");
+    seen.push(now);
+  }
+  if (document.documentElement.scrollWidth > innerWidth) wrong.push("the page is too wide");
+  return wrong;
+}, least);
 const free = (person) => person.page.evaluate(() => window.tracks.every((track) => track.readyState === "ended"));
 
 workflow("Speech becomes text to check before it is sent", async (home) => {
@@ -201,11 +252,13 @@ workflow("Someone talks with Home without typing", async (home) => {
   // Nobody presses anything from here on.
   await eventually("the answer was read", async () => (await owner.page.evaluate(() => window.said)).length === 1, 20_000);
   assert.deepEqual(await owner.page.evaluate(() => window.said), [["Samantha", "Hello from the stand-in."]]);
+  // From the next answer on. Later, that one could be over already, and the press below would wait for the same button
+  // until it says "I’m done".
+  await owner.page.evaluate(() => { window.slow = true; });
   await eventually("a second question went out in the same chat", () => asked() === 2, 20_000);
   assert.deepEqual(home.provider.requests, [WORDS, WORDS]);
   assert.equal((await owner.api("GET", "/chats")).body.length, 1);
 
-  await owner.page.evaluate(() => { window.slow = true; });
   await owner.button("Stop and speak").click({ timeout: 20_000 });
   await listening(owner);
   await owner.button("End").click();
@@ -240,21 +293,195 @@ workflow("A child talks until the parents’ limit, and then it stops", async (h
   await eventually("the answer was read", async () => (await child.page.evaluate(() => window.said)).length === 1, 25_000);
   await eventually("the microphone is off", () => free(child), 20_000);
   assert.equal(home.provider.requests.length, 1);
+  await eventually("the message box is gone", async () => !await child.page.locator(".compose .box").isVisible(), 20_000);
+  await eventually("the keyboard has a place", async () => await place(child) !== "nothing");
 }, { children: true, env: { HOME_TEST_SPEECH: WORDS } });
 
-workflow("Talking fits a small phone", async (home) => {
-  const owner = await furnish(home);
-  await owner.page.setViewportSize({ width: 320, height: 640 });
-  await newChat(owner);
-  await owner.picture("voice-phone");
-  assert.equal(await owner.button("Dictate").isVisible(), false, "a phone’s keyboard has it");
-  await owner.button("Talk").click();
+for (const width of [320, 390]) {
+  workflow(`Talking fits a phone ${width} wide, also with long words on the buttons`, async (home) => {
+    const phone = await onPhone(home, await home.furnish(), width), { page } = phone;
+    assert.equal(await phone.button("Dictate").isVisible(), false, "a phone’s keyboard has it");
+    for (const words of [{}, LONG]) {
+      const name = (label) => words[label] ?? label;
+      if (words === LONG) await translate(phone);
+      await page.evaluate(() => { window.slow = false; });
+      await newChat(phone);
+      await phone.picture(`voice-phone-${width}-${name("Talk")}`);
+      assert.deepEqual(await misfits(phone, 44), []);
+      await phone.button(name("Talk")).tap();
+      await listening(phone);
+      assert.deepEqual(await misfits(phone, 44), []);
+      await page.evaluate(() => { window.slow = true; });
+      await phone.button(name("Stop and speak")).and(page.locator("[aria-disabled=false]")).waitFor({ timeout: 20_000 });
+      await phone.picture(`voice-phone-${width}-${name("End")}`);
+      assert.deepEqual(await misfits(phone, 44), []);
+      // As low as an open keyboard, or a phone on its side, leaves it.
+      await page.setViewportSize({ width, height: 300 });
+      for (const label of ["Stop and speak", "End"]) {
+        await phone.button(name(label)).scrollIntoViewIfNeeded();
+        const { y, height: tall } = await phone.button(name(label)).boundingBox();
+        assert.ok(y >= 0 && y + tall < 301, `${name(label)} is at ${y}`);
+      }
+      await page.setViewportSize({ width, height: 640 });
+      await phone.button(name("End")).tap();
+      assert.equal(await place(phone), name("Talk"), "the message box would open the phone’s keyboard");
+      assert.ok((await phone.button(name("Read aloud")).boundingBox()).height >= 44);
+    }
+  }, { env: { HOME_TEST_SPEECH: WORDS } });
+
+  workflow(`A computer’s window ${width} wide keeps every way to speak`, async (home) => {
+    const owner = await furnish(home);
+    await owner.page.setViewportSize({ width, height: 640 });
+    for (const words of [{}, LONG]) {
+      const name = (label) => words[label] ?? label;
+      if (words === LONG) await translate(owner);
+      await newChat(owner);
+      await owner.picture(`voice-narrow-${width}-${name("Talk")}`);
+      assert.deepEqual(await misfits(owner, 40), []);
+      await owner.button(name("Dictate")).click();
+      await listening(owner);
+      await owner.picture(`voice-narrow-${width}-${name("Done")}`);
+      assert.deepEqual(await misfits(owner, 40), []);
+      await owner.button(name("Cancel")).click();
+      assert.equal(await place(owner), name("Dictate"));
+    }
+  }, { env: { HOME_TEST_SPEECH: WORDS } });
+}
+
+workflow("Dictate works by keyboard, and says where it is", async (home) => {
+  const owner = await furnish(home), { page } = owner, { keyboard } = page;
+  await announced(owner);
+  await owner.button("Dictate").focus();
+  await keyboard.press("Enter");
   await listening(owner);
-  await owner.picture("voice-phone-talk");
-  assert.ok(await owner.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  for (const name of ["I’m done", "End"]) {
-    const box = await owner.button(name).boundingBox();
-    assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.height >= 44, `${name} is cut off`);
+  await eventually("the keyboard is on the same button", async () => await place(owner) === "Done");
+  assert.equal(await owner.button("Done").getAttribute("title"), "Stop listening and write it down");
+  await owner.button("Cancel").focus();
+  await keyboard.press("Enter");
+  assert.equal(await place(owner), "Dictate");
+  assert.equal(await owner.button("Dictate").getAttribute("title"), "Say your message");
+  assert.equal(await free(owner), true);
+
+  await keyboard.press("Enter");
+  await listening(owner);
+  await spoken(owner);
+  await page.evaluate(() => { window.heard = []; });
+  await keyboard.press("Enter");
+  await eventually("the words are in the message box", async () => await owner.message.inputValue() === WORDS);
+  assert.equal(await place(owner), "Message");
+  await eventually("the end is announced", () => page.evaluate(() => window.heard.at(-1)?.startsWith("Your words are in the message box.")));
+  assert.ok((await page.evaluate(() => window.heard)).includes("Writing it down…"));
+  assert.equal(home.provider.requests.length, 0, "nothing is sent by itself");
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("A conversation leaves the keyboard on the button someone chose", async (home) => {
+  const owner = await furnish(home), { page } = owner, { keyboard } = page;
+  const reads = (count) => eventually(`${count} answers were read`, async () => (await page.evaluate(() => window.said)).length >= count, 20_000);
+  await announced(owner);
+  await owner.button("Talk").focus();
+  await keyboard.press("Enter");
+  await listening(owner);
+  assert.equal(await place(owner), "I’m done");
+  await page.evaluate(() => {
+    window.places = new Set();
+    window.noting = setInterval(() => window.places.add(document.activeElement.textContent), 10);
+  });
+  // The first question also turns the new chat into a saved one, whose page is drawn anew.
+  await reads(1);
+  await listening(owner);
+  assert.ok(!(await page.evaluate(() => [...window.places])).includes("End"), "it never went to End by itself");
+  await owner.button("End").focus();
+  await page.evaluate(() => window.places.clear());
+  await reads(2);
+  await listening(owner);
+  assert.deepEqual(await page.evaluate(() => [...window.places]), ["End"]);
+  const heard = await page.evaluate(() => window.heard);
+  for (const step of ["Listening…", "Writing it down…", "Thinking…", "Answering…"]) assert.ok(heard.includes(step), step + " was announced: " + heard);
+  await keyboard.press("Enter");
+  assert.equal(await place(owner), "Message");
+  assert.equal(await free(owner), true);
+
+  // A new conversation in the same chat. While Home works, the first button does nothing, and says so.
+  await hold(owner);
+  await owner.button("Talk").focus();
+  await keyboard.press("Enter");
+  await listening(owner);
+  await spoken(owner);
+  await keyboard.press("Enter");
+  await held(owner, 1);
+  assert.equal(await place(owner), "I’m done");
+  assert.equal(await owner.button("I’m done").isDisabled(), true);
+  await keyboard.press("Enter");
+  assert.equal(await owner.text("Writing it down…").isVisible(), true);
+  await page.evaluate(() => { window.slow = true; });
+  const before = home.provider.requests.length;
+  await release(owner);
+  await owner.button("Stop and speak").and(page.locator("[aria-disabled=false]")).waitFor({ timeout: 20_000 });
+  assert.equal(home.provider.requests.length, before + 1);
+  assert.equal(await place(owner), "Stop and speak");
+  await keyboard.press("Enter");
+  await listening(owner);
+  assert.equal(await place(owner), "I’m done");
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("A second press right after the first ends nothing", async (home) => {
+  const owner = await furnish(home), { page } = owner, sent = uploads(owner);
+  await owner.button("Dictate").dblclick();
+  await listening(owner);
+  await page.waitForTimeout(300);
+  assert.equal(await owner.button("Done").isVisible(), true, "it goes on listening");
+  await owner.button("Cancel").click();
+  assert.equal(sent.length, 0);
+
+  await page.evaluate(() => { window.slow = true; });
+  await owner.button("Talk").click();
+  const reading = owner.button("Stop and speak").and(page.locator("[aria-disabled=false]"));
+  await reading.waitFor({ timeout: 20_000 });
+  await reading.dblclick();
+  await listening(owner);
+  await page.waitForTimeout(300);
+  assert.equal(await owner.text("Listening…").isVisible(), true, "it goes on listening");
+  await eventually("the next question goes out", () => home.provider.requests.length === 2, 20_000);
+  assert.deepEqual(home.provider.requests, [WORDS, WORDS]);
+}, { env: { HOME_TEST_SPEECH: WORDS } });
+
+workflow("What keeps someone from speaking leaves the keyboard where it was", async (home) => {
+  const owner = await furnish(home), kim = await home.member(owner);
+  await stand(kim);
+  for (const way of ["Dictate", "Talk"]) {
+    await newChat(kim);
+    await kim.button(way).focus();
+    await kim.page.keyboard.press("Enter");
+    await kim.alert.filter({ hasText: `Ask an admin to press ${way}` }).waitFor();
+    await eventually("the keyboard is on " + way, async () => await place(kim) === way);
+  }
+  await newChat(owner);
+  await owner.button("Talk").focus();
+  await owner.page.keyboard.press("Enter");
+  await owner.button("Get it ready").waitFor();
+  assert.equal(await place(owner), "Get it ready");
+  await owner.page.keyboard.press("Enter");
+  await owner.text("Ready. Press Talk").waitFor();
+  await eventually("the keyboard is on Talk", async () => await place(owner) === "Talk");
+}, { env: { HOME_TEST_SPEECH: "setup:" + WORDS } });
+
+workflow("Read aloud stops by keyboard, also on a translated page", async (home) => {
+  const owner = await furnish(home), { page } = owner, { keyboard } = page, said = () => page.evaluate(() => window.said.length);
+  await owner.ask("Hello.");
+  await owner.button("Read aloud").waitFor();
+  for (const words of [{}, LONG]) {
+    if (words === LONG) await translate(owner);
+    const name = (label) => words[label] ?? label;
+    await page.evaluate(() => { window.slow = true; window.said = []; });
+    await owner.button(name("Read aloud")).focus();
+    await keyboard.press("Enter");
+    await eventually("it reads", async () => await said() === 1);
+    assert.equal(await place(owner), name("Stop reading"));
+    await keyboard.press("Enter");
+    await owner.button(name("Read aloud")).waitFor();
+    assert.equal(await place(owner), name("Read aloud"));
+    await page.waitForTimeout(300);
+    assert.equal(await said(), 1, "it doesn’t begin again");
   }
 }, { env: { HOME_TEST_SPEECH: WORDS } });
 
