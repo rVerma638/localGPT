@@ -17,6 +17,8 @@ public final class HomeServer: Sendable {
     let imports = ImportDesk()
     let modelTests = ModelTestDesk()
     let backups = BackupDesk()
+    /// Local specialists, one check at a time (#179).
+    let specialists = SpecialistDesk()
     let pulse = SchedulerPulse()
     let voice = VoiceDesk(HomeServer.macSpeech)
     let started = Date()
@@ -163,6 +165,7 @@ public final class HomeServer: Sendable {
         addTemplates(to: router)
         addRequests(to: router)
         addRequestShares(to: router)
+        addRequestChecks(to: router)
         addNotices(to: router)
         addKnowledge(to: router)
         addPhotos(to: router)

@@ -25,7 +25,7 @@ final class AccessTests: HomeTestCase {
 
         var name: String { "\(method.rawValue) \(path)" }
         func path(_ id: String) -> String {
-            path.replacingOccurrences(of: ":tool", with: "playlists.read").replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id).replacingOccurrences(of: ":share", with: id)
+            path.replacingOccurrences(of: ":tool", with: "playlists.read").replacingOccurrences(of: ":id", with: id).replacingOccurrences(of: ":run", with: id).replacingOccurrences(of: ":member", with: id).replacingOccurrences(of: ":collection", with: id).replacingOccurrences(of: ":page", with: "1").replacingOccurrences(of: ":question", with: id).replacingOccurrences(of: ":chat", with: id).replacingOccurrences(of: ":share", with: id).replacingOccurrences(of: ":check", with: id)
         }
     }
 
@@ -56,6 +56,9 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .post, "/api/requests/:id/shares", ["to": UUID().uuidString, "fields": ["title"], "fingerprint": "none"]),
         Route(.signedIn, .delete, "/api/requests/:id/shares/:share"), Route(.signedIn, .get, "/api/shared"),
         Route(.signedIn, .post, "/api/shared/:id/answer", ["accept": true]), Route(.signedIn, .post, "/api/shared/:id/fix", ["text": "Fixed it"]),
+        Route(.signedIn, .post, "/api/requests/:id/check", ["records": [UUID().uuidString]]),
+        Route(.signedIn, .post, "/api/requests/:id/checks", ["records": [UUID().uuidString], "deadline": "2030-01-01T00:00:00Z", "fingerprint": "none"]),
+        Route(.signedIn, .get, "/api/requests/:id/checks"), Route(.signedIn, .delete, "/api/requests/:id/checks/:check"),
         Route(.signedIn, .put, "/api/models/preferred", ["provider": some, "model": "small"]),
         Route(.signedIn, .delete, "/api/chats/:id"), Route(.signedIn, .post, "/api/chats/:id/stop"), Route(.signedIn, .get, "/api/chats/:id/reply"),
         Route(.signedIn, .post, "/api/messages", ["provider": some, "model": "small", "text": "Hi"]),

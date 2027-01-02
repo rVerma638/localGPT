@@ -429,8 +429,9 @@ extension HomeServer {
         }
         router.delete("/api/requests/:id") { request, context in
             let account = try self.requester(request), names = try self.names()
-            let id = try Self.id(context), left = try self.store.chats(of: account).removeRequest(id)
+            let id = try Self.id(context), chats = try self.store.chats(of: account), left = try chats.removeRequest(id)
             try self.store.withdrawAll(of: id, by: account.id)
+            try chats.removeChecks(of: id)
             return try Self.json(try left.map { try self.view($0, of: account, names: names) })
         }
     }
