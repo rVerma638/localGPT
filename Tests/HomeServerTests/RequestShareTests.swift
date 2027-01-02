@@ -119,7 +119,8 @@ final class RequestShareTests: HomeTestCase {
             ask["fingerprint"] = asked["fingerprint"]
             ask["answerBy"] = asked["answerBy"]
             try await p.kim.call(.post, path + "/shares", ask)
-            let alexShare = try XCTUnwrap(((try await p.alex.call(.get, "/api/shared")) as? [[String: Any]])?.first?["id"] as? String)
+            let alexList = try await p.alex.call(.get, "/api/shared") as? [[String: Any]]
+            let alexShare = try XCTUnwrap(alexList?.first?["id"] as? String)
             try await p.alex.call(.post, "/api/shared/\(alexShare)/answer", ["accept": false])
             view = try await p.kim.object(.get, path)
             XCTAssertEqual(view["responsible"] as? String, "Kim")
