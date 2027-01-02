@@ -376,6 +376,27 @@ function offerPages() {
   if (!onMac) document.querySelector("#projects").hidden = true;
   document.querySelector("#rules").hidden = !isChild();
   document.querySelector("#backup").hidden = state.account.role !== "owner" || !onMac;
+  offerConnections();
+}
+
+/// Connections to a person's own accounts. The menu offers them only where this home's server has them, and never to a
+/// child, so a build without them shows nothing. Other devices don't ask, because their addresses aren't among those
+/// another device may use. Nothing sent names the person: the server knows who is asking.
+let connectionsTurn = 0;
+async function offerConnections() {
+  const button = document.querySelector("#connections"), mine = ++connectionsTurn, id = state.account?.id;
+  if (!button) return;
+  if (!state.account || isChild() || !onMac) { button.hidden = true; return; }
+  const found = await api("GET", "/connections").then((view) => Array.isArray(view?.connections), () => false);
+  if (mine === connectionsTurn && state.account?.id === id && !isChild()) button.hidden = !found;
+}
+
+/// Leaves the Connections page when this person can't use it any more, so nothing of theirs stays in view.
+function loseConnections() {
+  connectionsTurn++;
+  document.querySelector("#connections").hidden = true;
+  openChat(null);
+  tell("Connections are no longer available to you.");
 }
 
 // Listens on the document, because Safari gives a clicked button no focus and keys then go to the page itself.
@@ -409,6 +430,7 @@ async function openHome() {
         h("button", { type: "button", id: "files", className: "plain", onclick: go(openFiles) }, "Files and facts"),
         h("button", { type: "button", id: "projects", className: "plain", onclick: go(openProjects) }, "Projects"),
         h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests", newMark()),
+        h("button", { type: "button", id: "connections", className: "plain", hidden: true, onclick: go(openConnections) }, "Connections"),
         h("p", { id: "manage", className: "quiet" }, "Manage this home"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
@@ -3691,6 +3713,75 @@ const openFeatures = () => openPage("features", "Features", async () => {
     if (!busy() && on === before && JSON.stringify(next) !== JSON.stringify(on)) { on = next; draw(); }
   };
   return [h("p", { className: "quiet" }, "Each of these starts off. You can turn it on or off at any time, and nothing is lost."), list];
+});
+
+/// Plain words for the permissions that Home's connectors ask for. Any other name is shown as the server gives it.
+const scopeNames = { "playlists.read": "See your playlists" };
+
+/// Each connection has two separate answers. The owner decides whether it is available in this home at all. Each person
+/// then decides, only for themselves, whether to connect their own account, after reading what it asks to do. Names,
+/// labels and permissions come from the server and are shown as text.
+const openConnections = () => openPage("connections", "Connections", async () => {
+  const mine = opening, list = h("div", {});
+  let view = await api("GET", "/connections"), connecting = null;
+  const path = (item, rest = "") => "/connections/" + encodeURIComponent(item.id) + rest;
+  const take = (next) => { view = next; connecting = null; draw(); };
+  const card = (item) => {
+    const problem = rowProblem();
+    const status = !item.enabled ? "Not available" : !item.linked ? "Not connected" : item.online ? "Connected" : "Can’t be reached";
+    const scopes = (item.scopes ?? []).length ? h("ul", { className: "scopes" }, item.scopes.map((scope) => h("li", {}, scopeNames[scope] ?? scope))) : h("p", { className: "quiet" }, "It asks for nothing else.");
+    const connect = (label) => h("button", { type: "button", className: label === "Connect" ? "main" : "", onclick: () => {
+      connecting = item.id;
+      draw();
+      list.querySelector(`[data-row="connection-${CSS.escape(item.id)}"] .consent button`)?.focus();
+    } }, label);
+    const consent = () => h("div", { className: "consent panel", role: "group", "aria-label": `Connect ${item.name}` },
+      h("p", {}, `Connecting lets Home use your own ${item.name} account for you. It asks to:`), scopes,
+      h("p", { className: "quiet" }, "Only you see what it reads. Nobody else in this home can use your account, and you can disconnect at any time."),
+      h("div", { className: "row" },
+        h("button", { type: "button", className: "main", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("POST", path(item, "/link"), { consent: true, scopes: item.scopes ?? [] })), `${item.name} connected.`) }, "Allow and connect"),
+        h("button", { type: "button", onclick: () => {
+          connecting = null;
+          draw();
+          list.querySelector(`[data-row="connection-${CSS.escape(item.id)}"] .yours button`)?.focus();
+        } }, "Cancel")));
+    // Turning a connection off for the home leaves each person's link, which only they can remove.
+    const yours = !item.enabled && item.linked
+      ? [h("p", {}, "It’s off for this home, so Home doesn’t use your account now."),
+        h("p", { className: "quiet" }, "Still connected as ", h("strong", {}, item.accountLabel || "your account"), ". Only you can disconnect it."),
+        h("div", { className: "row" }, sureButton("Disconnect", "Disconnect your account?", problem, async () => take(await api("DELETE", path(item, "/link"))), `${item.name} disconnected.`))]
+      : !item.enabled
+      ? h("p", { className: "quiet" }, view.canManage ? "It’s off for this home, so nobody can connect it." : "The owner hasn’t made this available in this home.")
+      : connecting === item.id ? consent()
+      : item.linked ? [h("p", {}, "Connected as ", h("strong", {}, item.accountLabel || "your account"), "."),
+        !item.online && h("p", { className: "warning" }, "Home can’t reach this account right now. Nothing new is read until it can. You can reconnect, or try again later."),
+        h("div", { className: "row" }, !item.online && connect("Reconnect"),
+          sureButton("Disconnect", "Disconnect your account?", problem, async () => take(await api("DELETE", path(item, "/link"))), `${item.name} disconnected.`))]
+      : [h("p", { className: "quiet" }, "Not connected. Nothing is read until you connect your own account."), h("div", { className: "row" }, connect("Connect"))];
+    const home = view.canManage && h("div", { className: "home" }, h("h3", {}, "For this home"),
+      h("p", { className: "quiet" }, item.enabled ? "Available. Each person decides for themselves whether to connect." : "Not available. Turning it on lets each person choose to connect their own account. It connects nobody."),
+      h("div", { className: "row" }, item.enabled
+        ? sureButton("Turn off for everyone", "Turn off for everyone?", problem, async () => take(await api("PUT", "/admin/connections/" + encodeURIComponent(item.id), { enabled: false })), `${item.name} is off for this home.`)
+        : h("button", { type: "button", onclick: (event) => run(event.currentTarget, problem, async () => take(await api("PUT", "/admin/connections/" + encodeURIComponent(item.id), { enabled: true })), `${item.name} is available in this home.`) }, "Make available")));
+    return h("section", { className: "section connection", "data-row": "connection-" + item.id },
+      h("div", { className: "head" }, h("h2", {}, item.name), h("span", { className: "quiet" }, status)),
+      item.purpose && h("p", {}, item.purpose),
+      connecting !== item.id && [h("p", { className: "quiet" }, item.enabled && item.linked ? "It can:" : "It would ask to:"), scopes],
+      h("div", { className: "yours" }, h("h3", {}, "Yours"), yours), problem, home);
+  };
+  const draw = () => list.replaceChildren(...(view.connections.length ? view.connections.map(card) : [h("p", { className: "quiet" }, "There are no connections in this home yet.")]));
+  draw();
+  refreshPage = async (turn) => {
+    const busy = () => mine !== turn || turn !== opening || connecting || list.querySelector("[data-asking], :disabled");
+    if (busy()) return;
+    let next;
+    try { next = await api("GET", "/connections"); } catch (error) {
+      if ([403, 404].includes(error.status) && mine === opening) loseConnections();
+      return;
+    }
+    if (!busy() && JSON.stringify(next) !== JSON.stringify(view)) take(next);
+  };
+  return [h("p", { className: "quiet" }, "Connect your own accounts so Home can use them for you. Each connection is yours alone, and you can disconnect at any time."), list];
 });
 
 /// The words and choices for every child, as one text. What someone typed and didn't save waits here until they sign out.
