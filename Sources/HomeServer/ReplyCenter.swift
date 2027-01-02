@@ -47,32 +47,42 @@ actor ReplyCenter {
 
     /// Saves the question, then sends it once, also when it arrives again with the same `id`. `chat` is created by the caller only after the limits pass.
     /// `chosen` replaces the files of a chat that exists already, once the question is accepted. `afterwards` runs then.
-    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, about files: FileQuestion? = nil, choosing chosen: [UUID]? = nil,
+    /// `photos` go with this question, together with those of the chat's earlier ones. Nil sends none at all.
+    func start(_ id: String? = nil, person: UUID, store: ChatStore, chat existing: UUID?, prompt: String, photos: [Data]? = [], about files: FileQuestion? = nil, choosing chosen: [UUID]? = nil,
                afterwards: @Sendable () -> Void = {},
                remembering memory: @Sendable () throws -> String = { "" }, client: ProviderClient,
                model: ProviderModel, instructions: String,
                bill: ReplyBill, check: QuestionCheck? = nil, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
-        if let earlier = try earlier(id, person: person, store: store) { return earlier }
+        if let known = try earlier(id, person: person, store: store) { return known }
         try checkFree(person, chat: existing)
-        let history = try existing.map { ChatStore.history(try store.messages(in: $0)) } ?? []
+        let earlier = try existing.map(store.messages) ?? [], history = ChatStore.history(earlier)
         // The passages are found here, so they follow from the same history that is sent.
         let found = try files?.gather(prompt, history)
-        let messages = history + [Message(role: "user", text: try memory() + (found?.prompt ?? prompt))], wanted = client.outputLimit(of: model)
-        var request = try client.replyRequest(model: model, messages: messages, instructions: instructions, output: wanted)
+        let asked = Message(role: "user", text: try memory() + (found?.prompt ?? prompt))
+        let messages = history + [asked], wanted = client.outputLimit(of: model)
+        var shown: [Message.ID: [Data]] = [:]
+        if let photos {
+            shown = try store.photos(for: history, of: earlier, room: Photos.perRequest - photos.count)
+            if !photos.isEmpty { shown[asked.id] = photos }
+        }
+        let showsPhotos = !shown.isEmpty
+        var request = try client.replyRequest(model: model, messages: messages, photos: shown, instructions: instructions, output: wanted)
         // Booked here because stopping a person's replies runs on this actor too, so none can slip in after it.
         let checking = try check?.reserve()
         let booking: ReplyBill.Booking
-        do { booking = try bill.reserve(request.httpBody?.count ?? 0, wanted) } catch {
+        // Providers count a photo by its measurements, so its bytes say nothing. Three bytes stand for a token here.
+        let size = (request.httpBody?.count ?? 0) - Photos.encodedSize(shown) + shown.values.joined().count * Photos.tokens * 3
+        do { booking = try bill.reserve(size, wanted) } catch {
             if let checking { check?.release(checking) }
             throw error
         }
         let chat: ChatSummary, reply: Int
         do {
             if booking.output < wanted {
-                request = try client.replyRequest(model: model, messages: messages, instructions: instructions, output: booking.output)
+                request = try client.replyRequest(model: model, messages: messages, photos: shown, instructions: instructions, output: booking.output)
             }
             chat = try existing.map(store.chat) ?? store.create(provider: client.provider.id, named: client.provider.name, model: model.id, prompt: prompt, files: files?.sources ?? [])
-            reply = try store.begin(prompt, in: chat.id, citations: found?.citations, files: chosen)
+            reply = try store.begin(prompt, in: chat.id, citations: found?.citations, files: chosen, photos: photos ?? [])
         } catch {
             bill.settle(booking.entry, .notServed)
             if let checking { check?.release(checking) }
@@ -111,7 +121,9 @@ actor ReplyCenter {
                 let note = ranOut && booking.output < wanted ? Self.cutByLimit : empty ? ProviderClient.emptyNote(ending) : ending
                 finish(chat.id, reply, empty ? .failed : .done, note: note, ending: ranOut ? .atLimit : .complete)
             } catch {
-                let failure = error as? ProviderFailure ?? .interrupted
+                var failure = error as? ProviderFailure ?? .interrupted
+                // Nothing here is known about the model when it may only be the photos that it doesn't take.
+                if showsPhotos, [.rejected, .unsupported, .model].contains(failure) { failure = .photos }
                 if !Task.isCancelled { onSign(.failed(failure)) }
                 // A connection that broke before an answer may still have delivered the request.
                 finish(chat.id, reply, .failed, note: failure.localizedDescription, served: served || failure == .interrupted)

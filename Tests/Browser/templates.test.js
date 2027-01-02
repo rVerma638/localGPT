@@ -1,6 +1,6 @@
 const { assert, eventually, workflow } = require("./helper");
 
-const open = async (person) => { await person.button("Templates").click(); await person.button("New template").waitFor(); };
+const open = async (person) => { await person.openAdd(); await person.button("Templates").click(); await person.button("New template").waitFor(); };
 const use = (person, name) => person.page.locator(".templates .use").filter({ hasText: name });
 
 async function save(person, name, text) {
@@ -92,8 +92,8 @@ workflow("Templates fit a small phone", async (home) => {
   await use(owner, "AAA").waitFor();
   const outside = () => page.evaluate(() => [...document.querySelectorAll("main :is(button, select, textarea), dialog *")].filter((node) => node.offsetWidth && (node.getBoundingClientRect().right > innerWidth || node.getBoundingClientRect().left < 0)).map((node) => node.outerHTML.slice(0, 90)));
   assert.deepEqual(await outside(), []);
-  const [files, templates, send] = await Promise.all(["Ask files", "Templates", "Send"].map((name) => owner.button(name).boundingBox()));
-  assert.ok(Math.abs(files.y - send.y) < 10 && Math.abs(templates.y - send.y) < 10, "one row of buttons");
+  const [photos, files, templates] = await Promise.all(["Photos or files", "Files in Home", "Templates"].map((name) => owner.button(name).boundingBox()));
+  assert.ok(photos.height < 50 && files.height < 50 && templates.height < 50, "no name is cut into lines");
   await owner.button("Edit " + "A".repeat(60)).click();
   assert.deepEqual(await outside(), []);
   await owner.picture("template-dialog");

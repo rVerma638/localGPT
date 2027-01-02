@@ -10,6 +10,8 @@ import HTTPTypes
 final class DeviceAccess: @unchecked Sendable {
     static let file = "access.v1.db"
     static let codeLifetime: TimeInterval = 10 * 60
+    /// The start of every session made on another device. No other session has a dot.
+    static let mark = "device."
     static let deviceHeader = HTTPField.Name("X-Home-Device")!
 
     /// The device a request came from. Empty for the Mac itself.
@@ -22,8 +24,9 @@ final class DeviceAccess: @unchecked Sendable {
         fileprivate let secret: String
 
         /// Home saves this in place of the browser's own token, so the token alone is worth nothing.
+        /// Its start marks it, because a request on the Mac itself may not use it.
         func bound(_ token: String) -> String {
-            Data(SHA256.hash(data: Data("device session 1 \(token) \(secret)".utf8))).token
+            DeviceAccess.mark + Data(SHA256.hash(data: Data("device session 1 \(token) \(secret)".utf8))).token
         }
     }
 
@@ -188,6 +191,14 @@ final class DeviceAccess: @unchecked Sendable {
         }
     }
 
+    /// A session works only while it is listed with its device. So what ended here stays ended, even if Home stopped before it
+    /// ended the session itself.
+    private func hasSession(_ token: String, on device: UUID) throws -> Bool {
+        try db.locked {
+            try !db.rows("SELECT 1 FROM session WHERE digest = ? AND device = ?", [.data(HomeStore.digest(token)), .text(device.uuidString)], read: { _ in true }).isEmpty
+        }
+    }
+
     /// Removes devices and returns the sessions made on them.
     func remove(_ devices: [UUID]) throws -> [Data] {
         try db.locked {
@@ -225,7 +236,7 @@ final class DeviceAccess: @unchecked Sendable {
         "POST /api/password", "DELETE /api/sessions/others", "GET /api/usage", "GET /api/models", "PUT /api/models/preferred",
         "GET /api/chats", "GET /api/chats/:id", "PATCH /api/chats/:id", "DELETE /api/chats/:id", "POST /api/chats/search",
         "POST /api/chats/:id/stop", "GET /api/chats/:id/reply", "POST /api/messages",
-        "GET /api/voice", "POST /api/voice/text",
+        "GET /api/photos/:id", "GET /api/voice", "POST /api/voice/text",
         "GET /api/files", "POST /api/files", "POST /api/files/search", "GET /api/files/:id", "GET /api/files/:id/original",
         "GET /api/files/:id/pages/:page", "DELETE /api/files/:id", "POST /api/facts", "PUT /api/facts/:id",
         "GET /api/digests", "POST /api/digests", "PUT /api/digests/:id", "DELETE /api/digests/:id", "POST /api/digests/:id/run",
@@ -263,7 +274,10 @@ final class DeviceAccess: @unchecked Sendable {
             guard Self.open.contains(address) else { throw HomeError.device }
             return (headers, nil)
         }
-        if let token, token.hasPrefix("Bearer ") { headers[.authorization] = "Bearer " + caller.bound(String(token.dropFirst(7))) }
+        if let token, token.hasPrefix("Bearer ") {
+            let bound = caller.bound(String(token.dropFirst(7)))
+            if try hasSession(bound, on: caller.id) { headers[.authorization] = "Bearer " + bound }
+        }
         return (headers, caller)
     }
 }

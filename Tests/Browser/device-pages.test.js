@@ -160,8 +160,8 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   await sam.api("POST", "/projects", { name: "Garden" });
   const [{ id: project }] = (await sam.api("GET", "/projects")).body, [{ providerID: provider, model }] = (await sam.api("GET", "/models")).body;
   await sam.goTo("New chat");
-  await sam.button("Ask files").click();
-  await sam.page.getByLabel("Add files to this chat only").setInputFiles([{ name: "Beds.txt", mimeType: "text/plain", buffer: Buffer.from("The tomatoes grow in the third bed.") }]);
+  await sam.filesInHome();
+  await sam.adding.setInputFiles([{ name: "Beds.txt", mimeType: "text/plain", buffer: Buffer.from("The tomatoes grow in the third bed.") }]);
   await sam.text("Added Beds.txt. Nothing was sent.").waitFor();
   await sam.ask("Where do tomatoes grow?");
   await sam.text("Hello from the stand-in.").waitFor();
@@ -174,6 +174,7 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   await add(tablet, await link(sam), "Tablet");
   await tablet.newChatPage.waitFor();
   await tablet.message.waitFor();
+  await tablet.openAdd();
   for (const name of ["Projects", "Templates", "Rename or remove the folder Kitchen"]) assert.equal(await tablet.button(name).isVisible(), false, name);
   await tablet.page.getByText("Kitchen (1)").waitFor();
   assert.equal(await tablet.button("Which tomatoes need shade?").count(), 0);
@@ -185,13 +186,13 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   await tablet.page.getByRole("button", { name: /^Where do tomatoes grow\?/ }).click();
   await tablet.text("Hello from the stand-in.").waitFor();
   // A chat's own file can be read and taken out there, but only the Mac adds one.
-  await tablet.button("Ask files (1)").click();
-  assert.equal(await tablet.page.getByLabel("Add files to this chat only").count(), 0);
+  await tablet.filesInHome(1);
+  assert.equal(await tablet.adding.getAttribute("accept"), "image/*");
   await tablet.button("Beds.txt").click();
   await tablet.page.getByRole("dialog").getByText("The tomatoes grow in the third bed.").waitFor();
   await tablet.page.keyboard.press("Escape");
   await tablet.button("Take out Beds.txt").click();
-  await tablet.button("Ask files").click();
+  await tablet.filesInHome();
   await tablet.send("And the beans?");
   await eventually("the answer is there", async () => await tablet.page.getByText("Hello from the stand-in.").count() === 2);
   assert.ok(home.provider.requests.at(-1).includes("And the beans?") && !home.provider.requests.at(-1).includes("third bed"));
@@ -210,9 +211,10 @@ setting("What Home answers only on the Mac isn’t offered on another device", a
   // The Mac offers all of it as before.
   await look(sam);
   await sam.goTo("New chat");
+  await sam.openAdd();
   for (const name of ["Projects", "Templates", "Rename or remove the folder Kitchen"]) await sam.button(name).waitFor();
-  await sam.button("Ask files").click();
-  await sam.page.getByLabel("Add files to this chat only").waitFor();
+  await sam.filesInHome();
+  assert.ok((await sam.adding.getAttribute("accept")).includes(".pdf"));
   await sam.goTo("Usage and activity");
   await sam.button("Make a health report").waitFor();
 }, { tasks: true });

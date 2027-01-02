@@ -23,6 +23,8 @@ enum ProviderFailure: LocalizedError, Equatable {
     case denied
     /// The provider named a part of the request that this model doesn't take, so no chat can work.
     case unsupported
+    /// It turned down a question with photos. Few say why, and the usual reason is a model that only reads text.
+    case photos
     /// Too many messages at once. Some providers say how many seconds to wait.
     case limit(wait: Int?)
 
@@ -86,6 +88,7 @@ enum ProviderFailure: LocalizedError, Equatable {
         case .key: return "The provider didn’t accept the key. An admin can check it in Providers and models."
         case .denied: return "The provider doesn’t let this home’s key use this model. Try another model. If none work, an admin can check the key’s permissions on the provider’s website."
         case .unsupported: return "This model doesn’t accept messages the way Home sends them. Start a new chat with another model."
+        case .photos: return "The provider turned down this question with photos. This model may not be able to see them. Ask in a new chat with a model that can, or ask without photos."
         case .billing: return "The provider account is out of credit or has reached its spending limit. An admin can check billing on the provider’s website."
         case .limit(let wait): return "The provider is getting too many messages from this home. Try again in " + (wait.map(Self.delay) ?? "a minute") + ". Nothing was retried."
         case .model: return "The provider couldn’t find this model. A model can be listed without being available to your account. Start a new chat with another model."
@@ -188,9 +191,30 @@ struct ProviderClient: Sendable {
         }
     }
 
-    /// `output` is the longest reply the provider may write, in tokens.
-    func replyRequest(model: ProviderModel, messages: [Message], instructions: String, output: Int) throws -> URLRequest {
-        let turns = messages.map { ["role": $0.role, "content": $0.text] }
+    /// What the model is told about where it runs. An address elsewhere can also be a computer of the household.
+    func setting(of model: ProviderModel) -> String {
+        ChatInstructions.setting(model: model.id, provider: provider.name, onThisMac: ProviderRules.isThisMac(provider.address))
+    }
+
+    /// A message as this provider takes it. Photos come before the words that ask about them.
+    private func turn(_ message: Message, _ photos: [Data]) -> [String: Any] {
+        guard !photos.isEmpty else { return ["role": message.role, "content": message.text] }
+        let encoded = photos.map { $0.base64EncodedString() }, type = "image/jpeg"
+        let parts: [[String: Any]]
+        switch provider.kind {
+        case .openAI:
+            parts = encoded.map { ["type": "input_image", "image_url": "data:\(type);base64,\($0)"] } + [["type": "input_text", "text": message.text]]
+        case .anthropic:
+            parts = encoded.map { ["type": "image", "source": ["type": "base64", "media_type": type, "data": $0]] } + [["type": "text", "text": message.text]]
+        case .compatible:
+            parts = encoded.map { ["type": "image_url", "image_url": ["url": "data:\(type);base64,\($0)"]] } + [["type": "text", "text": message.text]]
+        }
+        return ["role": message.role, "content": parts]
+    }
+
+    /// `output` is the longest reply the provider may write, in tokens. `photos` belong to the messages with these IDs.
+    func replyRequest(model: ProviderModel, messages: [Message], photos: [Message.ID: [Data]] = [:], instructions: String, output: Int) throws -> URLRequest {
+        let turns = messages.map { turn($0, photos[$0.id] ?? []) }
         let path: String
         let payload: [String: Any]
         switch provider.kind {
@@ -212,8 +236,9 @@ struct ProviderClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        guard body.count <= 2 * 1024 * 1024 else { throw ProviderFailure.tooLong }
+        // Photos are full of slashes, and escaping them would only make the request longer.
+        let body = try JSONSerialization.data(withJSONObject: payload, options: photos.isEmpty ? [] : .withoutEscapingSlashes)
+        guard body.count - Photos.encodedSize(photos) <= 2 * 1024 * 1024 else { throw ProviderFailure.tooLong }
         request.httpBody = body
         return request
     }

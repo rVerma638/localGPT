@@ -29,6 +29,7 @@ public final class HomeServer: Sendable {
     private let presenceKey: SymmetricKey
     /// Lets no other device in until the owner turns that on.
     let devices: DeviceAccess
+    let connections: Connections
     let folder: URL
     private let mainKey: Data
     let build: String
@@ -38,26 +39,30 @@ public final class HomeServer: Sendable {
     /// Held for as long as this object lives.
     private let lock: FolderLock?
 
-    /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes.
+    /// Data in `folder` is encrypted with keys derived from `key`, which must be 32 bytes. Without `secrets`, nobody can connect an account.
     /// Waits for an earlier server to finish before it opens anything, so two never use the same files.
     public static func open(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort,
-                            desktop: DesktopSource? = nil, edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
-        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, features: [], edition: edition)
+                            desktop: DesktopSource? = nil, edition: HomeEdition = HomeEdition(), secrets: (any ConnectionSecrets)? = nil) async throws -> HomeServer {
+        try await open(folder: folder, key: key, build: build, port: port, desktop: desktop, features: [], edition: edition, secrets: secrets)
     }
 
     /// For the test server, which only knows a made-up provider. It can't be called from outside this package.
     /// `features` are on from the start, unless someone turned them off. In the app only an admin turns them on.
     package static func open(folder: URL, key: Data, build: String, port: Int, desktop: DesktopSource?, features: Set<HomeFeature>,
-                             edition: HomeEdition = HomeEdition()) async throws -> HomeServer {
+                             edition: HomeEdition = HomeEdition(), secrets: (any ConnectionSecrets)? = nil,
+                             destinations: ConnectorDestinations = .none) async throws -> HomeServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = try await FolderLock(folder)
         HomeStore.clearScratch(in: folder)
         try HomeStore.finishRestore(in: folder, key: key)
-        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition)
+        return try HomeServer(folder: folder, key: key, build: build, port: port, lock: lock, desktop: desktop, features: features, edition: edition,
+                              secrets: secrets, destinations: destinations)
     }
 
     init(folder: URL, key: Data, build: String = "", port: Int = HomeServer.defaultPort, lock: FolderLock? = nil, desktop: DesktopSource? = nil,
-         features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition()) throws {
+         features: Set<HomeFeature> = [], edition: HomeEdition = HomeEdition(),
+         secrets: (any ConnectionSecrets)? = nil, connectors: [Connector] = [ExamplePlaylists.connector],
+         kinds: ConnectorKinds = .standard, destinations: ConnectorDestinations = .none) throws {
         self.lock = lock
         self.desktop = desktop
         self.folder = folder
@@ -65,8 +70,14 @@ public final class HomeServer: Sendable {
         try store.start(with: features)
         current = CurrentStore(store)
         // Before anyone sets up or restores a home here, so neither inherits a device.
-        if try !store.hasOwner() { DeviceAccess.clear(in: folder) }
+        if try !store.hasOwner() {
+            DeviceAccess.clear(in: folder)
+            Connections.clear(in: folder, key: store.mainKey, secrets: secrets)
+        }
         devices = try DeviceAccess(folder: folder, key: store.mainKey)
+        connections = try Connections(folder: folder, key: store.mainKey, secrets: secrets, connectors: connectors, kinds: kinds,
+                                      destinations: destinations)
+        try connections.tidy { try store.canUseDevices($0) }
         mainKey = key
         setupCode = Self.setupCode(key)
         presenceKey = HomePresence.proofKey(key)
@@ -134,6 +145,7 @@ public final class HomeServer: Sendable {
         addPeople(to: router)
         addFeatures(to: router)
         addDevices(to: router)
+        addConnections(to: router)
         addChildren(to: router)
         addChildQuestions(to: router)
         addChildChats(to: router)
@@ -151,6 +163,7 @@ public final class HomeServer: Sendable {
         addTemplates(to: router)
         addNotices(to: router)
         addKnowledge(to: router)
+        addPhotos(to: router)
         addChatFiles(to: router)
         addProjects(to: router)
         addCollections(to: router)
@@ -608,11 +621,14 @@ public final class HomeServer: Sendable {
             let project: UUID?
             /// A question that a parent allowed once. The text has to be the same.
             let allowed: UUID?
+            /// Each one a JPEG in base64.
+            let photos: [Data]?
         }
         router.post("/api/messages") { request, _ in
             let account = try self.account(request)
             try self.checkMayAsk(account)
-            let form = try await Self.body(Question.self, request)
+            let form = try await Self.body(Question.self, request, upTo: account.role.canChat ? Photos.questionLimit : Self.formLimit)
+            let photos = try Photos.checked(form.photos ?? [])
             let text = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw HomeError.invalid("Write a message first.") }
             guard text.utf8.count <= 200_000 else { throw HomeError.invalid("This message is too long to send.") }
@@ -631,6 +647,7 @@ public final class HomeServer: Sendable {
             }
             if provider == Demo.id {
                 guard model == Demo.model else { throw HomeError.invalid("Choose a model first.") }
+                guard photos.isEmpty else { throw HomeError.invalid("The demo can’t look at photos. Choose a model to ask about them.") }
                 guard form.files?.isEmpty != false else { throw HomeError.invalid("The demo can’t read files. Choose a model to ask about them.") }
                 return try Self.json(try await self.replies.startDemo(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
@@ -644,7 +661,7 @@ public final class HomeServer: Sendable {
                 throw try self.unavailable(provider, model)
             }
             let files = chat?.files ?? form.files ?? []
-            guard account.role.canChat || files.isEmpty else { throw HomeError.childChat }
+            guard account.role.canChat || (files.isEmpty && photos.isEmpty) else { throw HomeError.childChat }
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             var rules = try self.store.rules(for: account), check: QuestionCheck?
             if rules != nil {
@@ -662,11 +679,12 @@ public final class HomeServer: Sendable {
             }
             let instructions = ChatInstructions.forSend(text: ([ChatInstructions.joined(
                 home: try self.store.instructions(),
-                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone)
+                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone, setting: ProviderClient(provider: chosen).setting(of: choice))
             do {
                 let chat = try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
-                    about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), choosing: chat == nil ? nil : changed,
+                    // A child's question is checked by its words, which say nothing about a photo.
+                    photos: account.role.canChat ? photos : nil, about: files.isEmpty ? nil : try self.question(about: files, for: account, project: project), choosing: chat == nil ? nil : changed,
                     // A file that this question took out of its chat goes, unless an answer cites it or another chat has it.
                     afterwards: { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } },
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
@@ -724,9 +742,11 @@ public final class HomeServer: Sendable {
         return id
     }
 
-    static func body<T: Decodable>(_ type: T.Type, _ request: Request) async throws -> T {
+    static let formLimit = 1024 * 1024
+
+    static func body<T: Decodable>(_ type: T.Type, _ request: Request, upTo limit: Int = formLimit) async throws -> T {
         var request = request
-        guard let buffer = try? await request.collectBody(upTo: 1024 * 1024) else {
+        guard let buffer = try? await request.collectBody(upTo: limit) else {
             throw HomeError.invalid("This request is too large.")
         }
         guard let form = try? JSONDecoder().decode(type, from: Data(buffer.readableBytesView)) else {
@@ -845,7 +865,10 @@ struct Door: RouterMiddleware {
                     try await DeviceAccess.$isUnknown.withValue(caller == nil) { try await next(request, context) }
                 }
             } else {
-                response = try await next(request, context)
+                var head = request.head
+                // Whoever has a lost device could work out its session, which must not open anything on the Mac.
+                if HomeServer.session(request)?.hasPrefix(DeviceAccess.mark) == true { head.headerFields[.authorization] = nil }
+                response = try await next(Request(head: head, body: request.body), context)
             }
         } catch let error as HomeError {
             response = try HomeServer.json(Problem(error: error.localizedDescription), status: .init(code: error.status))

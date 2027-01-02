@@ -164,6 +164,12 @@ blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--
 .empty { min-height: 100%; display: grid; place-content: center; text-align: center; }
 .empty .try { margin-top: 12px; }
 .empty .try p { margin: 8px 0 0; }
+.first-run { text-align: left; max-width: 34em; margin: 4px auto 0; }
+.first-run h3 { margin: 0 0 8px; font-size: 16px; }
+.first-run ol { margin: 0 0 12px; padding-left: 22px; }
+.first-run li { margin-bottom: 12px; overflow-wrap: anywhere; }
+.first-run li > div { margin-top: 8px; }
+.first-run li .bad { margin: 8px 0 0; }
 /* Scrolls where a phone on its side has no room for all of it. */
 .compose { padding: 0 20px 18px; overflow-y: auto; }
 .compose .box { border: 1px solid var(--line); border-radius: 18px; padding: 8px; background: var(--bg); }
@@ -271,6 +277,10 @@ main { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 
 /* People */
 .section > .panel { margin-block: 14px; }
+.connection h3 { margin: 16px 0 6px; font-size: 15px; }
+.connection .scopes { margin: 4px 0 8px; padding-left: 22px; }
+.connection .scopes li, .connection h2, .connection strong { overflow-wrap: anywhere; }
+.connection .consent { margin-block: 8px; }
 div.panel { display: grid; gap: 14px; }
 div.panel > * { margin: 0; }
 .recovery { font: 600 20px/1.6 ui-monospace, Menlo, monospace; letter-spacing: .04em; }
@@ -321,6 +331,21 @@ label.check > input { margin: 0; }
 .going > ul .plain { flex: none; padding: 0; font-size: 18px; }
 @media not all and (pointer: coarse) { .going > ul .plain { min-height: 34px; min-width: 34px; } }
 .going > ul :focus-visible { outline-offset: -2px; }
+.photos { display: flex; flex-wrap: wrap; gap: 8px; }
+.message .photos { margin-bottom: 8px; }
+.going > ul.photos > li { position: relative; padding: 0; overflow: hidden; }
+.going > ul.photos img { display: block; width: 72px; height: 72px; object-fit: cover; }
+.going > ul.photos .plain { position: absolute; top: 0; right: 0; background: var(--bg); border-radius: 0 0 0 10px; }
+button.photo { min-height: 44px; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: none; }
+button.photo > img { display: block; max-width: 100%; max-height: 240px; }
+.photos > .photo:not(:only-child) { width: min(150px, calc(50% - 4px)); }
+.photos > .photo:not(:only-child) > img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+dialog.large > img { display: block; max-width: 100%; margin: 14px auto 0; }
+.adds { padding-top: 4px; }
+.compose .adds .row { justify-content: start; }
+.adds button { font-size: 14px; border-color: var(--line); }
+.compose .going .bad { margin: 0; }
+.add { padding: 0; min-width: 44px; font-size: 24px; line-height: 1; }
 .going p, .going .results { margin: 0; overflow-wrap: anywhere; }
 .templates li { flex-wrap: nowrap; align-items: center; }
 .templates .use { flex: 1; text-align: left; overflow: hidden; }
@@ -331,7 +356,7 @@ label.check > input { margin: 0; }
 .compose .words button { flex: none; }
 .compose :is(.words, .talking) button { max-width: 100%; overflow-wrap: anywhere; }
 /* A phone's keyboard has a microphone of its own. A narrow window on a computer, or a page made much larger, has none. */
-@media (max-width: 480px) and (pointer: coarse) { .compose .words button:first-of-type:not(.main):not(:last-child) { display: none; } }
+@media (max-width: 480px) and (pointer: coarse) { .compose .words > textarea + button:not(.main):not(:last-child) { display: none; } }
 /* A spoken conversation takes the place of the message box. */
 .compose .hands > :not(.talking, .bad) { display: none; }
 .talking { text-align: center; }
@@ -392,3 +417,6 @@ legend { font-weight: 600; font-size: 14px; padding: 0; }
   nav, header, .notice, .spoken, .skip, .paper button, .paper .quiet, .section > :not(div), .column > :not(:has(.paper)) { display: none !important; }
   .paper { background: none; padding: 0; }
 }
+.gate .steps { margin: 8px 0 12px; padding-left: 22px; text-align: left; }
+.gate .steps li { margin-bottom: 6px; }
+.gate .recovery { margin-top: 14px; }
