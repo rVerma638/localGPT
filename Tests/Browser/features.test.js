@@ -10,7 +10,7 @@ const turnOn = async (person, id, title) => {
 workflow("An admin turns children’s accounts and scheduled questions on and off in the app", async (home) => {
   const owner = await home.furnish(), kim = await home.member(owner);
   const features = async () => (await owner.api("GET", "/features")).body;
-  assert.deepEqual(await features(), { children: false, questions: false, devices: false });
+  assert.deepEqual(await features(), { children: false, questions: false, requests: false, devices: false });
   await owner.goTo("People");
   assert.deepEqual(await owner.page.getByLabel("Role").locator("option").allTextContents(), ["Member", "Admin"]);
   await owner.goTo("Digests");
@@ -23,7 +23,7 @@ workflow("An admin turns children’s accounts and scheduled questions on and of
   assert.equal((await features()).children, false);
   await turnOn(owner, "children", "Children’s accounts");
   await turnOn(owner, "questions", "Scheduled questions");
-  assert.deepEqual(await features(), { children: true, questions: true, devices: false });
+  assert.deepEqual(await features(), { children: true, questions: true, requests: false, devices: false });
   await owner.picture("features", { fullPage: true });
   await owner.goTo("Digests");
   await owner.heading("Scheduled questions").waitFor();
@@ -33,7 +33,7 @@ workflow("An admin turns children’s accounts and scheduled questions on and of
   // It is a setting of the home, so a restart changes nothing.
   await home.server.kill();
   await home.server.start();
-  assert.deepEqual(await features(), { children: true, questions: true, devices: false });
+  assert.deepEqual(await features(), { children: true, questions: true, requests: false, devices: false });
   const child = await home.child(owner);
   await child.ask("Hello [hold]");
   await child.text("The first part").waitFor();
@@ -54,7 +54,7 @@ workflow("An admin turns children’s accounts and scheduled questions on and of
   await owner.goTo("Features");
   await owner.pressTwice("Turn off", "Send no more questions?", row(owner, "questions"));
   await owner.text("Scheduled questions are off.").waitFor();
-  assert.deepEqual(await features(), { children: false, questions: false, devices: false });
+  assert.deepEqual(await features(), { children: false, questions: false, requests: false, devices: false });
   await owner.goTo("Usage and activity");
   for (const line of ["Sam turned on children’s accounts", "Sam turned off scheduled questions"]) await owner.text(line).waitFor();
 });
