@@ -57,8 +57,8 @@ const check = (name, passed) => { console.log(`${passed ? "ok  " : "FAIL"} ${nam
   await found.first().waitFor();
   check("a search stays in the chosen file", await found.count() === 1 && (await found.textContent()).includes("Trip.md"));
   await button("Ask about these").click();
-  await button("Ask files (1)").waitFor();
-  await button("Ask files (1)").click();
+  await button("Add photos, files and more").click();
+  await button("Files in Home (1)").click();
   check("the chat asks about the chosen file", await page.locator(".picker").getByRole("checkbox", { name: /Trip/ }).isChecked()
     && !await page.locator(".picker").getByRole("checkbox", { name: /Week/ }).isChecked());
 

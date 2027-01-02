@@ -5,10 +5,10 @@ const boiler = text("Boiler.txt", "The boiler code is 4417.\n"), shed = text("Sh
 
 const going = ({ page }) => page.getByRole("list", { name: "Files for your next question" });
 const names = async (person) => going(person).getByRole("listitem").getByRole("button").evaluateAll((buttons) => buttons.filter((button) => !button.ariaLabel).map((button) => button.textContent));
-const adding = ({ page }) => page.getByLabel("Add files to this chat only");
+const goingOf = (person, number) => eventually(number + " files are there", async () => (await names(person)).length === number);
+const adding = (person) => person.adding;
 const goes = async (person, ...expected) => {
   await eventually("the files are " + expected, async () => String(await names(person)) === String(expected));
-  await person.button("Ask files" + (expected.length ? ` (${expected.length})` : "")).waitFor();
 };
 const replies = (person, number) => eventually("the reply is there", async () => {
   const { messages } = await person.savedChat();
@@ -20,11 +20,11 @@ workflow("A file is added to one chat, named before Send, and goes only with the
   await owner.addFile("Bins.txt", "The bins go out on Friday.");
   await owner.goTo("New chat");
   assert.equal(await going(owner).isVisible(), false);
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   // A file that can't be read doesn't hold up the one after it.
-  await adding(owner).setInputFiles([{ name: "Lamp.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0, 0xff]) }, boiler]);
+  await adding(owner).setInputFiles([{ name: "Lamp.zip", mimeType: "application/zip", buffer: Buffer.from([0x89, 0x50, 0, 0xff]) }, boiler]);
   await owner.text("Added Boiler.txt. Nothing was sent.").waitFor();
-  await owner.text("Lamp.png: This file is not UTF-8 text or a PDF.").waitFor();
+  await owner.text("Lamp.zip: This file is not UTF-8 text or a PDF.").waitFor();
   await goes(owner, "Boiler.txt");
   await owner.text("Nothing is sent until you press Send.").waitFor();
   // The same file under another name is the one that is here.
@@ -39,7 +39,7 @@ workflow("A file is added to one chat, named before Send, and goes only with the
   await owner.button("Boiler.txt").click();
   await page.getByRole("dialog").getByText("The boiler code is 4417.").waitFor();
   await page.keyboard.press("Escape");
-  await owner.button("Ask files (2)").click();
+  await owner.filesInHome(2);
 
   // It is in no list, and the choice is still there after a look around.
   await owner.goTo("Files and facts");
@@ -70,7 +70,7 @@ workflow("A chat’s files change with its next question, and the page says what
   await owner.ask("Good morning");
   await replies(owner, 1);
   await goes(owner);
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await adding(owner).setInputFiles([boiler]);
   await owner.text("“Boiler.txt” goes along from your next question on.").waitFor();
   assert.deepEqual((await owner.savedChat()).chat.files, [], "the chat changes only with a question");
@@ -91,8 +91,9 @@ workflow("A chat’s files change with its next question, and the page says what
   await out.focus();
   await page.keyboard.press("Enter");
   await owner.text("Your next question goes without “Boiler.txt”. The conversation so far still goes along, with what was said about it.").waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Ask files");
+  assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Add photos, files and more");
   await page.keyboard.press("Enter");
+  await owner.filesInHome();
   const box = page.getByRole("checkbox", { name: /^Boiler\.txt.*Only in this chat$/ });
   await box.check();
   await goes(owner, "Boiler.txt");
@@ -123,7 +124,7 @@ workflow("A question waits for a file that is being added, and one that was take
   await replies(owner, 1);
   const waiting = [];
   await page.route("**/api/chat-files", (route) => { waiting.push(route); });
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await adding(owner).setInputFiles([boiler]);
   await owner.text("Adding Boiler.txt…").waitFor();
   await owner.message.fill("What is the boiler code?");
@@ -164,11 +165,11 @@ workflow("A file that is no longer someone’s to use stops the question, and no
   await owner.button("Shed.txt").waitFor();
   await kim.ask("Good morning");
   await replies(kim, 1);
-  await kim.button("Ask files").click();
+  await kim.filesInHome();
   await kim.page.getByRole("checkbox", { name: /Shed.*Shared/ }).check();
   await adding(kim).setInputFiles([boiler]);
   await goes(kim, "Shed.txt", "Boiler.txt");
-  await kim.button("Ask files (2)").click();
+  await kim.filesInHome(2);
   await owner.pressTwice("Remove", "Remove it for good?", owner.fileRow("Shed.txt"));
   await owner.fileRow("Shed.txt").waitFor({ state: "detached" });
   await kim.message.fill("Where is the heron ladder?");
@@ -177,13 +178,13 @@ workflow("A file that is no longer someone’s to use stops the question, and no
   assert.equal(await kim.message.inputValue(), "Where is the heron ladder?");
   assert.equal(home.provider.requests.length, 1);
   // The list drops it once it is opened, and Kim's own file stays Kim's.
-  await kim.button("Ask files (2)").click();
+  await kim.filesInHome(2);
   await goes(kim, "Boiler.txt");
   await kim.send("What is the boiler code?");
   await replies(kim, 2);
   assert.ok(home.provider.requests.at(-1).includes("The boiler code is 4417."));
   await owner.goTo("New chat");
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await owner.text("No files or facts yet.").waitFor();
   const { chat: { files: [id] } } = await kim.savedChat();
   assert.equal((await owner.api("GET", "/files/" + id)).status, 404);
@@ -195,7 +196,7 @@ workflow("The same file in two tabs is two files, so taking one out leaves the o
   await other.newChatPage.waitFor();
   await owner.goTo("New chat");
   for (const tab of [owner, other]) {
-    await tab.button("Ask files").click();
+    await tab.filesInHome();
     await adding(tab).setInputFiles([boiler]);
     await goes(tab, "Boiler.txt");
   }
@@ -206,7 +207,7 @@ workflow("The same file in two tabs is two files, so taking one out leaves the o
   assert.ok(home.provider.requests.at(-1).includes("The boiler code is 4417."));
 
   // Deleting that chat leaves a file that was added again since.
-  await owner.button("Ask files").click();
+  await owner.filesInHome();
   await adding(owner).setInputFiles([boiler]);
   await goes(owner, "Boiler.txt");
   await other.page.getByLabel("Chat options").click();
@@ -222,9 +223,9 @@ workflow("Files above Send fit a small phone, in light and dark", async (home) =
   const phone = await home.person("Sam", { viewport: { width: 320, height: 640 }, hasTouch: true, colorScheme: "dark" }), { page } = phone;
   await phone.signIn();
   await phone.newChatPage.waitFor();
-  await phone.button("Ask files").click();
+  await phone.filesInHome();
   await adding(phone).setInputFiles([text("A file with quite a long name that has to wrap somewhere.txt", "One line.\n"), text("Averylongnamewithoutanyspaceinitthatcannotwrapbyitself.txt", "Another line.\n"), boiler, shed]);
-  await phone.button("Ask files (4)").waitFor();
+  await goingOf(phone, 4);
   await phone.text("Added 4 files. Nothing was sent.").waitFor();
   await phone.picture("chat-files-phone-open");
   await phone.message.fill("What is the boiler code?");
@@ -255,7 +256,7 @@ workflow("Files above Send fit a small phone, in light and dark", async (home) =
     await phone.picture("chat-files-phone-" + width);
   }
   await page.setViewportSize({ width: 320, height: 640 });
-  await phone.button("Ask files (4)").click();
+  await phone.filesInHome(4);
   await check(640);
   await phone.picture("chat-files-phone");
   await page.emulateMedia({ colorScheme: "light" });

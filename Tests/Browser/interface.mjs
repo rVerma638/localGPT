@@ -245,14 +245,15 @@ await check("A saved chat, its options and search fit a phone and follow the acc
     await button(page, "Cancel").click();
     await page.getByLabel("Chat options").waitFor();
     assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Chat options");
-    await button(page, "Ask files").click();
-    await page.getByLabel("Add files to this chat only").setInputFiles({ name: "Lamp.txt", mimeType: "text/plain", buffer: Buffer.from("A made-up lamp.") });
+    await button(page, "Add photos, files and more").click();
+    await button(page, "Files in Home").click();
+    await page.locator("input[type=file]").setInputFiles({ name: "Lamp.txt", mimeType: "text/plain", buffer: Buffer.from("A made-up lamp.") });
     await button(page, "Take out Lamp.txt").waitFor();
     assert.ok(await wide(page) <= 0);
     await rules(page, "files for a question", ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]);
     await shot(page, "files-" + colorScheme);
     await button(page, "Take out Lamp.txt").click();
-    await button(page, "Ask files").click();
+    await button(page, "Add photos, files and more").click();
     await button(page, "Menu").click();
     await page.getByLabel("Search chats").fill("");
     await page.keyboard.press("Escape");

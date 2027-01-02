@@ -116,6 +116,7 @@ workflow("Every control can be reached with the keyboard, and shows it", async (
       if (name === "New chat") {
         // By keyboard, so that something has the focus. Safari gives none to a clicked button, and without a toolbar
         // to go to it would stay at the end of the page, where this button is.
+        await owner.button("Add photos, files and more").press("Enter");
         await owner.button("Templates").press("Enter");
         await owner.button("New template").waitFor();
       }
@@ -219,6 +220,8 @@ workflow("Windows over the page keep the keyboard until they close, and give it 
   await keyboard.press("Enter");
   await stays("Move to a folder");
   await on(owner, "Chat options");
+  await reach(owner, key, "Add photos, files and more");
+  await keyboard.press("Enter");
   await reach(owner, key, "Templates");
   await keyboard.press("Enter");
   await owner.button("New template").waitFor();
