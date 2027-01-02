@@ -148,7 +148,8 @@ final class RequestShareTests: HomeTestCase {
     }
 
     func testTheConsentCoversTheRoleToo() async throws {
-        try await withHome { owner, server, _, _ in
+        // The people in this home include a child, so child accounts are on.
+        try await withHome(children: true) { owner, server, _, _ in
             let p = try await self.people(owner)
             let made = try await p.kim.object(.post, "/api/requests", ["submission": "role-change-0001", "title": "Porch light flickers"])
             let path = "/api/requests/\(made["id"] as? String ?? "")"
