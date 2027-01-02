@@ -1268,7 +1268,9 @@ async function openChat(id, message, project = state.project, demo) {
   const about = demo || saved?.chat.demo || isChild() ? null : filePicker(turn, project, saved, problem);
   drawFiles = () => { about?.draw(); update(); };
   const templates = templatePicker(turn, input, () => { setDraft(draft, input.value); fit(); update(); });
-  const adder = addMenu([about, onMac && !isChild() && templates]);
+  // Tools of outside services are for adults on the Mac, and never in the demo.
+  const uses = demo || saved?.chat.demo || isChild() || !onMac ? null : connectionPicker(turn);
+  const adder = addMenu([about, uses, onMac && !isChild() && templates]);
   if (about) about.opener = adder.button;
   const seat = { turn, place: h("div", { className: "talking" }), send: (text) => send(text) };
   const talk = listener(turn, input, () => { setDraft(draft, input.value); fit(); update(); }, seat);
@@ -1289,7 +1291,7 @@ async function openChat(id, message, project = state.project, demo) {
     };
   } else {
     const box = seat.box = h("div", { className: "column box" }, !isChild() && problem, !state.chat && !demo && swapped, seat.place, h("div", { className: "words" }, adder?.button, input, talk?.button, talk?.talk),
-      adder?.panel, about?.names, about?.panel, templates.panel, talk?.panel,
+      adder?.panel, about?.names, uses?.names, about?.panel, uses?.panel, templates.panel, talk?.panel,
       h("div", { className: "row" }, h("div", { className: "row choices" }, !state.chat && !demo && picker), button));
     if (about) about.takeFrom(input, scroll, box);
     // The box goes away while a child can't ask, so what went wrong stays outside it.
@@ -1328,7 +1330,11 @@ async function openChat(id, message, project = state.project, demo) {
     try {
       if (earlierPhotos) photos.push(...await savedPhotos(earlierPhotos));
       if (photos.length) question.photos = photos.map(({ url }) => url.split(",")[1]);
+      // Picked for this question only, so a question sent again goes without them.
+      const services = earlier === undefined ? uses?.chosen() ?? [] : [];
+      if (services.length) question.connections = services;
       const chat = await sendOnce(question);
+      if (services.length) uses.sent();
       if (!earlier) {
         // Something typed meanwhile stays.
         if (input.value.trim() === text) input.value = "";
@@ -1371,6 +1377,8 @@ async function openChat(id, message, project = state.project, demo) {
     toEnd();
     limits?.look();
     let text = "", ending = null, due = false;
+    const tools = toolsInReply(chat);
+    holder.after(tools.panel);
     const draw = () => {
       due = false;
       if (ending || turn !== opening) return;
@@ -1391,7 +1399,11 @@ async function openChat(id, message, project = state.project, demo) {
           buffer = events.pop();
           for (const event of events) {
             const update = JSON.parse(event.slice(6));
-            if (update.state) ending = update; else text += update.text;
+            if (update.state) ending = update;
+            else {
+              if (typeof update.text === "string") text += update.text;
+              if (update.tools) tools.take(update.tools, update.asking ?? null);
+            }
           }
           if (!due) { due = true; requestAnimationFrame(draw); }
         }
@@ -1417,6 +1429,8 @@ async function openChat(id, message, project = state.project, demo) {
     if (saved?.files.length) citations = await api("GET", "/chats/" + chat).then((latest) => latest.messages.at(-1).citations, () => undefined);
     if (turn !== opening) return;
     const stay = atEnd();
+    // The saved reply says what was used, so the list goes with the reply in progress.
+    tools.panel.remove();
     holder.replaceWith(bubble({ role: "assistant", text, state: ending.state, note: ending.note, citations, usage: ending.usage }));
     say(["done", "held"].includes(ending.state) ? "The reply is finished." : ending.note);
     if (ending.unknown) showReload();
@@ -2209,6 +2223,87 @@ function photoButton(photo, index) {
   if (photo.url) show(photo.url);
   else download("/photos/" + photo).then(dataAddress).then(show).catch((error) => button.replaceWith(h("p", { className: "quiet" }, error.message)));
   return button;
+}
+
+/// The person's own connections that the model may use, picked for the next question only. Nothing is picked beforehand.
+/// Only a connection that is on, connected and has tools that the owner allowed for chats can be picked.
+function connectionPicker(turn) {
+  const chosen = new Map();
+  const panel = h("div", { className: "picker", hidden: true }), names = h("div", { className: "row uses", hidden: true });
+  const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
+    if (!panel.hidden) { close(); return; }
+    panel.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    panel.replaceChildren(h("p", { className: "quiet", role: "status" }, "Opening your connections…"));
+    try {
+      const view = await api("GET", "/connections");
+      if (turn === opening) draw(view.connections ?? []);
+    } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.status === 404 ? "This home has no connections." : error.message)); }
+  } }, "Connections");
+  const close = () => { panel.hidden = true; button.setAttribute("aria-expanded", "false"); };
+  const usable = (item) => item.enabled && item.linked && item.online && item.chatTools?.length > 0;
+  function draw(list) {
+    const ready = list.filter(usable);
+    for (const id of [...chosen.keys()]) if (!ready.some((item) => item.id === id)) chosen.delete(id);
+    drawNames();
+    panel.replaceChildren(ready.length
+      ? h("fieldset", {}, h("legend", {}, "The model may use, for this question only"), ready.map((item) => h("label", { className: "check" },
+        h("input", { type: "checkbox", value: item.id, checked: chosen.has(item.id), onchange: (event) => { if (event.target.checked) chosen.set(item.id, item.name); else chosen.delete(item.id); drawNames(); } }),
+        h("span", {}, h("strong", {}, item.name), " · ", item.chatTools.map((tool) => tool.name).join(", "),
+          item.chatTools.some((tool) => tool.asks) && h("small", {}, "Home asks you before each use that may change something.")))))
+      : h("p", { className: "quiet" }, list.some((item) => item.linked) ? "None of your connections has anything that a chat may use." : "Connect one of your accounts in Connections first."));
+  }
+  function drawNames() {
+    names.replaceChildren(...[...chosen].map(([id, name]) => h("button", { type: "button", className: "plain chip", "aria-label": `Don’t use ${name} for this question`, onclick: () => {
+      chosen.delete(id);
+      for (const input of panel.querySelectorAll("input[type=checkbox]")) if (input.value === id) input.checked = false;
+      drawNames();
+      button.focus();
+    } }, `Uses ${name}`, h("span", { "aria-hidden": "true" }, " ×"))));
+    names.hidden = !chosen.size;
+  }
+  return { button, panel, names, close, chosen: () => [...chosen.keys()], sent: () => { chosen.clear(); drawNames(); panel.querySelectorAll("input:checked").forEach((input) => { input.checked = false; }); close(); } };
+}
+
+const toolStates = { asking: "Waiting for you", running: "Working", done: "Done", failed: "Didn’t work", declined: "Not allowed", unclear: "May have happened" };
+
+/// What an answer in progress does with tools, and Home's question before one is used. Every event brings the whole list.
+/// The question shows exactly what would be sent, and nothing can allow later uses ahead of time.
+function toolsInReply(chat) {
+  const list = h("ul", { className: "uses-list", "aria-live": "polite" }), panel = h("div", { className: "tools-in-reply", hidden: true }, list);
+  let asked = null;
+  const ask = (question) => {
+    const problem = rowProblem(), label = "asking-" + question.id;
+    const answer = (allow) => (event) => run(event.currentTarget, problem, async () => {
+      await api("POST", `/chats/${chat}/tools/${encodeURIComponent(question.id)}`, { allow });
+      box.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+      box.append(h("p", { className: "quiet", role: "status" }, allow ? "Allowed. Home is going on." : "Not allowed. Home is going on without it."));
+    });
+    const box = h("div", { className: "asking panel", role: "group", "aria-labelledby": label },
+      h("h3", { id: label, tabIndex: -1 }, "May Home do this?"),
+      h("p", {}, h("strong", {}, `${question.service}: ${question.tool}`), question.about && h("span", { className: "quiet" }, " · " + question.about)),
+      h("p", {}, question.reason === "changes" ? `It may change something in ${question.service}. This is all that would be sent:`
+        : `${question.service} only reads, but what would be sent may come from your files or from another service. This is all that would be sent:`),
+      h("pre", { className: "details" }, question.details),
+      problem,
+      h("div", { className: "row" }, h("button", { type: "button", className: "main", onclick: answer(true) }, "Allow"), h("button", { type: "button", onclick: answer(false) }, "Don’t allow")));
+    return box;
+  };
+  return {
+    panel,
+    take(uses, asking) {
+      panel.hidden = !uses.length && !asking;
+      list.replaceChildren(...uses.map((use) => h("li", {}, h("strong", {}, `${use.service}: ${use.tool}`), " · ", toolStates[use.state] ?? use.state)));
+      if (asking?.id === asked?.id) return;
+      panel.querySelector(".asking")?.remove();
+      asked = asking;
+      if (!asking) return;
+      panel.append(ask(asking));
+      // Only the person can answer it, so it takes the keyboard's place and is read out.
+      panel.querySelector(".asking h3").focus();
+      say(`Home asks before it uses ${asking.tool} of ${asking.service}.`);
+    },
+  };
 }
 
 /// The + in the message box. What can be added opens below it: `parts` have a button for that and a panel.
