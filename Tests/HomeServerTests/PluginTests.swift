@@ -60,6 +60,7 @@ final class PluginTests: HomeTestCase {
                 _ = try await owner.finishedReply(in: id)
                 return await fake.requests.last ?? ""
             }
+            let servicesBefore = try await server.connections.list(for: UUID()).count
             let read = try await owner.object(.post, "/api/admin/plugins/read", ["text": Self.garden])
             XCTAssertEqual(read["name"] as? String, "Garden helper")
             XCTAssertEqual(read["text"] as? String, Self.garden, "the whole file, to read before installing")
@@ -86,7 +87,7 @@ final class PluginTests: HomeTestCase {
             templates = try await owner.call(.get, "/api/plugins/templates") as? [Any]
             XCTAssertEqual(templates?.count, 2)
             let services = try await server.connections.list(for: UUID())
-            XCTAssertEqual(services.count, 0, "a plugin adds no service by itself")
+            XCTAssertEqual(services.count, servicesBefore, "a plugin adds no service by itself")
 
             try await owner.call(.put, "/api/admin/plugins/\(id)", ["on": false])
             text = try await sent()
