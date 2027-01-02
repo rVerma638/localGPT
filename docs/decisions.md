@@ -2,6 +2,16 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 054 · What a model is told about itself
+
+**1 January 2027.** A model said that it ran on the home's Mac, because it was told only about localGPT and "this Mac's" time.
+
+- **Home adds one paragraph to each question:** the app runs on the home's Mac, which model this is, and that it runs at the provider with the name the admin gave it, or is reached at an address on the same Mac. It says nothing about "the cloud", because an address elsewhere can also be a computer of the household.
+- **It is made from the provider's settings, not written by hand,** so it stays right when a chat uses another model. Everything else in **Instructions for every chat** stays the admin's to change. The standard text there now calls localGPT a private app for one household.
+- **The provider learns** the name that the admin gave it. It already knew the model.
+
+**Not checked yet:** what real models make of it.
+
 ## ADR 046 · The children's words and choices in one text file
 
 **27 December 2026 · [#127](https://github.com/rVerma638/localGPT/issues/127), on a branch.** Replaces the fixed words, topics and presets of ADR 043 and 044 with a file. Child accounts start off (ADR 051).
@@ -559,6 +569,12 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 
 **Not part of it:** a page for the owner to turn access on and choose the network, joining Home from another device (an invitation works only on the Mac), and any real network. The checks on real devices in the [design](household-access.md#acceptance-plan-for-the-prototype) are still to do.
 
+**Follow-up, 1 January 2027 · [#144](https://github.com/rVerma638/localGPT/issues/144), on a branch.** Sessions and devices are in two files, so Home could stop between the two halves of a change. Three gaps are closed:
+
+- **Turning access off and on again** could bring a device's session back. A session from another device now works only while it is listed with that device.
+- **Someone whose access was turned off, or who had become a child,** could get an old device back together with their access. What was left over is now removed first.
+- **Whoever had a lost device** could work out the session that Home saves for it, and use it on the Mac itself until it ended. The Mac no longer takes such a session. Devices that were enrolled before this have to sign in once more.
+
 ## ADR 031 · Private access from other devices
 
 **26 December 2026 · Design. [#39](https://github.com/rVerma638/localGPT/issues/39).** Nothing is built and networking is unchanged. The [design](household-access.md) compares the options and has the diagram, the acceptance plan and the owner's decisions.
@@ -634,6 +650,23 @@ A text saved by an earlier build keeps its old line numbers, so its citations st
 | `GET /api/connections/:id/tools/:tool` | adults, for themselves | `{accountLabel, entries: [{id, title, items}], readAt, current}`. `:tool` is one of the `scopes` |
 
 `Tests/Browser/connections.json` has an example of each state. The server's tests compare its answers with it, and the page's tests can answer with it.
+
+## ADR 055 · Photos in a question, and one + for everything
+
+**1 January 2027 · On a branch, pending checks on the owner's Mac.** The owner missed a way to add files and photos to a chat. Files were there, behind **Ask files**, and hard to find. Photos weren't possible.
+
+- **One + in the message box.** It opens **Photos or files**, **Files in Home** and **Templates**, which were two buttons of their own. Photos and files can also be pasted or dropped. Files work as before ([ADR 049](#adr-049--files-in-one-chat)).
+- **A photo is part of its question, not of the chat's files.** It travels inside the question, so nothing is stored before Send. It is saved with the question in the person's chat file and goes when the chat is deleted. Backups include it.
+- **The page draws each photo again** as a JPEG of at most 1,568 pixels along the longer side, which is about what the large providers look at. Place, camera and time aren't drawn, so they never leave the device. HEIC works where the browser opens it, as Safari does.
+- **Later questions carry the newest photos,** at most eight in one request, so someone can go on asking about them. Each one is charged again. A question that failed doesn't pass its photos on.
+- **No list of models that can see.** Providers don't say it in one way. When a provider turns down a request with photos as invalid, unsupported or not found, the reply says that the model may not be able to see them, and the model isn't marked as broken. A model that ignores photos without an error can't be noticed.
+- **Booked at 3,200 tokens a photo** until the provider has counted, because its bytes say nothing about its cost.
+- **Limits:** four photos a question, 1.5 MB each after they are made smaller, 1 GB for each person.
+- **Other devices can add photos,** because a phone is where most are. Other files are still added on the Mac.
+- **Children can't,** because their questions are checked by the words, which say nothing about a photo. If an account becomes a child's, photos in its earlier chats aren't sent any more.
+- **Not covered:** Word, Excel and PowerPoint files, scanned PDFs, and photos in Files and facts.
+
+`POST /api/messages` takes `photos`, a list of JPEGs in base64. `GET /api/chats/:id` lists their IDs as `photos` in a question, and `GET /api/photos/:id` answers with one. The chat file moves to version 7, one way.
 
 ## ADR 053 · Speaking to Home and hearing the answer
 

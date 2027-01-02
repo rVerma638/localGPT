@@ -143,9 +143,9 @@ setting("An app on the home screen is added with a pasted link", async (home, ne
   await app.page.getByLabel("Password").fill(app.password);
   await app.page.getByLabel("Password").press("Enter");
   await app.newChatPage.waitFor();
-  // Safari on the same phone isn't added by that.
+  // Safari on the same phone isn't added by that. It didn't keep the link either, so it asks for one again.
   await safari.reload();
-  await safari.page.getByLabel("Name for this device").waitFor();
+  await safari.heading("Add this device first").waitFor();
   await look(sam);
   await sam.page.getByRole("listitem").filter({ hasText: "Home screen" }).waitFor();
   await eventually("only one was added", async () => (await sam.api("GET", "/devices")).body.length === 1);

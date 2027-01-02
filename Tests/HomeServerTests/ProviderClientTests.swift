@@ -82,6 +82,23 @@ final class ProviderClientTests: XCTestCase {
         }
     }
 
+    /// A model that reads only about an app on a Mac says that it runs there.
+    func testAModelIsToldWhereItRuns() throws {
+        func told(_ address: String) throws -> String {
+            let provider = Provider(id: UUID(), name: "Example AI", kind: .compatible, address: try XCTUnwrap(URL(string: address)), key: "secret-key-1234")
+            let setting = ProviderClient(provider: provider).setting(of: ProviderModel(id: "family-small", label: "Small", maxOutput: nil))
+            return ChatInstructions.forSend(text: "Be kind.", at: Date(timeIntervalSince1970: 0), in: try XCTUnwrap(TimeZone(identifier: "UTC")), setting: setting)
+        }
+        let away = try told("https://example.com/v1"), here = try told("http://127.0.0.1:1234/v1")
+        for text in [away, here] {
+            XCTAssertTrue(text.contains("You are the AI model family-small") && text.hasSuffix("\n\nBe kind."))
+            XCTAssertFalse(text.contains("secret-key") || text.contains("This Mac's"))
+        }
+        XCTAssertTrue(away.contains("You don’t run on that Mac.") && away.contains("“Example AI”"))
+        XCTAssertTrue(here.contains("on that same Mac") && !here.contains("You don’t run"))
+        XCTAssertFalse(ChatInstructions.forSend(text: "", at: Date(), in: .current).contains("AI model"), "localGPT.app says nothing about it")
+    }
+
     func testRepliesFromEachProvider() throws {
         let openAI = try client(.openAI)
         XCTAssertEqual(try openAI.pieces(#"{"type":"response.output_text.delta","delta":"Hi"}"#), [.text("Hi")])

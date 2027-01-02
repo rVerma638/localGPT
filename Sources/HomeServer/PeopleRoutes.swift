@@ -76,6 +76,8 @@ extension HomeServer {
             let actor = try self.admin(request)
             let id = try Self.id(context)
             try self.checkChildAccounts(form.role)
+            // Left over when Home stopped in the middle of an earlier change. They must not come back with this one.
+            if try !self.store.canUseDevices(id) { try await self.removeDevices(of: id) }
             if let role = form.role {
                 try self.store.setRole(role, of: id, by: actor.id)
                 // What an adult had asked for doesn't go on for a child.

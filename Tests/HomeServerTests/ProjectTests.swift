@@ -292,6 +292,7 @@ final class ProjectTests: HomeTestCase {
             let home = try XCTUnwrap(first.text.range(of: "Be brief.")), own = try XCTUnwrap(first.text.range(of: "Name plants in Latin."))
             XCTAssertLessThan(home.lowerBound, own.lowerBound)
             XCTAssertFalse(first.text.contains("boxes"))
+            XCTAssertTrue(first.text.contains("You are the AI model small"))
             let second = try await told(owner, attic).text, plain = try await told(owner, nil).text
             XCTAssertTrue(second.contains("boxes") && !second.contains("Latin"))
             XCTAssertTrue(plain.contains("Be brief.") && !plain.contains("Latin") && !plain.contains("boxes") && !plain.contains("this project"))
