@@ -2,6 +2,17 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 067 · A local warranty specialist with one job
+
+**2 January 2027 · [#179](https://github.com/rVerma638/localGPT/issues/179), behind Requests (ADR 065).** Proves the boundary for giving a helper a limited job. No model, connector or person is involved.
+
+- **The reporter agrees to each check:** which of their own records (at most five, each at the version they saw), the fixed question, that the answer comes to them, and when it must end (10 minutes unless chosen, at most 60). The agreement is a fingerprint of all of it, with their role. Sharing a request with someone (ADR 066) gives no one access to records.
+- **The specialist is a script.** It reads only the passages of those records and answers "may be covered", "missing receipt" or "not enough evidence", quoting the lines it relied on. Words in the records are quoted, never followed. It has no chats, tools, network, keys, money or helpers.
+- **One check at a time, apart from everything else,** so chats and other requests go on meanwhile.
+- **An answer counts once, and only if it still holds** when it arrives: not cancelled, in time, the records unchanged and still theirs to use, the person still an adult with access and the request open. Otherwise it is set aside with the reason, and nothing reaches the request. A kept answer goes into the request's history; the repair stays open.
+- **After a restart** a check that was running shows as stopped. Nothing starts again by itself.
+- **Shared examples** in `Tests/Browser/requests.json` are version 3, with the results for the private check-in.
+
 ## ADR 066 · Sharing part of a request, and handing it over
 
 **2 January 2027 · [#176](https://github.com/rVerma638/localGPT/issues/176), behind Requests (ADR 065).**
