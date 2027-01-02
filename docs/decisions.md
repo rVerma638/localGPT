@@ -2,6 +2,16 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 066 · Sharing part of a request, and handing it over
+
+**2 January 2027 · [#176](https://github.com/rVerma638/localGPT/issues/176), behind Requests (ADR 065).**
+
+- **The reporter sees exactly what would go, and to whom,** before anything is shared: only what it is, the next step and the time to check, never the private note, the chat or the history. The agreement is a fingerprint of the request's version, the person, their role and every word shown. If any of them changed, sharing is refused and the reporter looks again.
+- **Only the chosen words are copied,** as they were, into the home's file for that one adult. An owner outside a project gets nothing more. A child can't be chosen or see anything.
+- **Handing over needs a named adult to accept.** Until then it stays the reporter's, also after a decline or once the time to answer (three days unless chosen, at most 30) has passed. One person at a time is asked. An answer counts once, so two tabs can't hand it over twice. Accepting moves no key, approval or spending. The person who took it on can say it is fixed, and it still waits for the reporter.
+- **Withdrawing a share** hides it from that person at once, refuses a late answer and gives the request back to the reporter. What they already saw can't be taken back. The reporter keeps a list of every share, withdrawn ones too. Removing a closed request withdraws every share of it.
+- **Shared examples** in `Tests/Browser/requests.json` are version 2.
+
 ## ADR 065 · A request stays open until its reporter says it is done
 
 **2 January 2027 · [#175](https://github.com/rVerma638/localGPT/issues/175), off until an admin turns on Requests.** The first part of the household assistant (`docs/household-assistant.md`).

@@ -162,6 +162,7 @@ public final class HomeServer: Sendable {
         addChatActions(to: router)
         addTemplates(to: router)
         addRequests(to: router)
+        addRequestShares(to: router)
         addNotices(to: router)
         addKnowledge(to: router)
         addPhotos(to: router)

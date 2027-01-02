@@ -32,7 +32,7 @@ final class RequestTests: HomeTestCase {
 
     func testTheRequestLifecycleMatchesTheSharedExamples() async throws {
         let examples = try examples
-        XCTAssertEqual(examples["version"] as? Int, 1)
+        XCTAssertEqual(examples["version"] as? Int, 2)
         var id = ""
         try await withHome(children: true) { owner, server, fake, _ in
             let kim = Browser(owner.client), alex = Browser(owner.client), robin = Browser(owner.client)

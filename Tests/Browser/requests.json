@@ -1,13 +1,15 @@
 {
-  "version": 1,
-  "about": "Shared examples for household requests (#175), for the handoff (#176), the page (#177) and the specialist (#179). RequestTests replays them against the server. Everything here is made up. Times are fixed so the examples read the same in every test run; ids, created and updated times differ.",
+  "version": 2,
+  "about": "Shared examples for household requests (#175, with sharing and handing over from #176), for the handoff (#176), the page (#177) and the specialist (#179). RequestTests replays them against the server. Everything here is made up. Times are fixed so the examples read the same in every test run; ids, created and updated times differ.",
   "people": {
     "reporter": "Kim",
     "anotherAdult": "Alex",
     "owner": "Sam",
     "child": "Robin"
   },
-  "turnOn": { "requests": true },
+  "turnOn": {
+    "requests": true
+  },
   "new": {
     "submission": "example-kitchen-tap-0001",
     "title": "Kitchen tap dripping again",
@@ -27,7 +29,10 @@
     "version": 1,
     "private": true,
     "sharedWith": [],
-    "evidence": ["created"]
+    "evidence": [
+      "created"
+    ],
+    "shares": []
   },
   "duplicate": {
     "about": "The same submission sent again, as after a lost answer, gives back the same request and makes no second one.",
@@ -35,40 +40,228 @@
   },
   "duplicateChanged": {
     "about": "The same submission with other words is refused.",
-    "body": { "submission": "example-kitchen-tap-0001", "title": "Bathroom tap dripping" },
+    "body": {
+      "submission": "example-kitchen-tap-0001",
+      "title": "Bathroom tap dripping"
+    },
     "status": 409
   },
-  "edit": { "version": 1, "nextStep": "Buy a new washer" },
-  "afterEdit": { "nextStep": "Buy a new washer", "version": 2, "evidence": ["created", "changed"] },
+  "edit": {
+    "version": 1,
+    "nextStep": "Buy a new washer"
+  },
+  "afterEdit": {
+    "nextStep": "Buy a new washer",
+    "version": 2,
+    "evidence": [
+      "created",
+      "changed"
+    ]
+  },
   "staleEdit": {
     "about": "A second tab still holding version 1 can't overwrite the change.",
-    "body": { "version": 1, "nextStep": "Call a plumber" },
+    "body": {
+      "version": 1,
+      "nextStep": "Call a plumber"
+    },
     "status": 409
   },
-  "result": { "version": 2, "step": "result", "text": "The washer is worn." },
-  "afterResult": { "state": "open", "version": 3, "evidence": ["created", "changed", "result"] },
-  "fix": { "version": 3, "step": "fix", "text": "Replaced the washer." },
-  "afterFix": { "state": "awaitingConfirmation", "version": 4, "evidence": ["created", "changed", "result", "proposedFix"] },
-  "stillBroken": { "version": 4, "step": "stillBroken", "text": "Still dripping." },
-  "afterStillBroken": { "state": "open", "version": 5, "evidence": ["created", "changed", "result", "proposedFix", "stillBroken"] },
+  "result": {
+    "version": 2,
+    "step": "result",
+    "text": "The washer is worn."
+  },
+  "afterResult": {
+    "state": "open",
+    "version": 3,
+    "evidence": [
+      "created",
+      "changed",
+      "result"
+    ]
+  },
+  "fix": {
+    "version": 3,
+    "step": "fix",
+    "text": "Replaced the washer."
+  },
+  "afterFix": {
+    "state": "awaitingConfirmation",
+    "version": 4,
+    "evidence": [
+      "created",
+      "changed",
+      "result",
+      "proposedFix"
+    ]
+  },
+  "stillBroken": {
+    "version": 4,
+    "step": "stillBroken",
+    "text": "Still dripping."
+  },
+  "afterStillBroken": {
+    "state": "open",
+    "version": 5,
+    "evidence": [
+      "created",
+      "changed",
+      "result",
+      "proposedFix",
+      "stillBroken"
+    ]
+  },
   "staleConfirmation": {
     "about": "A confirmation of the fix that was taken back is refused.",
-    "body": { "version": 4, "step": "confirm" },
+    "body": {
+      "version": 4,
+      "step": "confirm"
+    },
     "status": 409
   },
-  "secondFix": { "version": 5, "step": "fix", "text": "Tightened the valve as well." },
-  "confirm": { "version": 6, "step": "confirm", "text": "The drip has stopped." },
-  "afterConfirm": { "state": "resolved", "version": 7, "evidence": ["created", "changed", "result", "proposedFix", "stillBroken", "proposedFix", "confirmed"] },
-  "afterRestart": { "state": "resolved", "version": 7 },
+  "secondFix": {
+    "version": 5,
+    "step": "fix",
+    "text": "Tightened the valve as well."
+  },
+  "confirm": {
+    "version": 6,
+    "step": "confirm",
+    "text": "The drip has stopped."
+  },
+  "afterConfirm": {
+    "state": "resolved",
+    "version": 7,
+    "evidence": [
+      "created",
+      "changed",
+      "result",
+      "proposedFix",
+      "stillBroken",
+      "proposedFix",
+      "confirmed"
+    ]
+  },
+  "afterRestart": {
+    "state": "resolved",
+    "version": 7
+  },
   "cancelled": {
-    "new": { "submission": "example-porch-light-0001", "title": "Porch light flickers" },
-    "step": { "version": 1, "step": "cancel" },
-    "after": { "state": "cancelled", "version": 2, "evidence": ["created", "cancelled"] }
+    "new": {
+      "submission": "example-porch-light-0001",
+      "title": "Porch light flickers"
+    },
+    "step": {
+      "version": 1,
+      "step": "cancel"
+    },
+    "after": {
+      "state": "cancelled",
+      "version": 2,
+      "evidence": [
+        "created",
+        "cancelled"
+      ]
+    }
   },
   "visibility": {
     "about": "What each person gets for the reporter's requests.",
-    "anotherAdult": { "list": [], "byID": 404 },
-    "owner": { "list": [], "byID": 404 },
-    "child": { "list": 403, "byID": 403 }
+    "anotherAdult": {
+      "list": [],
+      "byID": 404
+    },
+    "owner": {
+      "list": [],
+      "byID": 404
+    },
+    "child": {
+      "list": 403,
+      "byID": 403
+    }
+  },
+  "share": {
+    "about": "Kim shows Sam what it is and the next step, and asks Sam to take it on. The private note and the history never go. With no time given, Sam has three days to answer, and the preview names that time.",
+    "choice": {
+      "fields": [
+        "title",
+        "nextStep"
+      ],
+      "handoff": true
+    },
+    "preview": {
+      "recipientName": "Sam",
+      "handoff": true,
+      "lines": [
+        {
+          "field": "title",
+          "label": "What it is",
+          "value": "Kitchen tap dripping again"
+        },
+        {
+          "field": "nextStep",
+          "label": "Next step",
+          "value": "Look at the washer under the sink"
+        }
+      ]
+    },
+    "afterShare": {
+      "private": false,
+      "sharedWith": [
+        "Sam"
+      ],
+      "responsible": "Kim"
+    },
+    "ownerSees": {
+      "from": "Kim",
+      "handoff": true,
+      "answer": "waiting",
+      "lines": [
+        {
+          "field": "title",
+          "label": "What it is",
+          "value": "Kitchen tap dripping again"
+        },
+        {
+          "field": "nextStep",
+          "label": "Next step",
+          "value": "Look at the washer under the sink"
+        }
+      ]
+    },
+    "neverShown": [
+      "In meetings until three"
+    ],
+    "changedAfterPreview": {
+      "about": "Kim edits the request after the preview, so the old agreement is refused.",
+      "status": 409
+    },
+    "accept": {
+      "accept": true
+    },
+    "afterAccept": {
+      "responsible": "Sam",
+      "ownerAnswer": "accepted"
+    },
+    "conflictingAnswer": {
+      "accept": false,
+      "status": 409
+    },
+    "withdraw": {
+      "about": "Kim withdraws the share. Sam finds nothing, a late answer is refused, and it is Kim's again.",
+      "ownerList": [],
+      "lateAnswerStatus": 404,
+      "responsible": "Kim"
+    },
+    "declined": {
+      "about": "Asked again, Alex declines. It stays Kim's.",
+      "answer": {
+        "accept": false
+      },
+      "responsible": "Kim"
+    },
+    "visibility": {
+      "anotherAdult": "only what is shared with them",
+      "child": "refused"
+    }
   }
 }
