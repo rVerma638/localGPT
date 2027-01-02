@@ -35,6 +35,7 @@ struct HomeEvent: Encodable, Equatable {
         case accessOff, accessOn, roleChanged, limitChanged, recoveryCodeMade, tookOver
         case featureOn, featureOff
         case connectionOn, connectionOff, connectionAdded, connectionRemoved
+        case pluginInstalled, pluginOn, pluginOff, pluginRemoved
         case devicesOn, devicesOff, deviceAdded, deviceRemoved
         case backupCodeShown, backupMade, restored, backupKept, backupPlanChanged, backupPlanEnded
         case providerAdded, providerRemoved, providerRenamed, keyReplaced, modelOn, modelOff, modelTested, instructionsChanged, rateChanged, rateRemoved

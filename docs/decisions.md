@@ -2,6 +2,19 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 064 · Plugins that an admin installs
+
+**2 January 2027 · [#170](https://github.com/rVerma638/localGPT/issues/170).** Rahul decided that a plugin is one readable file with no code.
+
+- **One Markdown file:** a `#` name, then only `## About`, `## Instructions`, `## Templates` (each under `###`) and `## Services` (each under `###`, with `- Kind:`, `- Address:` and `- Tools:`). Lines that start with `>` are notes. Anything else is refused with its line, as `GuideReader` does for `children.md`. At most 32 KB, no characters that can't be seen, no address with a name, password or `?`, and no keys.
+- **Read, then installed off:** the page shows the whole file first, and the server keeps only text whose SHA-256 matches what was shown. An admin turns it on or off and removes it. A home keeps at most 10.
+- **Instructions** of the plugins that are on go after the home's own, which win, in chats and scheduled questions. Together they stay under 4,096 bytes, checked when one is turned on. Children get none, so a plugin can't change their rules.
+- **Templates** show read-only beside a person's own and aren't copied, so turning a plugin off takes them away.
+- **Services are only proposed.** Adding one is the owner's, through the same check as any other (`Connections.add`, `ConnectorDestinations`), and it starts off.
+- **On the Mac only,** like the home's features. The activity page says who installed, turned on, off or removed each one.
+
+**Not checked yet:** plugins written by anyone but the tests.
+
 ## ADR 054 · What a model is told about itself
 
 **1 January 2027.** A model said that it ran on the home's Mac, because it was told only about localGPT and "this Mac's" time.

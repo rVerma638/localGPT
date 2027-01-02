@@ -417,3 +417,11 @@ legend { font-weight: 600; font-size: 14px; padding: 0; }
 .gate .steps { margin: 8px 0 12px; padding-left: 22px; text-align: left; }
 .gate .steps li { margin-bottom: 6px; }
 .gate .recovery { margin-top: 14px; }
+
+/* Plugins: the whole file is shown before it is installed. */
+.plugin-preview { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.plugin-preview h3:focus { outline: none; }
+.plugins > li { padding-block: 10px; }
+.plugins summary { cursor: pointer; margin-top: 6px; }
+pre.details { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; font-size: 13px; padding: 10px; border-radius: 8px; background: var(--faint, rgba(127, 127, 127, 0.08)); }
+.plugins { list-style: none; padding-left: 0; }
