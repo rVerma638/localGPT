@@ -131,7 +131,7 @@ workflow("Two open tabs show the same question, and an answer in one is enough",
   const other = second.getByRole("group", { name: "May Home do this?" });
   await other.waitFor();
 
-  await first.getByRole("button", { name: "Allow" }).click();
+  await first.getByRole("button", { name: "Allow", exact: true }).click();
   await eventually("the tool was used once", () => notes.calls.length === 1);
   assert.deepEqual(notes.calls[0].details, { text: "Water the plants" });
   await other.waitFor({ state: "detached" });
@@ -149,8 +149,8 @@ workflow("The question fits a 320-pixel screen and works by keyboard", withServi
   const asking = owner.page.getByRole("group", { name: "May Home do this?" });
   await asking.waitFor();
   assert.equal(await owner.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, "nothing runs off the side");
-  for (const name of ["Allow", "Don’t allow"]) assert.ok((await asking.getByRole("button", { name }).boundingBox()).height >= 40, name);
-  await asking.getByRole("button", { name: "Allow" }).focus();
+  for (const name of ["Allow", "Don’t allow"]) assert.ok((await asking.getByRole("button", { name, exact: true }).boundingBox()).height >= 40, name);
+  await asking.getByRole("button", { name: "Allow", exact: true }).focus();
   await owner.page.keyboard.press("Enter");
   await eventually("the tool was used", () => notes.calls.length === 1);
 }));
