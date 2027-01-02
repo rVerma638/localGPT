@@ -35,7 +35,8 @@ final class RequestCheckTests: HomeTestCase {
     }
 
     private func checks(_ home: Home) async throws -> [[String: Any]] {
-        try XCTUnwrap(try await home.kim.call(.get, "/api/requests/\(home.request)/checks") as? [[String: Any]])
+        let list = try await home.kim.call(.get, "/api/requests/\(home.request)/checks")
+        return try XCTUnwrap(list as? [[String: Any]])
     }
 
     /// Waits until the newest check has ended.
@@ -111,7 +112,8 @@ final class RequestCheckTests: HomeTestCase {
             // Cancelled: the answer that comes afterwards is dropped.
             await server.specialists.hold()
             try await self.start(home, ["Tap warranty"])
-            let running = try XCTUnwrap(try await self.checks(home).first?["id"] as? String)
+            let newest = try await self.checks(home).first
+            let running = try XCTUnwrap(newest?["id"] as? String)
             try await home.kim.call(.delete, path + "/checks/\(running)")
             await server.specialists.release()
             let cancelled = try await self.checks(home).first?["state"] as? String
@@ -156,7 +158,8 @@ final class RequestCheckTests: HomeTestCase {
         try await restarted.application().test(.router) { client in
             let kim = Browser(client)
             try await kim.call(.post, "/api/session", ["name": "Kim", "password": "a family password"])
-            let list = try XCTUnwrap(try await kim.call(.get, "/api/requests/\(request)/checks") as? [[String: Any]])
+            let answer = try await kim.call(.get, "/api/requests/\(request)/checks")
+            let list = try XCTUnwrap(answer as? [[String: Any]])
             XCTAssertEqual(list.first?["state"] as? String, "stopped")
             let live = await restarted.specialists.busy
             XCTAssertFalse(live)
