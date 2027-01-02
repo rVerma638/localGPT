@@ -115,9 +115,16 @@ public final class HomeServer: Sendable {
         // Digests run here, so no browser or window needs to be open.
         let schedules = Task(priority: .utility) { await self.runSchedules() }
         let backups = Task(priority: .utility) { await self.runBackups() }
+        let tidying = Task(priority: .utility) {
+            while !Task.isCancelled {
+                try? self.connections.forgetOld()
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
         defer {
             schedules.cancel()
             backups.cancel()
+            tidying.cancel()
         }
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])

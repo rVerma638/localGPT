@@ -52,6 +52,8 @@ final class Connections: @unchecked Sendable {
     private struct Saved: Codable {
         let entries: [ConnectorEntry]
         let read: Int
+
+        func isFresh(_ now: Date) -> Bool { TimeInterval(read) > now.timeIntervalSince1970 - Connections.keeping }
     }
 
     /// A service that the owner added. Nothing in it can be changed later, because people agreed to what it says.
@@ -350,10 +352,24 @@ final class Connections: @unchecked Sendable {
     }
 
     /// Removes the token, then the last trace of its link. If the token can't be removed now, the next start tries again.
+    /// The service is told afterwards, and nobody waits for that.
     private func discard(_ reference: String) {
+        let token = try? secrets?.read(reference), id = try? db.locked { try db.rows("SELECT connector FROM link WHERE reference = ?", [.text(reference)]) { $0.text(0) }.first }
         try? db.locked { try db.execute("UPDATE link SET state = 'ended', content = '', label = '' WHERE reference = ?", [.text(reference)]) }
         guard let secrets, (try? secrets.remove(reference)) != nil else { return }
         try? db.locked { try db.execute("DELETE FROM link WHERE reference = ?", [.text(reference)]) }
+        guard let token, let id else { return }
+        let signIn = connectors.first { $0.id == id }?.signIn ?? signIn
+        Task {
+            // If Home can't tell which accounts are still in use, it says nothing, so no other link breaks.
+            guard let others = try? self.tokens(of: id) else { return }
+            await signIn.forget(token, others: others)
+        }
+    }
+
+    private func tokens(of id: String) throws -> [Data] {
+        try db.locked { try db.rows("SELECT reference FROM link WHERE connector = ? AND state = 'linked'", [.text(id)]) { $0.text(0) } }
+            .compactMap { try secrets?.read($0) }
     }
 
     private static func explained(_ error: any Error) -> any Error {
@@ -381,13 +397,31 @@ final class Connections: @unchecked Sendable {
         }
     }
 
+    /// How long something that was read may be kept for use without a connection. YouTube's rules allow 30 days.
+    static let keeping: TimeInterval = 30 * 24 * 60 * 60
+
+    /// Removes what was read longer ago than that. The server calls it every hour.
+    func forgetOld(now: Date = Date()) throws {
+        try db.locked {
+            try db.transaction {
+                let links = try db.rows("SELECT reference, label, content FROM link WHERE content != ''") { Link(reference: $0.text(0), label: $0.text(1), content: $0.text(2)) }
+                for link in links {
+                    let all = Self.saved(link), kept = all.filter { $0.value.isFresh(now) }
+                    guard kept.count < all.count else { continue }
+                    let content = kept.isEmpty ? "" : String(decoding: try JSONEncoder().encode(kept), as: UTF8.self)
+                    try db.execute("UPDATE link SET content = ? WHERE reference = ?", [.text(content), .text(link.reference)])
+                }
+            }
+        }
+    }
+
     /// What each tool returned last, for this link.
     private static func saved(_ link: Link) -> [String: Saved] {
         (try? JSONDecoder().decode([String: Saved].self, from: Data(link.content.utf8))) ?? [:]
     }
 
     /// Reads with the person's own token. The link is checked again once the answer is here, so nothing arrives after it ended.
-    func read(_ tool: String, from id: String, for person: UUID) async throws -> Reading {
+    func read(_ tool: String, from id: String, for person: UUID, now: Date = Date()) async throws -> Reading {
         let connector = try connector(id)
         guard connector.scopes.contains(tool) else { throw Self.unknown }
         let link = try usable(id, person), number = UUID()
@@ -412,7 +446,7 @@ final class Connections: @unchecked Sendable {
         }
         switch result {
         case .success(let entries):
-            let now = Int(Date().timeIntervalSince1970)
+            let now = Int(now.timeIntervalSince1970)
             try db.locked {
                 try db.transaction {
                     guard try isOn(id), let current = try self.link(id, of: person), current.reference == link.reference else { throw Self.ended }
@@ -427,9 +461,9 @@ final class Connections: @unchecked Sendable {
             _ = try end("reference = ?", [.text(link.reference)])
             throw Self.refused
         case .failure(ConnectorFailure.offline):
-            guard let now = try? usable(id, person), now.reference == link.reference else { throw Self.ended }
-            guard let saved = Self.saved(now)[tool] else { throw Self.offline }
-            return Reading(accountLabel: now.label, entries: saved.entries, readAt: Date(timeIntervalSince1970: TimeInterval(saved.read)), current: false)
+            guard let current = try? usable(id, person), current.reference == link.reference else { throw Self.ended }
+            guard let saved = Self.saved(current)[tool], saved.isFresh(now) else { throw Self.offline }
+            return Reading(accountLabel: current.label, entries: saved.entries, readAt: Date(timeIntervalSince1970: TimeInterval(saved.read)), current: false)
         case .failure(let error):
             throw Self.explained(error)
         }

@@ -52,6 +52,13 @@ extension ConnectorAdapter {
 /// How a person's own account is connected. Called only after they have agreed.
 protocol ConnectorSignIn: Sendable {
     func link(for person: UUID) async throws -> (token: Data, accountLabel: String)
+    /// Tells the service that Home is done with a token, when it can be told. Home has let go of it already, whatever happens
+    /// here. `others` are the tokens of links that go on, which may be to the same account.
+    func forget(_ token: Data, others: [Data]) async
+}
+
+extension ConnectorSignIn {
+    func forget(_ token: Data, others: [Data]) async {}
 }
 
 struct Connector: Sendable {
