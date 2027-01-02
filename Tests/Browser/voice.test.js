@@ -252,11 +252,13 @@ workflow("Someone talks with Home without typing", async (home) => {
   // Nobody presses anything from here on.
   await eventually("the answer was read", async () => (await owner.page.evaluate(() => window.said)).length === 1, 20_000);
   assert.deepEqual(await owner.page.evaluate(() => window.said), [["Samantha", "Hello from the stand-in."]]);
+  // From the next answer on. Later, that one could be over already, and the press below would wait for the same button
+  // until it says "I’m done".
+  await owner.page.evaluate(() => { window.slow = true; });
   await eventually("a second question went out in the same chat", () => asked() === 2, 20_000);
   assert.deepEqual(home.provider.requests, [WORDS, WORDS]);
   assert.equal((await owner.api("GET", "/chats")).body.length, 1);
 
-  await owner.page.evaluate(() => { window.slow = true; });
   await owner.button("Stop and speak").click({ timeout: 20_000 });
   await listening(owner);
   await owner.button("End").click();
