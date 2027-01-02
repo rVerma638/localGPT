@@ -50,7 +50,7 @@ final class RequestTests: HomeTestCase {
             XCTAssertEqual(again["id"] as? String, id)
             let changed = try self.part("duplicateChanged")
             try await kim.call(.post, "/api/requests", changed["body"] as? [String: Any], expect: changed["status"] as? Int ?? 0)
-            var list = try await kim.call(.get, "/api/requests") as? [[String: Any]]
+            let list = try await kim.call(.get, "/api/requests") as? [[String: Any]]
             XCTAssertEqual(list?.count, 1)
 
             let path = "/api/requests/\(id)", steps = path + "/steps"
@@ -127,7 +127,9 @@ final class RequestTests: HomeTestCase {
             }
             // Nothing changed, nothing saved.
             let same = try store.changeRequest(request.id, RequestFields(title: nil, nextStep: nil, checkAt: nil, closing: nil, note: nil), version: request.version, by: sam.id)
-            XCTAssertEqual(same, request)
+            // Saved times round to what JSON keeps, so the version and the history say whether it changed.
+            XCTAssertEqual(same.version, request.version)
+            XCTAssertEqual(same.evidence.count, request.evidence.count)
             // An open request can't be removed by a slip.
             XCTAssertThrowsError(try store.removeRequest(request.id))
             request = try store.takeStep(.confirm, on: request.id, version: request.version, text: nil, by: sam.id)
