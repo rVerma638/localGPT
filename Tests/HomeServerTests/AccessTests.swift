@@ -63,6 +63,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .delete, "/api/runs/:run"), Route(.signedIn, .post, "/api/devices/code"),
         Route(.signedIn, .get, "/api/devices"), Route(.signedIn, .delete, "/api/devices/:id"),
         Route(.signedIn, .get, "/api/features"), Route(.admin, .put, "/api/admin/features", ["questions": false]),
+        Route(.admin, .get, "/api/admin/web"), Route(.admin, .put, "/api/admin/web", ["service": "tavily", "key": "made-up-key"]), Route(.admin, .delete, "/api/admin/web"),
         Route(.signedIn, .get, "/api/tasks"),
         Route(.signedIn, .post, "/api/tasks", ["name": "Added", "prompt": "Hi", "provider": some, "model": "small", "when": ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"], "limit": ["tokens": 5]]),
         Route(.signedIn, .post, "/api/tasks/preview", ["frequency": "daily", "hour": 8, "minute": 0, "zone": "UTC"]),

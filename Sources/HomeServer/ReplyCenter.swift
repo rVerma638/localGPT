@@ -4,6 +4,8 @@ import Foundation
 enum ReplyEvent: Equatable, Sendable {
     /// Text to add. The first event after connecting carries everything so far.
     case text(String)
+    /// Home searches the web, or has, before the model answers.
+    case web(WebFindings)
     case finished(ChatMessage.State, note: String, usage: TokenUsage?)
 }
 
@@ -25,12 +27,13 @@ actor ReplyCenter {
         let reply: Int
         let store: ChatStore
         var text = ""
+        var web: WebFindings?
         var usage = TokenUsage()
         var watchers: [UUID: AsyncStream<ReplyEvent>.Continuation] = [:]
         var task: Task<Void, Never>?
         /// Nil for a demo reply, which nobody can charge for.
         let booking: (entry: Int, bill: ReplyBill)?
-        /// False while a check of the question still runs. Nothing can be charged for the question before that.
+        /// False while a check of the question or a search still runs. Nothing can be charged for the question before that.
         var sent = true
     }
 
@@ -52,7 +55,7 @@ actor ReplyCenter {
                afterwards: @Sendable () -> Void = {},
                remembering memory: @Sendable () throws -> String = { "" }, client: ProviderClient,
                model: ProviderModel, instructions: String,
-               bill: ReplyBill, check: QuestionCheck? = nil, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
+               bill: ReplyBill, check: QuestionCheck? = nil, web: WebLookup? = nil, onSign: @escaping @Sendable (ProviderSign) -> Void) throws -> ChatSummary {
         if let known = try earlier(id, person: person, store: store) { return known }
         try checkFree(person, chat: existing)
         let earlier = try existing.map(store.messages) ?? [], history = ChatStore.history(earlier)
@@ -71,10 +74,16 @@ actor ReplyCenter {
         let checking = try check?.reserve()
         let booking: ReplyBill.Booking
         // Providers count a photo by its measurements, so its bytes say nothing. Three bytes stand for a token here.
-        let size = (request.httpBody?.count ?? 0) - Photos.encodedSize(shown) + shown.values.joined().count * Photos.tokens * 3
+        let size = (request.httpBody?.count ?? 0) - Photos.encodedSize(shown) + shown.values.joined().count * Photos.tokens * 3 + (web == nil ? 0 : WebSearch.promptLimit)
         do { booking = try bill.reserve(size, wanted) } catch {
             if let checking { check?.release(checking) }
             throw error
+        }
+        // After the question itself, so a limit with little left goes to the answer.
+        let looking = try? web?.reserve()
+        func giveBack() {
+            if let checking { check?.release(checking) }
+            if let looking { web?.release(looking) }
         }
         let chat: ChatSummary, reply: Int
         do {
@@ -85,19 +94,23 @@ actor ReplyCenter {
             reply = try store.begin(prompt, in: chat.id, citations: found?.citations, files: chosen, photos: photos ?? [])
         } catch {
             bill.settle(booking.entry, .notServed)
-            if let checking { check?.release(checking) }
+            giveBack()
             throw error
         }
         afterwards()
         accept(id, person: person, chat: chat.id)
-        running[chat.id] = Running(person: person, reply: reply, store: store, booking: (booking.entry, bill), sent: check == nil)
-        running[chat.id]?.task = Task { [request] in
+        running[chat.id] = Running(person: person, reply: reply, store: store, booking: (booking.entry, bill), sent: check == nil && looking == nil)
+        running[chat.id]?.task = Task { [request, shown] in
+            var request = request
             if let refusal = bill.refusal() {
-                if let checking { check?.release(checking) }
+                giveBack()
                 return finish(chat.id, reply, .failed, note: refusal, served: false)
             }
             if let check, let checking {
-                switch await check.run(chat.id, checking) {
+                let verdict = await check.run(chat.id, checking)
+                // Nobody searches for a question that isn't answered.
+                if verdict != .answer, let looking { web?.release(looking) }
+                switch verdict {
                 case .answer: break
                 case .say(let words):
                     try? receive(.text(words), chat: chat.id, reply: reply)
@@ -105,10 +118,31 @@ actor ReplyCenter {
                 case .fail(let note): return finish(chat.id, reply, .failed, note: note, served: false)
                 }
                 // Someone may have stopped it, or changed the rules, while the check ran.
+                guard running[chat.id]?.reply == reply else {
+                    if verdict == .answer, let looking { web?.release(looking) }
+                    return
+                }
+                if let refusal = bill.refusal() {
+                    if let looking { web?.release(looking) }
+                    return finish(chat.id, reply, .failed, note: refusal, served: false)
+                }
+            }
+            if let web, let looking {
+                let result = await web.run(looking) { await self.show($0, chat: chat.id, reply: reply) }
                 guard running[chat.id]?.reply == reply else { return }
                 if let refusal = bill.refusal() { return finish(chat.id, reply, .failed, note: refusal, served: false) }
-                running[chat.id]?.sent = true
+                if let result, let text = try? result.add(asked.text) {
+                    let fuller = Message(role: "user", text: text)
+                    var shown = shown
+                    shown[fuller.id] = shown.removeValue(forKey: asked.id)
+                    if let more = try? client.replyRequest(model: model, messages: history + [fuller], photos: shown, instructions: instructions, output: booking.output) {
+                        request = more
+                        show(result.found, chat: chat.id, reply: reply)
+                    }
+                }
             }
+            // Only after a wait above, which made sure that this is still the same reply.
+            if check != nil || looking != nil { running[chat.id]?.sent = true }
             var served = false
             do {
                 let (_, _, body, cancel) = try await ProviderTransport.accepted(request)
@@ -192,6 +226,13 @@ actor ReplyCenter {
         }
     }
 
+    private func show(_ web: WebFindings, chat: UUID, reply: Int) {
+        guard var job = running[chat], job.reply == reply else { return }
+        job.web = web
+        running[chat] = job
+        for watcher in job.watchers.values { watcher.yield(.web(web)) }
+    }
+
     private func finish(_ chat: UUID, _ reply: Int, _ state: ChatMessage.State, note: String, served: Bool = true,
                         ending: ReplyBill.Ending = .brokenOff) {
         guard let job = running[chat], job.reply == reply else { return }
@@ -201,7 +242,7 @@ actor ReplyCenter {
         }
         var state = state, note = note
         do {
-            try job.store.finish(job.reply, text: job.text, state: state, note: note, usage: job.usage)
+            try job.store.finish(job.reply, text: job.text, state: state, note: note, usage: job.usage, web: job.web)
         } catch {
             (state, note) = (.failed, "This reply couldn’t be saved. Copy it before you leave this page.")
         }
@@ -238,6 +279,7 @@ actor ReplyCenter {
         let (stream, output) = AsyncStream<ReplyEvent>.makeStream()
         output.onTermination = { _ in Task { await self.leave(chat, id) } }
         output.yield(.text(job.text))
+        if let web = job.web { output.yield(.web(web)) }
         running[chat]?.watchers[id] = output
         return stream
     }

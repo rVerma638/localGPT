@@ -34,6 +34,7 @@ struct HomeEvent: Encodable, Equatable {
         case setUp, signedIn, invited, linkMade, invitationCancelled, joined, passwordReplaced, passwordChanged
         case accessOff, accessOn, roleChanged, limitChanged, recoveryCodeMade, tookOver
         case featureOn, featureOff
+        case searchKeySaved, searchKeyRemoved
         case connectionOn, connectionOff, connectionAdded, connectionRemoved
         case devicesOn, devicesOff, deviceAdded, deviceRemoved
         case backupCodeShown, backupMade, restored, backupKept, backupPlanChanged, backupPlanEnded

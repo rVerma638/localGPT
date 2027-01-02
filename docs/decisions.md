@@ -2,6 +2,30 @@
 
 **14 December 2026 · All four records proposed for feasibility testing.** The lead owns the decisions. Each steward gathers the named evidence. Preserve the [original blueprint](blueprint.md) as the baseline. On adoption, record status, date and evidence here. Supersede a decision with a linked record when the evidence changes.
 
+## ADR 056 · Searching the web
+
+**1 January 2027.** Models can't know today's news or weather. The owner chose a separate search service over each provider's own search, because that works with every model, and asked for Tavily and Brave.
+
+- **Off until an admin adds a key and turns it on** in **Features**. The key is tried with one real search before it is saved, is encrypted with the home, and never leaves the server.
+- **A step before the answer, not a tool.** Home asks the chat's model, in a short request of its own, whether to search and for what. Home then searches once and puts up to five pages beside the question. This works with models that can't use tools. Text on a page can't start another search, because nothing it says leads to one.
+- **Only the search words leave for the service.** The model is told to leave out names and private things, which it can get wrong. It sees the end of the chat and no files or chosen facts. Questions about files are never searched for, because their answers use only the files.
+- **Scheduled questions aren't searched for.** Their approval doesn't cover it yet.
+- **Children:** only with `internet` on in their rules, and only after their question passed its check. Family-safe results are always asked for, for everyone.
+- **It never stands in the way.** If the model, the service or the key fails, the question is answered without a search and the reply says that the search didn't work. The admin sees the reason in Features.
+- **The short request counts toward the month** like a child's check, and not as a message. Room for the pages is booked with the question. When a limit leaves no room for the short request, nothing is searched.
+- **Kept:** the search words, the service, and each page's title and address, with the reply. The pages' text isn't saved or sent again. Chats move to version 7, which earlier builds refuse to open.
+- **What the services say, read on 1 January 2027:** [Tavily's privacy policy](https://www.tavily.com/privacy) lets it keep search words and use them to improve its service, and [its terms](https://tavily.com/terms) don't allow information about children under 13. [Brave](https://api-dashboard.search.brave.com/documentation/resources/help-feedback) keeps them for 90 days and doesn't train on them. Brave's terms also don't allow storing results beyond what an app needs to run, which is why only titles and addresses are kept.
+
+| Address | Who | Body or answer |
+|---|---|---|
+| `GET /api/admin/web` | owner and admins, on the Mac | `{services: [{id, name}], service, problem}`. Without a key, `service` is missing |
+| `PUT /api/admin/web` | owner and admins, on the Mac | `{service, key}`. 400 when the key doesn't work, and then nothing is saved |
+| `DELETE /api/admin/web` | owner and admins, on the Mac | removes the key and turns searching off |
+| `GET /api/features`, `PUT /api/admin/features` | as before | also `web` |
+| `GET /api/chats/:id` and the reply stream | as before | a reply also has `web: {words, service, pages: [{title, url}]}`. Without `pages`, Home is still searching or the search didn't work |
+
+**Not checked yet:** either real service, and how well a real model decides when to search.
+
 ## ADR 054 · What a model is told about itself
 
 **1 January 2027.** A model said that it ran on the home's Mac, because it was told only about localGPT and "this Mac's" time.
@@ -137,7 +161,7 @@ Rules and wishes are kept as settings, and use comes from the ledger, so the dat
 - **A warning, not a block.** Before confirming, a parent reads a short note about what the provider's terms say on children, with a link and the day it was checked. For a provider that Home doesn't know, the note says that. The page sends back the note's fingerprint, so a changed note asks for another yes. So does another key, which can belong to an account with other terms.
 - **The confirmation is the home's, the pick is the child's.** All children share the provider's account, and each has models of their own.
 - **Checked where a message is booked,** in one step with the limits, and once more right before it is sent. Every way of asking goes through there. Scheduled questions are refused for children altogether.
-- **Internet.** Home gives no model a web search. Some models search by themselves, and those are refused until a parent turns internet on. Only their names give them away, so a parent who picks an unusual model should check. Home can't see what a model does at its provider.
+- **Internet.** Home searches the web for a child only with this on (ADR 056). Some models search by themselves, and those are refused until a parent turns internet on. Only their names give them away, so a parent who picks an unusual model should check. Home can't see what a model does at its provider.
 - **The child isn't told** which other models there are, or why one is closed.
 
 | Address | Body or answer |

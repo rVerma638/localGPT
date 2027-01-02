@@ -5,7 +5,7 @@ import Hummingbird
 /// Access from other devices has settings of its own, in `DeviceAccess`, because it also needs a network and an address.
 package enum HomeFeature: String, CaseIterable, Sendable {
     /// Saved with the home, so the names never change.
-    case children, questions
+    case children, questions, web
 
     fileprivate var setting: String { "feature/" + rawValue }
 }
@@ -27,12 +27,18 @@ extension HomeStore {
             try db.transaction {
                 let actor = try active(admin)
                 guard actor.role.managesHome else { throw HomeError.notAllowed }
-                for feature in HomeFeature.allCases {
-                    guard let on = changes[feature], try savedIsOn(feature) != on else { continue }
-                    try set(feature.setting, to: on ? "on" : "off")
-                    try note(on ? .featureOn : .featureOff, by: actor, feature.rawValue)
-                }
+                try change(changes, by: actor)
             }
+        }
+    }
+
+    /// Call it inside a transaction.
+    func change(_ changes: [HomeFeature: Bool], by actor: Account) throws {
+        for feature in HomeFeature.allCases {
+            guard let on = changes[feature], try savedIsOn(feature) != on else { continue }
+            guard try feature != .web || !on || savedSearch() != nil else { throw HomeError.invalid("Add a key for a search service first.") }
+            try set(feature.setting, to: on ? "on" : "off")
+            try note(on ? .featureOn : .featureOff, by: actor, feature.rawValue)
         }
     }
 }
@@ -46,11 +52,12 @@ extension HomeServer {
     private struct FeaturesView: Encodable {
         let children: Bool
         let questions: Bool
+        let web: Bool
         let devices: Bool
     }
 
     private func featuresView() throws -> Response {
-        try Self.json(FeaturesView(children: try store.isOn(.children), questions: try store.isOn(.questions), devices: try devices.settings().on))
+        try Self.json(FeaturesView(children: try store.isOn(.children), questions: try store.isOn(.questions), web: try store.isOn(.web), devices: try devices.settings().on))
     }
 
     func addFeatures(to router: Router<BasicRequestContext>) {
@@ -63,12 +70,14 @@ extension HomeServer {
         struct Change: Decodable {
             let children: Bool?
             let questions: Bool?
+            let web: Bool?
         }
         router.put("/api/admin/features") { request, _ in
             let form = try await self.adminForm(Change.self, request)
             var changes: [HomeFeature: Bool] = [:]
             changes[.children] = form.children
             changes[.questions] = form.questions
+            changes[.web] = form.web
             try self.store.turn(changes, by: try self.admin(request).id)
             // From here on every new question of a child is refused, so none can start after these are stopped.
             if form.children == false {

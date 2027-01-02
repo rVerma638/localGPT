@@ -256,7 +256,11 @@ enum PastVersions {
         );
         CREATE INDEX photo_message ON photo(message_id, place);
         PRAGMA user_version = 7;
-        """, rows: "INSERT INTO photo VALUES ('\(digest)', 1, 0, x'FFD8FF');", obstacle: ("CREATE INDEX photo_message ON message(id)", "DROP INDEX photo_message"))
+        """, rows: "INSERT INTO photo VALUES ('\(digest)', 1, 0, x'FFD8FF');", obstacle: ("CREATE INDEX photo_message ON message(id)", "DROP INDEX photo_message")),
+        Step(sql: """
+        ALTER TABLE message ADD COLUMN web TEXT NOT NULL DEFAULT '';
+        PRAGMA user_version = 8;
+        """, obstacle: ("ALTER TABLE message ADD COLUMN web TEXT", "ALTER TABLE message DROP COLUMN web"))
     ]
 }
 

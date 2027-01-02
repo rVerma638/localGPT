@@ -35,7 +35,8 @@ enum ProviderFailure: LocalizedError, Equatable {
         // 410 is how a provider answers for a model it has retired.
         case 404, 410: self = .model
         case 413: self = .tooLong
-        case 402: self = .billing
+        // The last two are how Tavily says that a key or plan has used up its searches.
+        case 402, 432, 433: self = .billing
         case 429: self = .limit(wait: nil)
         // NVIDIA accepted the request but won't stream the reply, so it may still run and be charged for.
         case 202: self = .interrupted
@@ -192,8 +193,8 @@ struct ProviderClient: Sendable {
     }
 
     /// What the model is told about where it runs. An address elsewhere can also be a computer of the household.
-    func setting(of model: ProviderModel) -> String {
-        ChatInstructions.setting(model: model.id, provider: provider.name, onThisMac: ProviderRules.isThisMac(provider.address))
+    func setting(of model: ProviderModel, searches: Bool = false) -> String {
+        ChatInstructions.setting(model: model.id, provider: provider.name, onThisMac: ProviderRules.isThisMac(provider.address), searches: searches)
     }
 
     /// A message as this provider takes it. Photos come before the words that ask about them.

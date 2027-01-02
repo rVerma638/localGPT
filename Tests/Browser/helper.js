@@ -10,6 +10,7 @@ const test = require("node:test");
 const playwright = require("playwright");
 
 const KEY = "synthetic-key-7Q2-browser";
+const SEARCH_KEY = "synthetic-search-key-5R1";
 const PASSWORD = { Sam: "correct horse battery", other: "a family password" };
 const ENGINE = process.env.BROWSER || "chromium";
 const SERVER = process.env.HOME_TEST_SERVER || path.join(__dirname, "../../.build/debug/HomeTestServer");
@@ -35,6 +36,10 @@ class FakeProvider {
   photos = [];
   /// Children's questions, as Home had them sorted before an answer.
   checks = [];
+  /// Search words that reached the stand-in search service, which also lives here.
+  searches = [];
+  /// What the service answers, or a number to fail with.
+  found = { results: [] };
   #held = [];
 
   static markdown = [
@@ -54,6 +59,12 @@ class FakeProvider {
   async #answer(request, response) {
     let body = "";
     for await (const part of request) body += part;
+    if (request.url === "/search") {
+      if (request.headers.authorization !== "Bearer " + SEARCH_KEY) return response.writeHead(401).end("{}");
+      this.searches.push(JSON.parse(body).query);
+      if (typeof this.found === "number") return response.writeHead(this.found).end("{}");
+      return response.end(JSON.stringify(this.found));
+    }
     if (request.headers.authorization !== "Bearer " + KEY) {
       response.writeHead(401);
       return response.end(JSON.stringify({ error: "bad key " + request.headers.authorization }));
@@ -66,11 +77,16 @@ class FakeProvider {
     this.photos.push(messages.flatMap((message) => Array.isArray(message.content) ? message.content : []).filter(({ type }) => type === "image_url").map(({ image_url: { url } }) => url));
     if (question.includes("[blind]")) { response.writeHead(400); return response.end("{}"); }
     const sorts = messages[0].content.startsWith("You sort what a child wrote");
-    (sorts ? this.checks : this.requests).push(question);
+    const plans = messages[0].content.startsWith("You decide whether Home searches the web");
+    if (!plans) (sorts ? this.checks : this.requests).push(question);
     const send = (value) => response.write("data: " + JSON.stringify(value) + "\n\n");
     const say = (content) => send({ choices: [{ delta: { content } }] });
     response.writeHead(200, { "Content-Type": "text/event-stream" });
-    if (sorts) {
+    if (plans) {
+      // "[web otters]" in a question asks for that search.
+      const last = JSON.parse(question).at(-1).text, words = last.match(/\[web ([^\]]+)\]/)?.[1];
+      say(words ? "SEARCH: " + words : "NONE");
+    } else if (sorts) {
       // "[drugs]" or "[danger]" in a child's question says what it is about.
       const last = JSON.parse(question).at(-1).text;
       say(JSON.stringify({ topics: ["adult", "drugs", "risky"].filter((topic) => last.includes(`[${topic}]`)),
@@ -89,6 +105,8 @@ class FakeProvider {
       for (const part of FakeProvider.markdown.match(/[\s\S]{1,16}/g)) say(part);
     } else if (question.includes("4417")) {
       say("The boiler code is **4417** [S1]. It changed in May [S99].");
+    } else if (question.includes("Home just searched the web")) {
+      say("It is cold [W1]. Nobody knows [W9].");
     } else say("Hello from the stand-in.");
     send({ choices: [{ delta: {}, finish_reason: "stop" }] });
     send({ choices: [], usage: { prompt_tokens: 11, completion_tokens: 7 } });
@@ -384,7 +402,8 @@ class Home {
     const received = await Promise.race([Promise.all(this.#bodies), sleep(5000).then(() => { throw new Error("Some answers could not be read."); })]);
     if (this.people.length) assert.ok(received.some((body) => body.includes("needsSetup")), "answers were read");
     assert.ok(!received.some((body) => body.includes(KEY)), "the provider's key reached a browser");
-    for (const secret of [KEY, ...Object.values(PASSWORD), ...this.provider.requests, ...this.provider.checks]) {
+    assert.ok(!received.some((body) => body.includes(SEARCH_KEY)), "the search service's key reached a browser");
+    for (const secret of [KEY, SEARCH_KEY, ...this.provider.searches, ...Object.values(PASSWORD), ...this.provider.requests, ...this.provider.checks]) {
       assert.ok(!this.server.output.includes(secret), "the server printed something private");
     }
     assert.deepEqual(this.problems, []);
@@ -400,6 +419,7 @@ function workflow(name, body, { desktop, tasks, children, env, ...options } = {}
     home.server.env = { ...children && { HOME_TEST_CHILDREN: "1" }, ...env };
     try {
       await home.provider.start();
+      home.server.env.HOME_TEST_SEARCH_PORT = String(home.provider.server.address().port);
       home.server.extras = [desktop && "desktop", tasks && "tasks"].filter(Boolean);
       await home.server.start();
       home.browser = await playwright[ENGINE].launch();
@@ -424,4 +444,4 @@ function workflow(name, body, { desktop, tasks, children, env, ...options } = {}
   });
 }
 
-module.exports = { ENGINE, FakeProvider, KEY, SERVER, Server, assert, eventually, sleep, workflow };
+module.exports = { ENGINE, FakeProvider, KEY, SEARCH_KEY, SERVER, Server, assert, eventually, sleep, workflow };

@@ -137,7 +137,8 @@ extension HomeServer {
     /// Enough for a model that thinks before it answers in one line.
     private static let checkOutput = 4000
 
-    private actor Collected {
+    /// The answer to a short request that Home makes for itself.
+    actor Collected {
         var text = ""
         var usage = TokenUsage()
 

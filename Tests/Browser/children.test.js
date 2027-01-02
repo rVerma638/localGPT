@@ -34,7 +34,7 @@ workflow("A child reads that parents can read the chats, and what else they see"
   await child.text("They get no note when a question sounds as if").waitFor();
   assert.equal(await page.getByText("they can get a note").count(), 0);
   await child.text("You can delete your chats.").waitFor();
-  await child.text("Some AIs may look things up on the internet for you.").waitFor();
+  await child.text("The AI may look things up on the internet for you.").waitFor();
   assert.ok(!(await inMain(child)).match(/drugs|topic|birthday|preset/i), "the child is told what only parents know");
   await child.goTo("Your account");
   await child.text("Your parents can read your chats").waitFor();
