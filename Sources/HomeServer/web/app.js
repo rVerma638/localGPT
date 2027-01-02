@@ -3544,7 +3544,7 @@ const openRequests = () => openPage("requests", "Requests", async () => {
           take(await api("POST", `/requests/${request.id}/shares`, { ...choice(), answerBy: preview.answerBy ?? "", fingerprint: preview.fingerprint }));
         }, `Shared with ${preview.recipientName}.`));
         shown.replaceChildren(h("h4", { tabIndex: -1 }, `${preview.recipientName} will see exactly this`),
-          h("dl", {}, preview.lines.map((line) => [h("dt", {}, line.label), h("dd", {}, line.field === "checkAt" ? moment(line.value) : line.value)])),
+          h("dl", {}, preview.lines.flatMap((line) => [h("dt", {}, line.label), h("dd", {}, line.field === "checkAt" ? moment(line.value) : line.value)])),
           h("p", { className: "quiet" }, preview.handoff ? `They’ll be asked to take it on, and have until ${moment(preview.answerBy)} to answer. Until they accept, it stays yours.`
             : "Nothing is asked of them. Your private note and the history stay with you."),
           h("div", { className: "row" }, send, h("button", { type: "button", onclick: () => { panel.remove(); holder.focus(); } }, "Cancel")));
@@ -3632,7 +3632,7 @@ const openRequests = () => openPage("requests", "Requests", async () => {
     const waiting = item.handoff && item.answer === "waiting" && !item.ranOut;
     return h("section", { className: "section request", "data-row": "shared-" + item.id },
       h("div", { className: "head" }, h("h3", {}, title), h("span", { className: "quiet" }, "From " + item.from)),
-      h("dl", {}, item.lines.filter((line) => line.field !== "title").map((line) => [h("dt", {}, line.label), h("dd", {}, line.field === "checkAt" ? moment(line.value) : line.value)])),
+      h("dl", {}, item.lines.filter((line) => line.field !== "title").flatMap((line) => [h("dt", {}, line.label), h("dd", {}, line.field === "checkAt" ? moment(line.value) : line.value)])),
       waiting ? h("p", {}, `${item.from} asks you to take this on. Answer by ${moment(item.answerBy)}.`)
         : item.handoff && h("p", { className: "quiet" }, item.ranOut ? `The time to answer has passed, so it’s still ${item.from}’s.` : item.answer === "accepted" ? "You took this on." : `You declined, so it stays with ${item.from}.`),
       h("div", { className: "row" }, waiting && [answer(true), answer(false)], item.answer === "accepted" && fixed), problem);
