@@ -417,3 +417,16 @@ legend { font-weight: 600; font-size: 14px; padding: 0; }
 .gate .steps { margin: 8px 0 12px; padding-left: 22px; text-align: left; }
 .gate .steps li { margin-bottom: 6px; }
 .gate .recovery { margin-top: 14px; }
+
+/* Requests: each is a section, with what was shared and the history under it. */
+.request h3 { margin: 0; overflow-wrap: anywhere; }
+.request dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
+.request dt { color: var(--quiet); }
+.request dd { margin: 0; overflow-wrap: anywhere; }
+.request details summary { cursor: pointer; margin-top: 8px; }
+.request fieldset { border: 0; padding: 0; margin: 10px 0; }
+.request legend { font-weight: 600; margin-bottom: 6px; }
+.share, .plugin-preview { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.plugin-preview h4:focus { outline: none; }
+.shared-with li { margin-block: 4px; }
+@media (max-width: 480px) { .request dl { grid-template-columns: 1fr; } }

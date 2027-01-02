@@ -396,6 +396,7 @@ function offerPages() {
   document.querySelector("#rules").hidden = !isChild();
   document.querySelector("#backup").hidden = state.account.role !== "owner" || !onMac;
   offerConnections();
+  offerRequests();
 }
 
 /// Connections to a person's own accounts. The menu offers them only where this home's server has them, and never to a
@@ -450,6 +451,7 @@ async function openHome() {
         h("button", { type: "button", id: "projects", className: "plain", onclick: go(openProjects) }, "Projects"),
         h("button", { type: "button", id: "digests", className: "plain", onclick: go(openDigests) }, "Digests", newMark()),
         h("button", { type: "button", id: "connections", className: "plain", hidden: true, onclick: go(openConnections) }, "Connections"),
+        h("button", { type: "button", id: "requests", className: "plain", hidden: true, onclick: go(openRequests) }, "Requests"),
         h("p", { id: "manage", className: "quiet" }, "Manage this home"),
         h("button", { type: "button", id: "admin", className: "plain", onclick: go(openAdmin) }, "Providers and models"),
         h("button", { type: "button", id: "people", className: "plain", onclick: go(openPeople) }, "People"),
@@ -961,6 +963,8 @@ async function lookAgain() {
     // Also when another page was opened meanwhile. The next look only sees that nothing changed since this one.
     if (state.account.role !== role) offerPages();
     lookAfterChildren();
+    // An admin may have turned requests on or off meanwhile.
+    offerRequests();
     await readProjects();
     if (state.account?.id === id) await readNews();
     if (turn !== opening || state.account?.id !== id) return;
@@ -3477,6 +3481,202 @@ function codeBlock(code, language) {
     h("pre", { tabIndex: 0, role: "region", "aria-label": language ? `Code, ${language}` : "Code" }, h("code", {}, colored(code, language))));
 }
 
+// Requests (#175–#177): something an adult asks Home to look after until they say it is done. Each is private to its
+// reporter, who may share chosen lines with one adult and ask them to take it on. The page title and the address never
+// hold a request's words, because a browser keeps them in its history.
+
+const requestStates = { open: "Open", awaitingConfirmation: "Waiting for you to check the fix", resolved: "Fixed", cancelled: "Cancelled" };
+const requestEvents = { created: "Reported", changed: "Changed", proposedFix: "Said it is fixed", result: "Found", stillBroken: "Still broken", confirmed: "Confirmed fixed", cancelled: "Cancelled" };
+const shareAnswers = { waiting: "asked to take it on", accepted: "took it on", declined: "declined to take it on" };
+const shareFields = [["title", "What it is"], ["nextStep", "Next step"], ["checkAt", "When to check"]];
+const requestDraft = "localgpt.requestDraft";
+
+/// Offered in the menu only where requests are on, to adults, on the Mac. Other devices can't reach their addresses yet.
+let requestsTurn = 0;
+async function offerRequests() {
+  const button = document.querySelector("#requests"), mine = ++requestsTurn, id = state.account?.id;
+  if (!button) return;
+  if (!state.account || isChild() || !onMac) { button.hidden = true; return; }
+  const on = await api("GET", "/features").then((view) => view?.requests === true, () => false);
+  if (mine === requestsTurn && state.account?.id === id && !isChild()) button.hidden = !on;
+}
+
+/// Runs an action on a request. When someone changed it meanwhile, says so and offers the latest.
+async function actOnRequest(button, problem, action, done) {
+  let stale = false;
+  await run(button, problem, async () => {
+    try { await action(); } catch (error) { stale = error.status === 409; throw error; }
+  }, done);
+  if (stale && problem.isConnected) problem.append(" ", h("button", { type: "button", className: "link", onclick: () => openRequests() }, "Show the latest"));
+}
+
+const localTime = (date) => {
+  const two = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}T${two(date.getHours())}:${two(date.getMinutes())}`;
+};
+/// An ISO time from a date and time field, or an empty string for none.
+const isoFrom = (value) => value ? new Date(value).toISOString() : "";
+
+const openRequests = () => openPage("requests", "Requests", async () => {
+  const mine = opening;
+  let [requests, shared, people] = await Promise.all([api("GET", "/requests"), api("GET", "/shared"), api("GET", "/requests/people")]);
+  const yours = h("div", {}), received = h("div", {});
+  const take = (changed) => { requests = requests.some(({ id }) => id === changed.id) ? requests.map((item) => item.id === changed.id ? changed : item) : [changed, ...requests]; draw(); };
+
+  const history = (request) => h("details", {}, h("summary", {}, "What happened"),
+    h("ul", { className: "lines" }, request.evidence.map((entry) => h("li", {}, `${requestEvents[entry.kind] ?? entry.kind} by ${entry.by}, ${moment(entry.at)}`, entry.text && [": ", entry.text]))));
+
+  const sharePanel = (request, holder) => {
+    const problem = rowProblem();
+    const to = h("select", { name: "to" }, people.map((person) => h("option", { value: person.id }, person.name)));
+    const boxes = shareFields.map(([id, label]) => h("label", { className: "check" },
+      h("input", { type: "checkbox", name: id, checked: id === "title", disabled: id === "title" || (id === "nextStep" ? !request.nextStep : id === "checkAt" && !request.checkAt) }), label));
+    const handoff = h("label", { className: "check" }, h("input", { type: "checkbox", name: "handoff" }), "Ask them to take it on");
+    const shown = h("div", { className: "plugin-preview", hidden: true });
+    const choice = () => ({ to: to.value, fields: shareFields.map(([id]) => id).filter((id, index) => boxes[index].querySelector("input").checked), handoff: handoff.querySelector("input").checked });
+    const look = h("button", { type: "submit" }, "Preview");
+    const panel = h("form", { className: "share", onsubmit: (event) => {
+      event.preventDefault();
+      actOnRequest(look, problem, async () => {
+        const preview = await api("POST", `/requests/${request.id}/share`, choice());
+        const send = h("button", { type: "button", className: "primary" }, "Share with " + preview.recipientName);
+        send.addEventListener("click", () => actOnRequest(send, problem, async () => {
+          take(await api("POST", `/requests/${request.id}/shares`, { ...choice(), answerBy: preview.answerBy ?? "", fingerprint: preview.fingerprint }));
+        }, `Shared with ${preview.recipientName}.`));
+        shown.replaceChildren(h("h4", { tabIndex: -1 }, `${preview.recipientName} will see exactly this`),
+          h("dl", {}, preview.lines.flatMap((line) => [h("dt", {}, line.label), h("dd", {}, line.field === "checkAt" ? moment(line.value) : line.value)])),
+          h("p", { className: "quiet" }, preview.handoff ? `They’ll be asked to take it on, and have until ${moment(preview.answerBy)} to answer. Until they accept, it stays yours.`
+            : "Nothing is asked of them. Your private note and the history stay with you."),
+          h("div", { className: "row" }, send, h("button", { type: "button", onclick: () => { panel.remove(); holder.focus(); } }, "Cancel")));
+        shown.hidden = false;
+        shown.querySelector("h4").focus();
+      });
+    } }, people.length ? [h("label", {}, "Share with", to), h("fieldset", {}, h("legend", {}, "What they see"), boxes), handoff, problem, h("div", { className: "row" }, look,
+      h("button", { type: "button", onclick: () => { panel.remove(); holder.focus(); } }, "Cancel"))]
+      : h("p", { className: "quiet" }, "There’s no other adult in this home to share with."), shown);
+    return panel;
+  };
+
+  const requestRow = (request) => {
+    const problem = rowProblem();
+    const step = (label, body, done, className) => {
+      const button = h("button", { type: "button", className }, label);
+      button.addEventListener("click", () => actOnRequest(button, problem, async () => take(await api("POST", `/requests/${request.id}/steps`, { version: request.version, ...body })), done));
+      return button;
+    };
+    const withWords = (label, title, stepName, done) => h("button", { type: "button", onclick: (event) => {
+      const words = h("textarea", { name: "text", rows: 3, required: true, maxLength: 500 });
+      ask(title, "Save", async ({ text }) => take(await api("POST", `/requests/${request.id}/steps`, { version: request.version, step: stepName, text })), done,
+        () => (event.target.isConnected ? event.target : main.querySelector("h1")).focus(), h("label", {}, "In a few words", words));
+      words.focus();
+    } }, label);
+    const edit = h("button", { type: "button", onclick: () => {
+      const back = () => (edit.isConnected ? edit : main.querySelector("h1")).focus();
+      const { dialog } = ask("Change this request", "Save", async (values) => take(await api("PATCH", `/requests/${request.id}`, {
+        version: request.version, title: values.title, nextStep: values.nextStep, checkAt: isoFrom(values.checkAt), note: values.note })), "Request changed.", back,
+      field("What needs looking after", { name: "title", maxLength: 200, autocomplete: "off", value: request.title }),
+      h("label", {}, "Next step", h("input", { name: "nextStep", maxLength: 300, autocomplete: "off", value: request.nextStep })),
+      h("label", {}, "Check again", h("input", { name: "checkAt", type: "datetime-local", value: request.checkAt ? localTime(new Date(request.checkAt)) : "" })),
+      h("label", {}, "Private note, only for you", h("textarea", { name: "note", rows: 2, maxLength: 500, value: request.note })));
+      dialog.querySelector("input").focus();
+    } }, "Change");
+    const share = h("button", { type: "button", onclick: () => {
+      const open = row.querySelector("form.share");
+      if (open) { open.remove(); return; }
+      share.after(sharePanel(request, share));
+      row.querySelector("form.share select, form.share button")?.focus();
+    } }, "Share");
+    const closed = request.state === "resolved" || request.state === "cancelled";
+    const actions = closed ? [sureButton("Remove", "Remove it for good?", problem, async () => { requests = await api("DELETE", "/requests/" + request.id); draw(); }, "Request removed.")]
+      : request.state === "awaitingConfirmation"
+        ? [step("It’s fixed", { step: "confirm" }, "Marked as fixed. Reminders stop.", "primary"), withWords("Still broken", "What’s still wrong?", "stillBroken", "It stays open."), edit, share]
+        : [withWords("Say it’s fixed", "What was done?", "fix", "Now check it, then say whether it’s fixed."), edit, share];
+    // Like sureButton, but a tab that shows an old version is offered the latest.
+    if (!closed) actions.push(askTwice("Cancel request", "Cancel it?", (button) => actOnRequest(button, problem,
+      async () => take(await api("POST", `/requests/${request.id}/steps`, { version: request.version, step: "cancel" })), "Request cancelled.")));
+    const shares = request.shares.filter((item) => !item.withdrawn).map((item) => {
+      const wrong = rowProblem();
+      return h("li", {}, h("span", {}, `${item.recipient} sees ${item.lines.map((line) => line.label.toLowerCase()).join(", ")}`,
+        item.handoff ? `, ${item.ranOut ? "didn’t answer in time" : shareAnswers[item.answer]}` : ""), " ",
+        sureButton("Withdraw", "Withdraw it?", wrong, async () => take(await api("DELETE", `/requests/${request.id}/shares/${item.id}`)), `${item.recipient} no longer sees it.`), wrong);
+    });
+    const row = h("section", { className: "section request", "data-row": "request-" + request.id },
+      h("div", { className: "head" }, h("h3", {}, request.title), h("span", { className: "badge" }, requestStates[request.state])),
+      h("p", {}, request.responsible === state.account.name ? "You have the next step." : `${request.responsible} has the next step.`, request.nextStep && [" ", request.nextStep]),
+      request.checkAt && h("p", { className: "quiet" }, "Check again " + moment(request.checkAt)),
+      h("p", { className: "quiet" }, "Done when: " + request.closing),
+      request.note && h("p", { className: "quiet" }, "Only you see this: " + request.note),
+      shares.length > 0 && h("ul", { className: "lines shared-with", "aria-label": "Shared with" }, shares),
+      h("div", { className: "row" }, actions), problem, history(request));
+    return row;
+  };
+
+  const receivedRow = (item) => {
+    const problem = rowProblem();
+    const answer = (accept) => {
+      const button = h("button", { type: "button", className: accept ? "primary" : "" }, accept ? "Take it on" : "Decline");
+      button.addEventListener("click", () => actOnRequest(button, problem, async () => {
+        const changed = await api("POST", `/shared/${item.id}/answer`, { accept });
+        shared = shared.map((other) => other.id === changed.id ? changed : other);
+        draw();
+      }, accept ? `It’s yours now. ${item.from} can still see it.` : `Declined. It stays with ${item.from}.`));
+      return button;
+    };
+    const fixed = h("button", { type: "button", onclick: () => {
+      const words = h("textarea", { name: "text", rows: 3, required: true, maxLength: 500 });
+      ask("What was done?", "Save", async ({ text }) => { await api("POST", `/shared/${item.id}/fix`, { text }); }, `${item.from} will be asked to check it.`,
+        () => (fixed.isConnected ? fixed : main.querySelector("h1")).focus(), h("label", {}, "In a few words", words));
+      words.focus();
+    } }, "Say it’s fixed");
+    const title = item.lines.find((line) => line.field === "title")?.value ?? "";
+    const waiting = item.handoff && item.answer === "waiting" && !item.ranOut;
+    return h("section", { className: "section request", "data-row": "shared-" + item.id },
+      h("div", { className: "head" }, h("h3", {}, title), h("span", { className: "quiet" }, "From " + item.from)),
+      h("dl", {}, item.lines.filter((line) => line.field !== "title").flatMap((line) => [h("dt", {}, line.label), h("dd", {}, line.field === "checkAt" ? moment(line.value) : line.value)])),
+      waiting ? h("p", {}, `${item.from} asks you to take this on. Answer by ${moment(item.answerBy)}.`)
+        : item.handoff && h("p", { className: "quiet" }, item.ranOut ? `The time to answer has passed, so it’s still ${item.from}’s.` : item.answer === "accepted" ? "You took this on." : `You declined, so it stays with ${item.from}.`),
+      h("div", { className: "row" }, waiting && [answer(true), answer(false)], item.answer === "accepted" && fixed), problem);
+  };
+
+  const draw = () => {
+    yours.replaceChildren(...(requests.length ? requests.map(requestRow) : [h("p", { className: "quiet" }, "Nothing yet. Say what needs looking after above.")]));
+    received.replaceChildren(...(shared.length ? shared.map(receivedRow) : [h("p", { className: "quiet" }, "Nothing has been shared with you.")]));
+  };
+
+  // A new request keeps one key until it has arrived, so sending it again after a lost answer makes no second one.
+  const problem = rowProblem();
+  const title = field("What needs looking after", { name: "title", maxLength: 200, autocomplete: "off", placeholder: "Kitchen tap dripping again" });
+  const nextStep = h("label", {}, "Next step", h("input", { name: "nextStep", maxLength: 300, autocomplete: "off" }));
+  const checkAt = h("label", {}, "Check again", h("input", { name: "checkAt", type: "datetime-local" }));
+  const note = h("label", {}, "Private note, only for you", h("textarea", { name: "note", rows: 2, maxLength: 500 }));
+  const add = h("button", { type: "submit" }, "Add request");
+  const form = h("form", { className: "section", onsubmit: (event) => {
+    event.preventDefault();
+    const submission = sessionStorage.getItem(requestDraft) ?? crypto.randomUUID();
+    sessionStorage.setItem(requestDraft, submission);
+    const values = Object.fromEntries(new FormData(form));
+    actOnRequest(add, problem, async () => {
+      take(await api("POST", "/requests", { submission, title: values.title, nextStep: values.nextStep, checkAt: isoFrom(values.checkAt), note: values.note }));
+      sessionStorage.removeItem(requestDraft);
+      form.reset();
+    }, "Request added. It’s private until you share it.");
+  } }, h("h2", {}, "Something to look after"), title, nextStep, checkAt, note, problem, h("div", { className: "row" }, add));
+
+  draw();
+  refreshPage = async (turn) => {
+    const busy = () => mine !== turn || turn !== opening || main.querySelector("[data-asking], :disabled, form.share, dialog[open]");
+    if (busy()) return;
+    const before = [requests, shared], next = await Promise.all([api("GET", "/requests"), api("GET", "/shared")]).catch((error) => {
+      // Turned off meanwhile: nothing of it stays in view.
+      if (error.status === 404 && turn === opening) { openChat(null); tell("Requests are off in this home now."); }
+      return null;
+    });
+    if (next && !busy() && before[0] === requests && before[1] === shared && JSON.stringify(next) !== JSON.stringify(before)) { [requests, shared] = next; draw(); }
+  };
+  return [h("p", { className: "quiet" }, "Home keeps each request until you say it’s done. Only you see yours, unless you share part of one."),
+    form, h("h2", {}, "Yours"), yours, h("h2", {}, "Shared with you"), received];
+});
+
 // Providers
 
 const presets = [
@@ -3833,6 +4033,11 @@ const features = [
     before: "These are sent while nobody is watching, and the provider may charge for them. Each question has a monthly limit, and nothing is sent until its person approves it.",
     after: "Turning this off sends no more of them. An answer that is already on its way still arrives. The questions and their results are kept.",
     ask: "Send no more questions?" },
+  { id: "requests", title: "Requests",
+    about: "Adults can ask Home to look after something, like a dripping tap, until they say it’s done. Each request is private to the person who made it, who can share chosen parts of it with another adult.",
+    before: "Home doesn’t act on requests by itself yet. It keeps them, and who has the next step.",
+    after: "Turning this off hides everyone’s requests. They are kept, and come back when it’s on again.",
+    ask: "Hide all requests?" },
 ];
 
 const openFeatures = () => openPage("features", "Features", async () => {
@@ -3840,7 +4045,7 @@ const openFeatures = () => openPage("features", "Features", async () => {
   let on = await api("GET", "/features");
   const part = ({ id, title, about, before, after, ask }) => {
     const problem = rowProblem();
-    const set = (value) => async () => { on = await api("PUT", "/admin/features", { [id]: value }); draw(); lookAfterChildren(); };
+    const set = (value) => async () => { on = await api("PUT", "/admin/features", { [id]: value }); draw(); lookAfterChildren(); offerRequests(); };
     return h("section", { className: "section", "data-row": id },
       h("div", { className: "head" }, h("h2", {}, title), h("span", { className: "quiet" }, on[id] ? "On" : "Off")),
       h("p", {}, about), h("p", { className: "quiet" }, on[id] ? after : before), problem,
