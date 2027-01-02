@@ -27,6 +27,38 @@ localGPT Home is the one app developed from here on ([ADR 014](decisions.md)). I
 | 7 · Move from localGPT.app | An optional, explicit move of chats, files, facts, digests, schedules and settings. | Counts and contents match on a synthetic copy and the original is unchanged. Each moved schedule is active in only one app, also after an interrupted move. |
 | 8 · Agents and tools | Agents, configurable tools, skills and Bedrock, using C, F and G2 below. | Each tool acts only with the person's current permissions and limits. |
 
+### Household assistant
+
+The [household assistant design](household-assistant.md) gives Home a way to follow through for the family. Prove one repair request in Stage, then introduce individual briefings, recurring duties and limited specialist work. Use the existing people, projects, parent controls, voice, task and connector work. The first demonstration needs no live provider or external account. Keep all current release checks.
+
+**Sequence.** Start when the owner opens the milestone. The GitHub issues record ownership and queue status. Read the actual `ask-your-files` branch and check active pull requests before taking a ticket. Use one writer for each shared file and a different reviewer for verification.
+
+- **I · One repair in Stage.** After the private request and handoff are agreed, the browser, local follow-up and scripted specialist can proceed separately. Rejoin them for a private voice check-in and independent review.
+- **J · Preferences and routines.** Show two adults receiving different briefings. Prove an unaccepted pickup stays visibly unassigned and reaches the right person.
+- **K · Limited delegation.** Use approved evidence to prepare a private warranty draft in the synthetic environment. Stop before any external action.
+
+| Issue | Lead | Outcome | After |
+|---|---|---|---|
+| [I01 · #175](https://github.com/rVerma638/localGPT/issues/175) | Codex | Keep one repair request open until the reporter confirms the fix | First |
+| [I02 · #176](https://github.com/rVerma638/localGPT/issues/176) | Claude | Share a chosen update with the owner and accept a handoff | I01 |
+| [I03 · #177](https://github.com/rVerma638/localGPT/issues/177) | Claude | Let adults report a problem and owners see the decisions they owe | I02 |
+| [I04 · #178](https://github.com/rVerma638/localGPT/issues/178) | Codex | Follow up once when a household request is due | I02 |
+| [I05 · #179](https://github.com/rVerma638/localGPT/issues/179) | Claude | Try a local warranty specialist while Home stays available | I02 |
+| [I06 · #180](https://github.com/rVerma638/localGPT/issues/180) | Claude | Resume a repair by voice and continue privately when needed | I03, I04, I05 |
+| [I07 · #181](https://github.com/rVerma638/localGPT/issues/181) | Codex | Independently verify the household repair in Home Stage | I06 |
+| [J01 · #182](https://github.com/rVerma638/localGPT/issues/182) | Claude | Let each adult choose how and when Home gives a briefing | I07 |
+| [J02 · #183](https://github.com/rVerma638/localGPT/issues/183) | Codex | Let the owner set a recurring duty and an escalation rule | I07 |
+| [J03 · #184](https://github.com/rVerma638/localGPT/issues/184) | Claude | Give each person a private briefing and the owner a short decision list | J01, J02 |
+| [J04 · #185](https://github.com/rVerma638/localGPT/issues/185) | Claude | Suggest a personal routine only after an adult opts in | J03 |
+| [K01 · #186](https://github.com/rVerma638/localGPT/issues/186) | Codex | Use approved evidence for one bounded specialist assessment | I07, J03 and applicable connector checks below |
+| [K02 · #187](https://github.com/rVerma638/localGPT/issues/187) | Claude | Prepare a warranty draft for the responsible adult to review | K01 |
+
+**Existing work to reuse**
+
+- Project and account isolation [#37](https://github.com/rVerma638/localGPT/issues/37), task recovery [#53](https://github.com/rVerma638/localGPT/issues/53), voice privacy [#147](https://github.com/rVerma638/localGPT/issues/147), Stage onboarding [#148](https://github.com/rVerma638/localGPT/issues/148) and phone access [#171](https://github.com/rVerma638/localGPT/issues/171) retain their own checks. I07 verifies the combined repair scenario.
+- Personal connections and adapters [#150](https://github.com/rVerma638/localGPT/issues/150)–[#154](https://github.com/rVerma638/localGPT/issues/154) stay with their existing owners. K01 depends on the applicable isolation [#155](https://github.com/rVerma638/localGPT/issues/155), single-question tool [#167](https://github.com/rVerma638/localGPT/issues/167) and approval [#168](https://github.com/rVerma638/localGPT/issues/168) controls. Live connectivity [#169](https://github.com/rVerma638/localGPT/issues/169) and plugin design [#170](https://github.com/rVerma638/localGPT/issues/170) remain separate.
+- Self-hosted inference [#172](https://github.com/rVerma638/localGPT/issues/172) is separate from [future training](household-assistant.md#far-future--learning-through-model-weights). Model adaptation has no implementation ticket or hardware commitment.
+
 ### Children and parental controls
 
 Home will support children under 13, so step 4 is firm. No child uses the app before it is done and reviewed. The controls, and who decided what, are in [children.md](children.md). Parents can change every one of them.
