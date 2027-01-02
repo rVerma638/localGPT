@@ -2429,6 +2429,7 @@ function filePicker(turn, project, saved, problem) {
 /// Puts saved text into the message box to look over. Nothing is sent, and what was already written stays.
 function templatePicker(turn, input, changed) {
   const panel = h("div", { className: "picker", hidden: true });
+  let fromPlugins = [];
   const problem = rowProblem();
   const button = h("button", { type: "button", className: "plain", "aria-expanded": "false", onclick: async () => {
     if (!panel.hidden) { close(); return; }
@@ -2436,7 +2437,9 @@ function templatePicker(turn, input, changed) {
     button.setAttribute("aria-expanded", "true");
     panel.replaceChildren(h("p", { className: "quiet", role: "status" }, "Opening your templates…"));
     try {
-      const templates = await api("GET", "/templates");
+      // Plugins' templates are kept on the Mac, where an admin turns them on.
+      const [templates, shared] = await Promise.all([api("GET", "/templates"), onMac && !isChild() ? api("GET", "/plugins/templates").catch(() => []) : []]);
+      fromPlugins = shared;
       if (turn === opening) draw(templates);
     } catch (error) { panel.replaceChildren(h("p", { className: "bad", role: "alert" }, error.message)); }
   } }, "Templates");
@@ -2472,6 +2475,9 @@ function templatePicker(turn, input, changed) {
       h("button", { type: "button", className: "plain use", onclick: () => insert(template) }, h("span", {}, template.name), h("small", {}, template.text.slice(0, 120))),
       h("button", { type: "button", className: "plain", "aria-label": "Edit " + template.name, onclick: () => edit(template) }, "Edit"))))
       : h("p", { className: "quiet" }, "No templates yet. Save text you use often, and add it to a message with one press."),
+    // replaceChildren takes nodes only, so the plugins' part is a node of its own, empty when there are none.
+    h("div", {}, fromPlugins.length > 0 && [h("h3", {}, "From plugins"), h("ul", { className: "models templates" }, fromPlugins.map((template) => h("li", {},
+      h("button", { type: "button", className: "plain use", onclick: () => insert(template) }, h("span", {}, template.name), h("small", {}, template.plugin + " · " + template.text.slice(0, 100))))))]),
     problem, h("div", { className: "row" }, h("p", { className: "quiet" }, "Only you see yours."), h("button", { type: "button", onclick: () => edit() }, "New template")));
   };
   return { panel, button, close };
@@ -3488,7 +3494,8 @@ const presets = [
 ];
 
 const openAdmin = () => openPage("admin", "Providers and models", async () => {
-  let [providers, instructions] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions")]);
+  // Plugins are changed only on the Mac, like the features that they resemble.
+  let [providers, instructions, plugins] = await Promise.all([api("GET", "/admin/providers"), api("GET", "/admin/instructions"), onMac ? api("GET", "/admin/plugins") : null]);
   const refreshModels = async () => takeModels(await api("GET", "/models"));
   const sections = h("div", {});
   const draw = () => sections.replaceChildren(...providers.map((provider) => providerSection(provider, async (changed) => {
@@ -3500,7 +3507,7 @@ const openAdmin = () => openPage("admin", "Providers and models", async () => {
   return [h("p", { className: "quiet" }, "Keys are encrypted on this Mac and never shown again. Only the models you turn on appear in chat."),
     sections,
     addSection(async (provider) => { providers.push(provider); await refreshModels(); draw(); }, !providers.length),
-    instructionsSection(instructions)];
+    instructionsSection(instructions), plugins && pluginsSection(plugins)];
 });
 
 /// Runs an action with its button disabled, and shows what went wrong beside it. `done` confirms a change that is easy to miss.
@@ -3730,6 +3737,77 @@ function instructionsSection({ text, standard }) {
   h("p", { className: "quiet" }, "Sent to the provider with each message, along with the date and time, and the names of the model and provider, so the AI can say where it runs. Don’t put anything private here."),
   problem, h("div", { className: "row" }, save,
     h("button", { type: "button", onclick: () => { input.value = standard; saved.textContent = "Not saved yet."; } }, "Use the standard text"), saved)));
+}
+
+/// Plugins: a file each, with instructions, templates and services to propose. Each is read in full before it is installed,
+/// and starts off. It holds no code, so it can only ask for what Home allows anyway.
+function pluginsSection(view) {
+  const problem = rowProblem(), list = h("div", {}), preview = h("div", { className: "plugin-preview", hidden: true });
+  let { plugins, addsServices } = view;
+  const take = (next) => { ({ plugins, addsServices } = next); draw(); };
+  const adds = (plugin) => [plugin.instructions && "instructions", plugin.templates.length && count(plugin.templates.length, "template"),
+    plugin.services.length && count(plugin.services.length, "service") + " to propose"].filter(Boolean).join(", ");
+  const whole = (plugin) => h("details", {}, h("summary", {}, "Show the whole file"), h("pre", { className: "details" }, plugin.text));
+  const serviceRow = (plugin, service) => {
+    const wrong = rowProblem();
+    const add = addsServices && h("button", { type: "button", "data-busy": "Asking the service…", onclick: () => run(add, wrong, async () => {
+      take(await api("POST", `/admin/plugins/${plugin.id}/services`, { name: service.name }));
+    }, `${service.name} added. It is off until you turn it on under Connections.`) }, "Add this service");
+    return h("li", {}, h("div", { className: "head" }, h("div", {}, h("strong", {}, service.name),
+      h("small", {}, `${service.kind === "mcp" ? "MCP server" : "Direct service"} at ${service.address}. Tools: ${service.tools.join(", ")}`)), add),
+    !addsServices && h("small", {}, "The owner of this home can add it."), wrong);
+  };
+  const row = (plugin) => {
+    const wrong = rowProblem();
+    const turn = h("button", { type: "button", onclick: () => run(turn, wrong, async () => {
+      take(await api("PUT", "/admin/plugins/" + plugin.id, { on: !plugin.on }));
+    }, plugin.on ? `${plugin.name} is off.` : `${plugin.name} is on. New messages will use it.`) }, plugin.on ? "Turn off" : "Turn on");
+    const remove = sureButton("Remove", "Remove it for good?", wrong, async () => take(await api("DELETE", "/admin/plugins/" + plugin.id)), "Plugin removed.");
+    return h("li", { "data-row": "plugin-" + plugin.id }, h("div", { className: "head" },
+      h("div", {}, h("strong", {}, plugin.name), " ", h("span", { className: "badge" }, plugin.on ? "On" : "Off"), h("small", {}, "Adds " + adds(plugin))),
+      h("div", { className: "row" }, turn, remove)),
+    plugin.about && h("p", {}, plugin.about),
+    plugin.services.length > 0 && h("ul", { className: "models" }, plugin.services.map((service) => serviceRow(plugin, service))),
+    whole(plugin), wrong);
+  };
+  const draw = () => list.replaceChildren(plugins.length ? h("ul", { className: "lines plugins", "aria-label": "Installed plugins" }, plugins.map(row))
+    : h("p", { className: "quiet" }, "No plugins yet."));
+  const input = h("textarea", { rows: 6, name: "plugin", spellcheck: false, oninput: () => { preview.hidden = true; } });
+  const file = h("input", { type: "file", accept: ".md,.txt,text/plain,text/markdown", onchange: async () => {
+    const chosen = file.files[0];
+    if (!chosen) return;
+    input.value = chosen.size > 64 * 1024 ? "" : await chosen.text();
+    preview.hidden = true;
+    problem.hidden = chosen.size <= 64 * 1024;
+    problem.textContent = "This file is too big for a plugin.";
+    file.value = "";
+  } });
+  const readButton = h("button", { type: "submit" }, "Read it");
+  const showPreview = (plugin) => {
+    const install = h("button", { type: "button", className: "primary" }, "Install, turned off");
+    install.addEventListener("click", () => run(install, problem, async () => {
+      take(await api("POST", "/admin/plugins", { text: plugin.text, fingerprint: plugin.fingerprint }));
+      preview.hidden = true;
+      input.value = "";
+    }, `${plugin.name} installed. It does nothing until you turn it on.`));
+    preview.replaceChildren(h("h3", { tabIndex: -1 }, plugin.name), plugin.about && h("p", {}, plugin.about),
+      h("p", {}, "It adds " + adds(plugin) + ". Services are only proposed: adding one is the owner’s choice, and it asks the service again."),
+      plugin.instructions && h("p", { className: "quiet" }, "Its instructions go after this home’s own, which win where they disagree, and never to children."),
+      h("pre", { className: "details" }, plugin.text),
+      h("div", { className: "row" }, install, h("button", { type: "button", onclick: () => { preview.hidden = true; input.focus(); } }, "Cancel")));
+    preview.hidden = false;
+    preview.querySelector("h3").focus();
+    say(`Read ${plugin.name}. Check it, then install it.`);
+  };
+  draw();
+  return h("section", { className: "section" }, h("div", { className: "head" }, h("h2", {}, "Plugins")),
+    h("p", { className: "quiet" }, "A plugin adds instructions, templates or services from a file that you can read. Each starts off. Only install one from someone you trust."),
+    list,
+    h("form", { onsubmit: (event) => {
+      event.preventDefault();
+      run(readButton, problem, async () => showPreview(await api("POST", "/admin/plugins/read", { text: input.value })));
+    } }, h("label", {}, "Paste a plugin file", input), h("label", {}, "Or open one", file), problem, h("div", { className: "row" }, readButton)),
+    preview);
 }
 
 // People
@@ -4645,6 +4723,8 @@ const sentences = {
   featureOn: (name) => `turned on ${featureNames[name]}`, featureOff: (name) => `turned off ${featureNames[name]}`,
   connectionOn: (name) => `turned on the connection “${name}”`, connectionOff: (name) => `turned off the connection “${name}”`,
   connectionAdded: (name) => `added the connection “${name}”`, connectionRemoved: (name) => `removed the connection “${name}”`,
+  pluginInstalled: (name) => `installed the plugin “${name}”`, pluginOn: (name) => `turned on the plugin “${name}”`,
+  pluginOff: (name) => `turned off the plugin “${name}”`, pluginRemoved: (name) => `removed the plugin “${name}”`,
   devicesOn: (network) => `let other devices in through ${network}`, devicesOff: () => "turned off access from other devices",
   deviceAdded: (device) => `added the device “${device}”`, deviceRemoved: (device) => `removed the device “${device}”`,
   modelTested: (model, provider) => `tested ${friendly(model)} from ${provider}`,

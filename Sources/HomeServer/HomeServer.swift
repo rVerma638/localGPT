@@ -161,6 +161,7 @@ public final class HomeServer: Sendable {
         addChats(to: router)
         addChatActions(to: router)
         addTemplates(to: router)
+        addPlugins(to: router)
         addNotices(to: router)
         addKnowledge(to: router)
         addPhotos(to: router)
@@ -678,7 +679,7 @@ public final class HomeServer: Sendable {
                 }
             }
             let instructions = ChatInstructions.forSend(text: ([ChatInstructions.joined(
-                home: try self.store.instructions(),
+                home: try self.store.homeInstructions(for: account.role),
                 project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone, setting: ProviderClient(provider: chosen).setting(of: choice))
             do {
                 let chat = try await self.replies.start(

@@ -35,6 +35,8 @@ class FakeProvider {
   photos = [];
   /// Children's questions, as Home had them sorted before an answer.
   checks = [];
+  /// The instructions that came with each question, in the same order as `requests`.
+  instructions = [];
   #held = [];
 
   static markdown = [
@@ -67,6 +69,7 @@ class FakeProvider {
     if (question.includes("[blind]")) { response.writeHead(400); return response.end("{}"); }
     const sorts = messages[0].content.startsWith("You sort what a child wrote");
     (sorts ? this.checks : this.requests).push(question);
+    if (!sorts) this.instructions.push(messages.filter(({ role }) => role === "system" || role === "developer").map(({ content }) => typeof content === "string" ? content : JSON.stringify(content)).join("\n"));
     const send = (value) => response.write("data: " + JSON.stringify(value) + "\n\n");
     const say = (content) => send({ choices: [{ delta: { content } }] });
     response.writeHead(200, { "Content-Type": "text/event-stream" });
