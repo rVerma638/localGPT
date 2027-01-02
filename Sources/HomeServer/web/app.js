@@ -2475,8 +2475,9 @@ function templatePicker(turn, input, changed) {
       h("button", { type: "button", className: "plain use", onclick: () => insert(template) }, h("span", {}, template.name), h("small", {}, template.text.slice(0, 120))),
       h("button", { type: "button", className: "plain", "aria-label": "Edit " + template.name, onclick: () => edit(template) }, "Edit"))))
       : h("p", { className: "quiet" }, "No templates yet. Save text you use often, and add it to a message with one press."),
-    fromPlugins.length ? [h("h3", {}, "From plugins"), h("ul", { className: "models templates" }, fromPlugins.map((template) => h("li", {},
-      h("button", { type: "button", className: "plain use", onclick: () => insert(template) }, h("span", {}, template.name), h("small", {}, template.plugin + " · " + template.text.slice(0, 100))))))] : null,
+    // replaceChildren takes nodes only, so the plugins' part is a node of its own, empty when there are none.
+    h("div", {}, fromPlugins.length > 0 && [h("h3", {}, "From plugins"), h("ul", { className: "models templates" }, fromPlugins.map((template) => h("li", {},
+      h("button", { type: "button", className: "plain use", onclick: () => insert(template) }, h("span", {}, template.name), h("small", {}, template.plugin + " · " + template.text.slice(0, 100))))))]),
     problem, h("div", { className: "row" }, h("p", { className: "quiet" }, "Only you see yours."), h("button", { type: "button", onclick: () => edit() }, "New template")));
   };
   return { panel, button, close };

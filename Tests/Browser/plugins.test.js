@@ -27,6 +27,14 @@ const section = (person) => person.page.getByRole("main").locator("section").fil
 const installed = (person, name) => section(person).locator("[data-row^=plugin-]").filter({ hasText: name });
 const templates = async (person) => { await person.openAdd(); await person.button("Templates").click(); await person.button("New template").waitFor(); };
 
+/// The owner is already on Providers and models after setting up, and pressing it again draws the page anew, so the
+/// page is opened from elsewhere and the tests wait for it.
+async function openPlugins(person) {
+  await person.goTo("New chat");
+  await person.goTo("Providers and models");
+  await section(person).getByLabel("Paste a plugin file").waitFor();
+}
+
 async function read(person, text) {
   await section(person).getByLabel("Paste a plugin file").fill(text);
   await person.button("Read it", section(person)).click();
@@ -40,7 +48,7 @@ async function ask(person, text) {
 
 workflow("An admin reads the whole plugin, installs it off, and only turning it on changes a chat", async (home) => {
   const owner = await home.furnish();
-  await owner.goTo("Providers and models");
+  await openPlugins(owner);
   await section(owner).getByText("No plugins yet.").waitFor();
   await read(owner, GARDEN);
   // The whole file, as text, before anything is saved.
@@ -82,7 +90,7 @@ workflow("An admin reads the whole plugin, installs it off, and only turning it 
 
 workflow("A mistake in the file says where, and installs nothing", async (home) => {
   const owner = await home.furnish();
-  await owner.goTo("Providers and models");
+  await openPlugins(owner);
   await read(owner, "# Broken\n## Instructions\nHi\n## Secrets\nkey");
   await section(owner).getByText(/^Line 4:/).waitFor();
   assert.equal(await section(owner).locator(".plugin-preview").isVisible(), false);
@@ -104,11 +112,11 @@ workflow("Adding a proposed service is the owner’s, asks the service, and fail
   const { body: { link } } = await owner.api("POST", "/admin/people", { name: "Alex", role: "admin" });
   await alex.join(`${home.server.origin}/#join=${link}`);
   const kim = await home.member(owner);
-  await owner.goTo("Providers and models");
+  await openPlugins(owner);
   await read(owner, GARDEN);
   await owner.button("Install, turned off", section(owner)).click();
   const row = installed(owner, "Garden helper");
-  await row.getByText("Garden notes").waitFor();
+  await row.getByText("Garden notes", { exact: true }).waitFor();
   await owner.button("Add this service", row).click();
   await row.locator(".bad").filter({ hasText: /./ }).first().waitFor();
   assert.equal((await owner.api("GET", "/admin/connections")).body.connections.length, 0, "nothing was added");
@@ -130,7 +138,7 @@ workflow("Adding a proposed service is the owner’s, asks the service, and fail
 
 workflow("The plugins section fits a 320-pixel screen", async (home) => {
   const owner = await home.furnish();
-  await owner.goTo("Providers and models");
+  await openPlugins(owner);
   await read(owner, GARDEN);
   await owner.button("Install, turned off", section(owner)).click();
   await installed(owner, "Garden helper").waitFor();
