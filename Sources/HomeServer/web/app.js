@@ -3591,7 +3591,9 @@ const openRequests = () => openPage("requests", "Requests", async () => {
       : request.state === "awaitingConfirmation"
         ? [step("It’s fixed", { step: "confirm" }, "Marked as fixed. Reminders stop.", "primary"), withWords("Still broken", "What’s still wrong?", "stillBroken", "It stays open."), edit, share]
         : [withWords("Say it’s fixed", "What was done?", "fix", "Now check it, then say whether it’s fixed."), edit, share];
-    if (!closed) actions.push(sureButton("Cancel request", "Cancel it?", problem, async () => take(await api("POST", `/requests/${request.id}/steps`, { version: request.version, step: "cancel" })), "Request cancelled."));
+    // Like sureButton, but a tab that shows an old version is offered the latest.
+    if (!closed) actions.push(askTwice("Cancel request", "Cancel it?", (button) => actOnRequest(button, problem,
+      async () => take(await api("POST", `/requests/${request.id}/steps`, { version: request.version, step: "cancel" })), "Request cancelled.")));
     const shares = request.shares.filter((item) => !item.withdrawn).map((item) => {
       const wrong = rowProblem();
       return h("li", {}, h("span", {}, `${item.recipient} sees ${item.lines.map((line) => line.label.toLowerCase()).join(", ")}`,

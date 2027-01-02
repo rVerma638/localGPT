@@ -23,7 +23,11 @@ async function report(person, title = TAP, note = NOTE) {
 
 workflow("Kim reports a drip, shares it with Sam, Sam takes it on, and only Kim says it is fixed", async (home) => {
   const owner = await home.furnish();
-  const kim = await home.member(owner), alex = await home.member(owner, "Alex");
+  const kim = await home.member(owner);
+  // Invited by address, because inviting twice from People draws that page again under the second invitation.
+  const alex = await home.person("Alex");
+  const { body: { link } } = await owner.api("POST", "/admin/people", { name: "Alex", role: "member" });
+  await alex.join(`${home.server.origin}/#join=${link}`);
   assert.equal(await kim.button("Requests").isVisible(), false, "off at first");
   await turnOnRequests(owner);
   await kim.lookAgain();
