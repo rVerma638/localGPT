@@ -35,6 +35,9 @@ class FakeProvider {
   photos = [];
   /// Children's questions, as Home had them sorted before an answer.
   checks = [];
+  /// The names of the tools offered with each request, and the answers of tools that came back.
+  offered = [];
+  toolAnswers = [];
   #held = [];
 
   static markdown = [
@@ -61,7 +64,7 @@ class FakeProvider {
     if (request.url === "/v1/models") {
       return response.end(JSON.stringify({ data: ["family-large", "family-small", "text-embedding-1"].map((id) => ({ id })) }));
     }
-    const { messages } = JSON.parse(body), content = messages.at(-1).content;
+    const { messages, tools = [] } = JSON.parse(body), content = messages.at(-1).content;
     const question = typeof content === "string" ? content : content.find(({ type }) => type === "text").text;
     this.photos.push(messages.flatMap((message) => Array.isArray(message.content) ? message.content : []).filter(({ type }) => type === "image_url").map(({ image_url: { url } }) => url));
     if (question.includes("[blind]")) { response.writeHead(400); return response.end("{}"); }
@@ -70,6 +73,27 @@ class FakeProvider {
     const send = (value) => response.write("data: " + JSON.stringify(value) + "\n\n");
     const say = (content) => send({ choices: [{ delta: { content } }] });
     response.writeHead(200, { "Content-Type": "text/event-stream" });
+    const end = () => {
+      send({ choices: [], usage: { prompt_tokens: 11, completion_tokens: 7 } });
+      response.end("data: [DONE]\n\n");
+    };
+    // "[tool:name {details}]" in the person's question asks once for the tool whose name holds that word. Once a tool has
+    // answered, the stand-in repeats the start of that answer.
+    if (!sorts) this.offered.push(tools.map((tool) => tool.function?.name));
+    const answers = messages.filter(({ role }) => role === "tool"), asking = [...messages].reverse().find(({ role }) => role === "user");
+    const wanted = typeof asking?.content === "string" ? asking.content.match(/\[tool:([\w.-]+)(?: (\{.*?\}))?\]/) : null;
+    if (wanted && tools.length && !answers.length) {
+      const tool = tools.find(({ function: { name } }) => name.includes(wanted[1].replace(/[^A-Za-z0-9]/g, "_"))) ?? tools[0];
+      send({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: tool.function.name, arguments: wanted[2] ?? "{}" } }] } }] });
+      send({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      return end();
+    }
+    if (answers.length) {
+      this.toolAnswers.push(...answers.map(({ content }) => String(content)));
+      say("The tool said: " + String(answers.at(-1).content).slice(0, 120));
+      send({ choices: [{ delta: {}, finish_reason: "stop" }] });
+      return end();
+    }
     if (sorts) {
       // "[drugs]" or "[danger]" in a child's question says what it is about.
       const last = JSON.parse(question).at(-1).text;

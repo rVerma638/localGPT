@@ -189,7 +189,7 @@ final class DeviceAccessTests: HomeTestCase {
             "PUT /api/admin/children/guide", "GET /api/admin/children/guide", "GET /api/admin/people/:id/chats",
             "GET /api/admin/people/:id/chats/:chat", "GET /api/admin/people/:id/questions", "PUT /api/admin/people/:id/questions/:question",
             "GET /api/notices", "POST /api/notices/opened", "PUT /api/folders",
-            "GET /api/connections", "POST /api/connections/:id/link", "DELETE /api/connections/:id/link", "GET /api/connections/:id/tools/:tool",
+            "GET /api/connections", "POST /api/connections/:id/link", "DELETE /api/connections/:id/link", "GET /api/connections/:id/tools/:tool", "POST /api/chats/:id/tools/:question",
             "PUT /api/admin/connections/:id", "GET /api/admin/connections", "POST /api/admin/connections", "POST /api/admin/connections/check", "DELETE /api/admin/connections/:id",
             "GET /api/templates", "POST /api/templates", "PUT /api/templates/:id", "DELETE /api/templates/:id",
             "GET /api/memory", "PUT /api/memory", "PUT /api/memory/facts/:id",

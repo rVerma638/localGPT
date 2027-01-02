@@ -344,6 +344,13 @@ dialog.large > img { display: block; max-width: 100%; margin: 14px auto 0; }
 .adds { padding-top: 4px; }
 .compose .adds .row { justify-content: start; }
 .adds button { font-size: 14px; border-color: var(--line); }
+.uses { gap: 6px; padding: 0 8px 6px; }
+.uses .chip { font-size: 14px; min-height: 36px; border: 1px solid var(--line); border-radius: 18px; padding: 4px 12px; }
+.tools-in-reply { margin: 6px 0 14px; }
+.uses-list { margin: 0 0 8px; padding-left: 20px; font-size: 14px; color: var(--quiet); overflow-wrap: anywhere; }
+.asking h3 { margin: 0 0 8px; font-size: 16px; }
+.asking p { overflow-wrap: anywhere; }
+.asking .details { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 13px; }
 .compose .going .bad { margin: 0; }
 .add { padding: 0; min-width: 44px; font-size: 24px; line-height: 1; }
 .going p, .going .results { margin: 0; overflow-wrap: anywhere; }

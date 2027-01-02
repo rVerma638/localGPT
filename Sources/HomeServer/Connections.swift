@@ -18,6 +18,14 @@ final class Connections: @unchecked Sendable {
         let accountLabel: String?
         let scopes: [String]
         let online: Bool
+        /// What a model may use in this person's chats. Missing when there is nothing.
+        var chatTools: [Tool]?
+
+        struct Tool: Encodable, Equatable {
+            let name: String
+            let about: String
+            let asks: Bool
+        }
 
         /// Writes a missing label as null, as the contract says.
         func encode(to encoder: Encoder) throws {
@@ -29,9 +37,10 @@ final class Connections: @unchecked Sendable {
             try box.encode(accountLabel, forKey: .accountLabel)
             try box.encode(scopes, forKey: .scopes)
             try box.encode(online, forKey: .online)
+            try box.encodeIfPresent(chatTools, forKey: .chatTools)
         }
 
-        private enum CodingKeys: String, CodingKey { case id, name, enabled, linked, accountLabel, scopes, online }
+        private enum CodingKeys: String, CodingKey { case id, name, enabled, linked, accountLabel, scopes, online, chatTools }
     }
 
     struct Reading: Encodable, Equatable {
@@ -52,6 +61,8 @@ final class Connections: @unchecked Sendable {
     private struct Saved: Codable {
         let entries: [ConnectorEntry]
         let read: Int
+
+        func isFresh(_ now: Date) -> Bool { TimeInterval(read) > now.timeIntervalSince1970 - Connections.keeping }
     }
 
     /// A service that the owner added. Nothing in it can be changed later, because people agreed to what it says.
@@ -61,6 +72,8 @@ final class Connections: @unchecked Sendable {
         let kind: String
         let address: URL
         let tools: [String]
+        /// What a model may use in chats.
+        var chatTools: [ChatTool] = []
     }
 
     static let unknown = HomeError.missing("This connection isn’t part of this home.")
@@ -85,7 +98,7 @@ final class Connections: @unchecked Sendable {
     /// Services that couldn't be reached the last time someone used them.
     private var unreachable: Set<String> = []
     /// Reads under way, by the reference of their link.
-    private var running: [String: [UUID: Task<[ConnectorEntry], any Error>]] = [:]
+    private var running: [String: [UUID: @Sendable () -> Void]] = [:]
 
     init(folder: URL, key: SymmetricKey, secrets: (any ConnectionSecrets)?, connectors: [Connector], kinds: ConnectorKinds = .standard,
          destinations: ConnectorDestinations = .none, signIn: any ConnectorSignIn = ExampleSignIn()) throws {
@@ -93,7 +106,7 @@ final class Connections: @unchecked Sendable {
         db = try HomeStore.open(folder.appendingPathComponent(Self.file), key: key, purpose: "connections")
         try db.locked {
             let version = try db.rows("PRAGMA user_version", read: { $0.int(0) }).first ?? 0
-            guard version <= 2 else { throw LibraryError.newer }
+            guard version <= 3 else { throw LibraryError.newer }
             if version == 0 { try db.transaction {
                 // A link is saved before its token, so a token that a crash left behind can always be found.
                 try db.execute("""
@@ -114,6 +127,12 @@ final class Connections: @unchecked Sendable {
                     address TEXT NOT NULL, tools TEXT NOT NULL);
                 UPDATE link SET content = '', read = 0;
                 PRAGMA user_version = 2;
+                """)
+            } }
+            if version < 3 { try db.transaction {
+                try db.execute("""
+                CREATE TABLE chat_tools(definition TEXT PRIMARY KEY NOT NULL, tools TEXT NOT NULL);
+                PRAGMA user_version = 3;
                 """)
             } }
         }
@@ -138,7 +157,7 @@ final class Connections: @unchecked Sendable {
     // MARK: Connectors
 
     private func all() throws -> [Connector] {
-        connectors + (try definitions().map { Connector(id: $0.id, name: $0.name, scopes: $0.tools, adapter: try adapter($0.kind, $0.address), signIn: signIn) })
+        connectors + (try definitions().map { Connector(id: $0.id, name: $0.name, scopes: $0.tools, adapter: try adapter($0.kind, $0.address), signIn: signIn, chatTools: $0.chatTools) })
     }
 
     private func connector(_ id: String) throws -> Connector {
@@ -177,7 +196,8 @@ final class Connections: @unchecked Sendable {
             views.append(try db.locked {
                 let link = try link(connector.id, of: person)
                 return View(id: connector.id, name: connector.name, enabled: try isOn(connector.id), linked: link != nil,
-                            accountLabel: link?.label, scopes: connector.scopes, online: online)
+                            accountLabel: link?.label, scopes: connector.scopes + connector.chatTools.map(\.name).filter { !connector.scopes.contains($0) }, online: online,
+                            chatTools: connector.chatTools.isEmpty ? nil : connector.chatTools.map { View.Tool(name: $0.name, about: $0.about, asks: $0.asks) })
             })
         }
         return views
@@ -208,9 +228,10 @@ final class Connections: @unchecked Sendable {
 
     func definitions() throws -> [Definition] {
         try db.locked {
-            try db.rows("SELECT id, name, kind, address, tools FROM definition ORDER BY position") {
-                guard let address = URL(string: $0.text(3)), let tools = try? JSONDecoder().decode([String].self, from: $0.data(4)) else { throw HomeError.storage }
-                return Definition(id: $0.text(0), name: $0.text(1), kind: $0.text(2), address: address, tools: tools)
+            try db.rows("SELECT id, name, kind, address, d.tools, coalesce(c.tools, '[]') FROM definition d LEFT JOIN chat_tools c ON c.definition = d.id ORDER BY position") {
+                guard let address = URL(string: $0.text(3)), let tools = try? JSONDecoder().decode([String].self, from: $0.data(4)),
+                      let chat = try? JSONDecoder().decode([ChatTool].self, from: Data($0.text(5).utf8)) else { throw HomeError.storage }
+                return Definition(id: $0.text(0), name: $0.text(1), kind: $0.text(2), address: address, tools: tools, chatTools: chat)
             }
         }
     }
@@ -241,15 +262,20 @@ final class Connections: @unchecked Sendable {
         let names = Dictionary(grouping: found, by: \.name)
         return found.prefix(100).compactMap { tool in
             guard OutsideText.isToolName(tool.name) else { return nil }
-            return ConnectorTool(name: tool.name, about: OutsideText.clean(tool.about, limit: 300), canAdd: tool.canAdd && names[tool.name]?.count == 1)
+            return ConnectorTool(name: tool.name, about: OutsideText.clean(tool.about, limit: 300), canAdd: tool.canAdd && names[tool.name]?.count == 1, chat: names[tool.name]?.count == 1 ? tool.chat : nil)
         }
     }
 
     /// Adds a service with the tools the owner chose, and no others. It starts off. `confirm` is asked once the service has answered.
-    func add(name: String, kind: String, address: String, tools chosen: [String], confirm: () throws -> Void) async throws {
-        let url = try checked(kind, address), offered = Set(try await tools(kind, address).filter(\.canAdd).map(\.name))
+    /// `chat` are the tools that models may use, exactly as the owner was shown them.
+    func add(name: String, kind: String, address: String, tools chosen: [String], chat allowed: [ChatTool] = [], confirm: () throws -> Void) async throws {
+        let url = try checked(kind, address), found = try await tools(kind, address), offered = Set(found.filter(\.canAdd).map(\.name))
         let chosen = Array(Set(chosen)).sorted()
-        guard !chosen.isEmpty else { throw HomeError.invalid("Choose at least one thing that this service may be asked for.") }
+        let chat = found.compactMap(\.chat).filter(allowed.contains)
+        guard allowed.count <= ToolDesk.tools, chat.count == allowed.count else {
+            throw HomeError.invalid("A tool for chats isn’t offered, or changed since you looked. Check the service again.")
+        }
+        guard !chosen.isEmpty || !chat.isEmpty else { throw HomeError.invalid("Choose at least one thing that this service may be asked for.") }
         guard offered.isSuperset(of: chosen) else { throw HomeError.invalid("Home only allows what the service offers for reading. Check the service again.") }
         try confirm()
         let tools = String(decoding: try JSONEncoder().encode(chosen), as: UTF8.self)
@@ -259,8 +285,10 @@ final class Connections: @unchecked Sendable {
                     throw HomeError.busy("This home has \(Self.definitionLimit) added services already. Remove one first.")
                 }
                 // The random part is never used again, so an old link can't come to mean another service.
+                let id = "added-" + UUID().uuidString.lowercased()
                 try db.execute("INSERT INTO definition VALUES (?, (SELECT coalesce(max(position), 0) + 1 FROM definition), ?, ?, ?, ?)",
-                               [.text("added-" + UUID().uuidString.lowercased()), .text(name), .text(kind), .text(url.absoluteString), .text(tools)])
+                               [.text(id), .text(name), .text(kind), .text(url.absoluteString), .text(tools)])
+                if !chat.isEmpty { try db.execute("INSERT INTO chat_tools VALUES (?, ?)", [.text(id), .text(String(decoding: try JSONEncoder().encode(chat), as: UTF8.self))]) }
             }
         }
     }
@@ -272,6 +300,7 @@ final class Connections: @unchecked Sendable {
         }
         _ = try end("connector = ?", [.text(id)]) {
             try db.execute("DELETE FROM definition WHERE id = ?", [.text(id)])
+            try db.execute("DELETE FROM chat_tools WHERE definition = ?", [.text(id)])
             try db.execute("DELETE FROM connector WHERE id = ?", [.text(id)])
         }
         return found.name
@@ -350,10 +379,24 @@ final class Connections: @unchecked Sendable {
     }
 
     /// Removes the token, then the last trace of its link. If the token can't be removed now, the next start tries again.
+    /// The service is told afterwards, and nobody waits for that.
     private func discard(_ reference: String) {
+        let token = try? secrets?.read(reference), id = try? db.locked { try db.rows("SELECT connector FROM link WHERE reference = ?", [.text(reference)]) { $0.text(0) }.first }
         try? db.locked { try db.execute("UPDATE link SET state = 'ended', content = '', label = '' WHERE reference = ?", [.text(reference)]) }
         guard let secrets, (try? secrets.remove(reference)) != nil else { return }
         try? db.locked { try db.execute("DELETE FROM link WHERE reference = ?", [.text(reference)]) }
+        guard let token, let id else { return }
+        let signIn = connectors.first { $0.id == id }?.signIn ?? signIn
+        Task {
+            // If Home can't tell which accounts are still in use, it says nothing, so no other link breaks.
+            guard let others = try? self.tokens(of: id) else { return }
+            await signIn.forget(token, others: others)
+        }
+    }
+
+    private func tokens(of id: String) throws -> [Data] {
+        try db.locked { try db.rows("SELECT reference FROM link WHERE connector = ? AND state = 'linked'", [.text(id)]) { $0.text(0) } }
+            .compactMap { try secrets?.read($0) }
     }
 
     private static func explained(_ error: any Error) -> any Error {
@@ -369,7 +412,7 @@ final class Connections: @unchecked Sendable {
     // MARK: Reading
 
     private func cancel(_ reference: String) {
-        for task in lock.withLock({ running.removeValue(forKey: reference) ?? [:] }).values { task.cancel() }
+        for stop in lock.withLock({ running.removeValue(forKey: reference) ?? [:] }).values { stop() }
     }
 
     /// The person's link, if it may be used now.
@@ -381,38 +424,93 @@ final class Connections: @unchecked Sendable {
         }
     }
 
+    /// How long something that was read may be kept for use without a connection. YouTube's rules allow 30 days.
+    static let keeping: TimeInterval = 30 * 24 * 60 * 60
+
+    /// Removes what was read longer ago than that. The server calls it every hour.
+    func forgetOld(now: Date = Date()) throws {
+        try db.locked {
+            try db.transaction {
+                let links = try db.rows("SELECT reference, label, content FROM link WHERE content != ''") { Link(reference: $0.text(0), label: $0.text(1), content: $0.text(2)) }
+                for link in links {
+                    let all = Self.saved(link), kept = all.filter { $0.value.isFresh(now) }
+                    guard kept.count < all.count else { continue }
+                    let content = kept.isEmpty ? "" : String(decoding: try JSONEncoder().encode(kept), as: UTF8.self)
+                    try db.execute("UPDATE link SET content = ? WHERE reference = ?", [.text(content), .text(link.reference)])
+                }
+            }
+        }
+    }
+
     /// What each tool returned last, for this link.
     private static func saved(_ link: Link) -> [String: Saved] {
         (try? JSONDecoder().decode([String: Saved].self, from: Data(link.content.utf8))) ?? [:]
     }
 
-    /// Reads with the person's own token. The link is checked again once the answer is here, so nothing arrives after it ended.
-    func read(_ tool: String, from id: String, for person: UUID) async throws -> Reading {
-        let connector = try connector(id)
-        guard connector.scopes.contains(tool) else { throw Self.unknown }
-        let link = try usable(id, person), number = UUID()
-        let work = Task { () -> [ConnectorEntry] in
-            guard let token = try self.secrets?.read(link.reference) else { throw ConnectorFailure.revoked }
-            guard try self.usable(id, person).reference == link.reference else { throw Self.ended }
+    /// Runs something with the person's own token, in a way that ending the link stops.
+    private func run<T: Sendable>(_ link: Link, _ id: String, _ person: UUID, _ body: @escaping @Sendable (Data) async throws -> T) async throws -> Result<T, any Error> {
+        let number = UUID(), reference = link.reference
+        let work = Task { () -> T in
+            guard let token = try self.secrets?.read(reference) else { throw ConnectorFailure.revoked }
+            guard try self.usable(id, person).reference == reference else { throw Self.ended }
             try Task.checkCancellation()
-            return OutsideText.clean(try await connector.adapter.read(tool, token: token))
+            return try await body(token)
         }
-        lock.withLock { running[link.reference, default: [:]][number] = work }
+        lock.withLock { running[reference, default: [:]][number] = { work.cancel() } }
         defer {
             lock.withLock {
-                running[link.reference]?[number] = nil
-                if running[link.reference]?.isEmpty == true { running[link.reference] = nil }
+                running[reference]?[number] = nil
+                if running[reference]?.isEmpty == true { running[reference] = nil }
             }
         }
         let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
         // Also when the connector was turned off and on again meanwhile, or the service didn't notice that it was told to stop.
         guard !work.isCancelled else { throw Self.ended }
+        return result
+    }
+
+    // MARK: In chats
+
+    /// The services that someone picked for a question. Fails if one can't be used.
+    func services(_ ids: [String], for person: UUID) throws -> [ChatService] {
+        try ids.map { id in
+            let connector = try connector(id), link = try usable(id, person)
+            guard !connector.chatTools.isEmpty else { throw HomeError.invalid("\(connector.name) has nothing that a chat may use.") }
+            return ChatService(id: id, name: connector.name, reference: link.reference, tools: connector.chatTools)
+        }
+    }
+
+    /// Uses a tool once, with the link that the person had when they asked. Nothing of the answer is kept here.
+    func use(_ tool: ChatTool, of service: ChatService, details: Data, for person: UUID) async throws -> ToolAnswer {
+        let connector = try connector(service.id), link = try usable(service.id, person)
+        guard link.reference == service.reference, connector.chatTools.contains(tool) else { throw Self.ended }
+        let result = try await run(link, service.id, person) { try await connector.adapter.use(tool, details: details, token: $0) }
+        lock.withLock {
+            if case .failure(ConnectorFailure.offline) = result { unreachable.insert(service.id) } else { unreachable.remove(service.id) }
+        }
+        switch result {
+        case .success(let answer):
+            guard try usable(service.id, person).reference == service.reference else { throw Self.ended }
+            return ToolAnswer(text: OutsideText.lines(answer.text, limit: ToolDesk.answerLimit), failed: answer.failed)
+        case .failure(ConnectorFailure.revoked):
+            _ = try end("reference = ?", [.text(link.reference)])
+            throw Self.refused
+        case .failure(let error): throw Self.explained(error)
+        }
+    }
+
+    /// Reads with the person's own token. The link is checked again once the answer is here, so nothing arrives after it ended.
+    func read(_ tool: String, from id: String, for person: UUID, now: Date = Date()) async throws -> Reading {
+        let connector = try connector(id)
+        guard connector.scopes.contains(tool) else { throw Self.unknown }
+        let link = try usable(id, person)
+        let result = try await run(link, id, person) { OutsideText.clean(try await connector.adapter.read(tool, token: $0)) }
         lock.withLock {
             if case .failure(ConnectorFailure.offline) = result { unreachable.insert(id) } else { unreachable.remove(id) }
         }
         switch result {
         case .success(let entries):
-            let now = Int(Date().timeIntervalSince1970)
+            let now = Int(now.timeIntervalSince1970)
             try db.locked {
                 try db.transaction {
                     guard try isOn(id), let current = try self.link(id, of: person), current.reference == link.reference else { throw Self.ended }
@@ -427,9 +525,9 @@ final class Connections: @unchecked Sendable {
             _ = try end("reference = ?", [.text(link.reference)])
             throw Self.refused
         case .failure(ConnectorFailure.offline):
-            guard let now = try? usable(id, person), now.reference == link.reference else { throw Self.ended }
-            guard let saved = Self.saved(now)[tool] else { throw Self.offline }
-            return Reading(accountLabel: now.label, entries: saved.entries, readAt: Date(timeIntervalSince1970: TimeInterval(saved.read)), current: false)
+            guard let current = try? usable(id, person), current.reference == link.reference else { throw Self.ended }
+            guard let saved = Self.saved(current)[tool], saved.isFresh(now) else { throw Self.offline }
+            return Reading(accountLabel: current.label, entries: saved.entries, readAt: Date(timeIntervalSince1970: TimeInterval(saved.read)), current: false)
         case .failure(let error):
             throw Self.explained(error)
         }

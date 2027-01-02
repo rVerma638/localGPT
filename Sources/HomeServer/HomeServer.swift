@@ -115,9 +115,16 @@ public final class HomeServer: Sendable {
         // Digests run here, so no browser or window needs to be open.
         let schedules = Task(priority: .utility) { await self.runSchedules() }
         let backups = Task(priority: .utility) { await self.runBackups() }
+        let tidying = Task(priority: .utility) {
+            while !Task.isCancelled {
+                try? self.connections.forgetOld()
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
         defer {
             schedules.cancel()
             backups.cancel()
+            tidying.cancel()
         }
         do {
             try await application(onReady: onReady).runService(gracefulShutdownSignals: [])
@@ -621,6 +628,8 @@ public final class HomeServer: Sendable {
             let project: UUID?
             /// A question that a parent allowed once. The text has to be the same.
             let allowed: UUID?
+            /// The person's own connections that the model may use for this question, and only for this one.
+            let connections: [String]?
             /// Each one a JPEG in base64.
             let photos: [Data]?
         }
@@ -649,6 +658,7 @@ public final class HomeServer: Sendable {
                 guard model == Demo.model else { throw HomeError.invalid("Choose a model first.") }
                 guard photos.isEmpty else { throw HomeError.invalid("The demo can’t look at photos. Choose a model to ask about them.") }
                 guard form.files?.isEmpty != false else { throw HomeError.invalid("The demo can’t read files. Choose a model to ask about them.") }
+                guard form.connections?.isEmpty != false else { throw HomeError.invalid("The demo can’t use connections. Choose a model for that.") }
                 return try Self.json(try await self.replies.startDemo(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
                     checkAccess: {
@@ -662,6 +672,7 @@ public final class HomeServer: Sendable {
             }
             let files = chat?.files ?? form.files ?? []
             guard account.role.canChat || (files.isEmpty && photos.isEmpty) else { throw HomeError.childChat }
+            let services = try self.services(form.connections ?? [], for: account, request)
             let zone = form.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
             var rules = try self.store.rules(for: account), check: QuestionCheck?
             if rules != nil {
@@ -679,7 +690,7 @@ public final class HomeServer: Sendable {
             }
             let instructions = ChatInstructions.forSend(text: ([ChatInstructions.joined(
                 home: try self.store.instructions(),
-                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone, setting: ProviderClient(provider: chosen).setting(of: choice))
+                project: try project.map { try self.store.settings(of: $0, for: account.id).instructions } ?? ""), rules.map { self.store.guide.instructions(for: $0) }, services.isEmpty ? nil : ToolDesk.instructions].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: "\n\n"), at: Date(), in: zone, setting: ProviderClient(provider: chosen).setting(of: choice))
             do {
                 let chat = try await self.replies.start(
                     form.id.map { String($0.prefix(64)) }, person: account.id, store: chats, chat: chat?.id, prompt: text,
@@ -689,6 +700,12 @@ public final class HomeServer: Sendable {
                     afterwards: { if changed != nil, !before.isEmpty { try? self.store.clearChatFiles(of: account, before) } },
                     remembering: { try self.memoryText(for: account, project: project) }, client: ProviderClient(provider: chosen), model: choice, instructions: instructions,
                     bill: self.bill(request, account, provider: chosen, model: choice.id, project: project), check: check,
+                    tools: services.isEmpty ? nil : ToolDesk(offers: ToolDesk.offers(services), hasFiles: !files.isEmpty,
+                                                             bill: self.bill(request, account, provider: chosen, model: choice.id, project: project, checking: true)) { offer, details in
+                        // They may have signed out, or lost access, while the model wrote.
+                        try self.same(account, request)
+                        return try await self.connections.use(offer.tool, of: offer.service, details: details, for: account.id)
+                    },
                     onSign: { try? self.store.record($0, for: choice.id, of: chosen) })
                 await self.noteStart(of: chat.id, request)
                 return try Self.json(chat)
@@ -724,10 +741,13 @@ public final class HomeServer: Sendable {
         var state: ChatMessage.State?
         var note: String?
         var usage: TokenUsage?
+        var tools: [ToolUse]?
+        var asking: ToolQuestion?
 
         init(_ event: ReplyEvent) {
             switch event {
             case .text(let text): self.text = text
+            case .tools(let tools, let asking): (self.tools, self.asking) = (tools, asking)
             case .finished(let state, let note, let usage): (self.state, self.note, self.usage) = (state, note, usage)
             }
         }

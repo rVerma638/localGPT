@@ -49,7 +49,7 @@ final class AccessTests: HomeTestCase {
         Route(.signedIn, .get, "/api/templates"), Route(.signedIn, .post, "/api/templates", ["name": "Added", "text": "Added"]),
         Route(.signedIn, .put, "/api/templates/:id", ["name": "Changed", "text": "Changed"]), Route(.signedIn, .delete, "/api/templates/:id"),
         Route(.signedIn, .put, "/api/models/preferred", ["provider": some, "model": "small"]),
-        Route(.signedIn, .delete, "/api/chats/:id"), Route(.signedIn, .post, "/api/chats/:id/stop"), Route(.signedIn, .get, "/api/chats/:id/reply"),
+        Route(.signedIn, .delete, "/api/chats/:id"), Route(.signedIn, .post, "/api/chats/:id/stop"), Route(.signedIn, .post, "/api/chats/:id/tools/:question", ["allow": true]), Route(.signedIn, .get, "/api/chats/:id/reply"),
         Route(.signedIn, .post, "/api/messages", ["provider": some, "model": "small", "text": "Hi"]),
         Route(.signedIn, .post, "/api/chat-files"), Route(.signedIn, .delete, "/api/chat-files/:id"),
         Route(.signedIn, .get, "/api/files"), Route(.signedIn, .post, "/api/files"), Route(.signedIn, .post, "/api/files/search", ["text": "heron"]),
